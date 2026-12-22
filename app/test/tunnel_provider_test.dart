@@ -280,6 +280,7 @@ class _CountingEngine extends TunnelEngine {
     required String ngrokPath,
     required void Function(String line) onLine,
     required void Function(String url) onUrl,
+    int? metricsPort,
   }) {
     startCount += 1;
     return Process.start('cmd', ['/c', 'exit', '1']);
@@ -298,6 +299,7 @@ class _CapturingEngine extends TunnelEngine {
     required String ngrokPath,
     required void Function(String line) onLine,
     required void Function(String url) onUrl,
+    int? metricsPort,
   }) {
     startCount += 1;
     this.onLine = onLine;

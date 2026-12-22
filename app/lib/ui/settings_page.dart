@@ -97,7 +97,12 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               const Spacer(),
               InkWell(
-                onTap: () {
+                onTap: () async {
+                  await provider.inspectAllPorts();
+                  if (provider.canManageCloudflareApi) {
+                    await provider.syncCloudflareAccount();
+                  }
+                  if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
                       content: Text('配置状态已同步', style: TextStyle(fontSize: 12)),
@@ -174,7 +179,7 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Row(
                   children: [
-                    const Text('代理端口', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text('指标起始端口', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
                     const SizedBox(width: 16),
                     Text('${settings.metricsPort}',
                         style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas', fontWeight: FontWeight.w600, color: Colors.white)),
@@ -187,7 +192,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  '端口被占用时会自动选择新的随机端口并保存。修改后需要重启软件才会生效。',
+                  '每条 Cloudflare 隧道会从此起始端口自动分配独立的本地指标端口；健康巡检间隔修改后立即生效。',
                   style: TextStyle(fontSize: 10.5, color: AppColors.textMuted),
                 ),
               ],
@@ -208,10 +213,47 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Row(
                   children: [
-                    const Text('Cloudflare Token', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text('Cloudflare 模式', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
                     const Spacer(),
                     Text(
-                      _mask(settings.cloudflareToken),
+                      provider.isCloudflareApiMode ? 'API 全自动（独立 Tunnel）' : '手动 Tunnel Token',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: provider.isCloudflareApiMode ? AppColors.sky : AppColors.amber,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Divider(height: 1, color: Color(0xFF262626)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Text(
+                      provider.isCloudflareApiMode ? 'Cloudflare API Token' : 'Cloudflare Tunnel Token',
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.textSub),
+                    ),
+                    const Spacer(),
+                    Text(
+                      _mask(
+                        provider.isCloudflareApiMode
+                            ? settings.cloudflareApiToken
+                            : settings.cloudflareToken,
+                      ),
+                      style: const TextStyle(fontSize: 11.5, fontFamily: 'Consolas', color: Colors.white),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Divider(height: 1, color: Color(0xFF262626)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Text('本机设备标识', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Spacer(),
+                    Text(
+                      provider.deviceShortId,
                       style: const TextStyle(fontSize: 11.5, fontFamily: 'Consolas', color: Colors.white),
                     ),
                   ],

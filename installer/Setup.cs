@@ -26,7 +26,7 @@ namespace EasyTunnelInstaller
     public class ModernInstallerForm : Form
     {
         private const string AppName = "Easy Tunnel";
-        private const string AppVersion = "1.0.1";
+        private const string AppVersion = "1.1.0";
         private const string RegistryKeyName = "EasyTunnel";
 
         private string defaultInstallDir;

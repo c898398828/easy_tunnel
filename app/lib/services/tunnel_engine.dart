@@ -16,20 +16,35 @@ class TunnelEngine {
     TunnelModel tunnel, {
     required String cloudflaredPath,
     required String ngrokPath,
+    int? metricsPort,
   }) {
     if (tunnel.provider == 'cloudflare') {
       final token = tunnel.token;
       if (tunnel.mode == 'custom' && token != null && token.isNotEmpty) {
-        return TunnelInvocation(
-            executable: cloudflaredPath,
-            arguments: ['tunnel', 'run', '--token', token]);
+        final args = <String>[
+          'tunnel',
+          if (metricsPort != null) ...[
+            '--no-autoupdate',
+            '--metrics',
+            '127.0.0.1:$metricsPort',
+          ],
+          'run',
+          '--token',
+          token,
+        ];
+        return TunnelInvocation(executable: cloudflaredPath, arguments: args);
       }
-      return TunnelInvocation(executable: cloudflaredPath, arguments: [
+      final args = <String>[
         'tunnel',
         '--url',
         'http://127.0.0.1:${tunnel.targetPort}',
         '--no-autoupdate',
-      ]);
+        if (metricsPort != null) ...[
+          '--metrics',
+          '127.0.0.1:$metricsPort',
+        ],
+      ];
+      return TunnelInvocation(executable: cloudflaredPath, arguments: args);
     }
 
     final args = <String>[
@@ -50,15 +65,44 @@ class TunnelEngine {
     return TunnelInvocation(executable: ngrokPath, arguments: args);
   }
 
+  /// 为当前隧道进程分配一个空闲的本地回环 Metrics 端口，避免多隧道并发串扰。
+  static Future<int> allocateFreeMetricsPort({
+    required int preferredStart,
+    Set<int> reserved = const {},
+  }) async {
+    final start = preferredStart.clamp(1024, 65000);
+    for (var offset = 0; offset < 64; offset++) {
+      final candidate = start + offset;
+      if (candidate > 65535 || reserved.contains(candidate)) continue;
+      try {
+        final sock =
+            await ServerSocket.bind(InternetAddress.loopbackIPv4, candidate);
+        final port = sock.port;
+        await sock.close();
+        return port;
+      } catch (_) {}
+    }
+
+    final sock = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = sock.port;
+    await sock.close();
+    return port;
+  }
+
   Future<Process> start(
     TunnelModel tunnel, {
     required String cloudflaredPath,
     required String ngrokPath,
     required void Function(String line) onLine,
     required void Function(String url) onUrl,
+    int? metricsPort,
   }) async {
-    final inv = buildInvocation(tunnel,
-        cloudflaredPath: cloudflaredPath, ngrokPath: ngrokPath);
+    final inv = buildInvocation(
+      tunnel,
+      cloudflaredPath: cloudflaredPath,
+      ngrokPath: ngrokPath,
+      metricsPort: metricsPort,
+    );
     final process = await Process.start(inv.executable, inv.arguments);
 
     void handle(String line) {
@@ -68,8 +112,14 @@ class TunnelEngine {
       if (url != null) onUrl(url);
     }
 
-    process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(handle);
-    process.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(handle);
+    process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(handle);
+    process.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(handle);
     return process;
   }
 

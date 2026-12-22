@@ -104,4 +104,40 @@ void main() {
     await _pumpCard(tester, tunnel, width: 520);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('窄窗口下旧版共享迁移提示与独立 Tunnel 标识行均不溢出', (tester) async {
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final legacy = TunnelModel(
+      id: 'legacy-cf',
+      name: 'legacy-custom-domain-service',
+      targetPort: 3000,
+      provider: 'cloudflare',
+      mode: 'custom',
+      customDomain: 'legacy.example.com',
+      publicUrl: 'https://legacy.example.com',
+    );
+    await _pumpCard(tester, legacy, width: 520);
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('旧版共享 Tunnel'), findsOneWidget);
+
+    final dedicated = TunnelModel(
+      id: 'dedicated-cf',
+      name: 'dedicated-custom-domain-service',
+      targetPort: 3001,
+      provider: 'cloudflare',
+      mode: 'custom',
+      customDomain: 'api.example.com',
+      publicUrl: 'https://api.example.com',
+      token: 'tok-dedicated',
+      cloudflareTunnelId: 'tun-123456',
+      cloudflareTunnelName: 'easy-tunnel-dev123-dedica-extra-long-tunnel-name',
+      managedByApp: true,
+    );
+    await _pumpCard(tester, dedicated, width: 520);
+    expect(tester.takeException(), isNull);
+    expect(find.text('独立托管'), findsOneWidget);
+  });
 }

@@ -45,4 +45,47 @@ void main() {
     expect(c.name, 'a');
     expect(t.token, 'old');
   });
+
+  test('Cloudflare 独立 Tunnel 元数据往返与旧版共享判定', () {
+    final dedicated = TunnelModel(
+      id: 'cf1',
+      name: 'API',
+      targetPort: 3000,
+      provider: 'cloudflare',
+      mode: 'custom',
+      customDomain: 'api.example.com',
+      token: 'tok-1',
+      cloudflareTunnelId: 'tun-1',
+      cloudflareTunnelName: 'easy-tunnel-abc123-cf1',
+      zoneId: 'zone-1',
+      dnsRecordId: 'dns-1',
+      managedByApp: true,
+    );
+    final restored = TunnelModel.fromJson(dedicated.toJson());
+    expect(restored.cloudflareTunnelId, 'tun-1');
+    expect(restored.cloudflareTunnelName, 'easy-tunnel-abc123-cf1');
+    expect(restored.zoneId, 'zone-1');
+    expect(restored.dnsRecordId, 'dns-1');
+    expect(restored.managedByApp, isTrue);
+    expect(restored.hasDedicatedCloudflareTunnel, isTrue);
+    expect(restored.isLegacySharedCloudflare, isFalse);
+
+    final legacy = TunnelModel(
+      id: 'cf-old',
+      name: 'Legacy',
+      targetPort: 3001,
+      provider: 'cloudflare',
+      mode: 'custom',
+      customDomain: 'old.example.com',
+    );
+    expect(legacy.hasDedicatedCloudflareTunnel, isFalse);
+    expect(legacy.isLegacySharedCloudflare, isTrue);
+
+    final cleared = restored.copyWith(
+      clearCloudflareTunnelId: true,
+      clearDnsRecordId: true,
+    );
+    expect(cleared.cloudflareTunnelId, isNull);
+    expect(cleared.dnsRecordId, isNull);
+  });
 }

@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models/tunnel_model.dart';
 
 class AppSettings {
+  String cloudflareAuthMode; // 'api' | 'manual'
   String cloudflareToken;
   String cloudflareApiToken;
   String cloudflareAccountId;
@@ -19,6 +21,7 @@ class AppSettings {
   int inspectIntervalSeconds;
 
   AppSettings({
+    this.cloudflareAuthMode = 'api',
     this.cloudflareToken = '',
     this.cloudflareApiToken = '',
     this.cloudflareAccountId = '',
@@ -31,21 +34,31 @@ class AppSettings {
     this.inspectIntervalSeconds = 6,
   });
 
-  factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
-        cloudflareToken: (json['cloudflareToken'] as String?) ?? '',
-        cloudflareApiToken: (json['cloudflareApiToken'] as String?) ?? '',
-        cloudflareAccountId: (json['cloudflareAccountId'] as String?) ?? '',
-        cloudflareTunnelId: (json['cloudflareTunnelId'] as String?) ?? '',
-        ngrokToken: (json['ngrokToken'] as String?) ?? '',
-        detailedLogs: (json['detailedLogs'] as bool?) ?? true,
-        launchAtStartup: (json['launchAtStartup'] as bool?) ?? false,
-        closeToTray: (json['closeToTray'] as bool?) ?? true,
-        metricsPort: (json['metricsPort'] as int?) ?? 20241,
-        inspectIntervalSeconds:
-            (json['inspectIntervalSeconds'] as int?) ?? 6,
-      );
+  factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final cfToken = (json['cloudflareToken'] as String?) ?? '';
+    final cfApiToken = (json['cloudflareApiToken'] as String?) ?? '';
+    final rawMode = json['cloudflareAuthMode'] as String?;
+    final inferredMode = (rawMode == 'api' || rawMode == 'manual')
+        ? rawMode!
+        : (cfApiToken.isEmpty && cfToken.isNotEmpty ? 'manual' : 'api');
+
+    return AppSettings(
+      cloudflareAuthMode: inferredMode,
+      cloudflareToken: cfToken,
+      cloudflareApiToken: cfApiToken,
+      cloudflareAccountId: (json['cloudflareAccountId'] as String?) ?? '',
+      cloudflareTunnelId: (json['cloudflareTunnelId'] as String?) ?? '',
+      ngrokToken: (json['ngrokToken'] as String?) ?? '',
+      detailedLogs: (json['detailedLogs'] as bool?) ?? true,
+      launchAtStartup: (json['launchAtStartup'] as bool?) ?? false,
+      closeToTray: (json['closeToTray'] as bool?) ?? true,
+      metricsPort: (json['metricsPort'] as int?) ?? 20241,
+      inspectIntervalSeconds: (json['inspectIntervalSeconds'] as int?) ?? 6,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
+        'cloudflareAuthMode': cloudflareAuthMode,
         'cloudflareToken': cloudflareToken,
         'cloudflareApiToken': cloudflareApiToken,
         'cloudflareAccountId': cloudflareAccountId,
@@ -111,12 +124,25 @@ Directory getPreferredBaseDir() {
 
 class StorageService {
   final File file;
+  final File _deviceFile;
   Future<void> _writeChain = Future.value();
 
-  StorageService(this.file);
+  StorageService(this.file, {File? deviceFile})
+      : _deviceFile = deviceFile ?? File(p.join(file.parent.path, 'device.json'));
 
   /// 使用历史统计文件与配置同目录存放，随配置目录一起迁移。
   File get usageHistoryFile => File(p.join(file.parent.path, 'usage_history.json'));
+
+  /// 本机设备唯一标识文件（与便携配置分离，避免拷贝便携目录到另一台电脑后冲突）。
+  File get deviceIdentityFile => _deviceFile;
+
+  static File _defaultMachineDeviceFile(Directory fallbackDir) {
+    final localAppData = Platform.environment['LOCALAPPDATA'];
+    if (localAppData != null && localAppData.trim().isNotEmpty) {
+      return File(p.join(localAppData, 'EasyTunnel', 'device.json'));
+    }
+    return File(p.join(fallbackDir.path, 'device.json'));
+  }
 
   static Future<StorageService> create([String? customConfigPath]) async {
     if (customConfigPath != null && customConfigPath.isNotEmpty) {
@@ -141,7 +167,35 @@ class StorageService {
       } catch (_) {}
     }
 
-    return StorageService(targetFile);
+    return StorageService(
+      targetFile,
+      deviceFile: _defaultMachineDeviceFile(dataDir),
+    );
+  }
+
+  /// 读取或生成当前设备的持久化 UUID，主机名仅作辅助记录。
+  Future<String> loadOrCreateDeviceId() async {
+    try {
+      if (await _deviceFile.exists()) {
+        final text = await _deviceFile.readAsString();
+        final json = jsonDecode(text) as Map<String, dynamic>;
+        final existing = (json['deviceId'] as String?)?.trim() ?? '';
+        if (existing.isNotEmpty) return existing;
+      }
+    } catch (_) {}
+
+    final generated = const Uuid().v4();
+    try {
+      await _deviceFile.parent.create(recursive: true);
+      final tmp = File('${_deviceFile.path}.tmp');
+      await tmp.writeAsString(const JsonEncoder.withIndent('  ').convert({
+        'deviceId': generated,
+        'hostname': Platform.localHostname,
+        'createdAt': DateTime.now().toIso8601String(),
+      }));
+      await tmp.rename(_deviceFile.path);
+    } catch (_) {}
+    return generated;
   }
 
   Future<AppConfig> load() async {

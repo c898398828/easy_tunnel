@@ -8,10 +8,10 @@ $distDir = "$projectDir\dist"
 $zipPath = "$scriptDir\app_package.zip"
 $iconPath = "$projectDir\app\assets\tray_icon.ico"
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$outExe = "$distDir\EasyTunnel-Setup-v1.0.1.exe"
+$outExe = "$distDir\EasyTunnel-Setup-v1.1.0.exe"
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  Easy Tunnel Setup Installer Builder v1.0.1" -ForegroundColor Cyan
+Write-Host "  Easy Tunnel Setup Installer Builder v1.1.0" -ForegroundColor Cyan
 Write-Host "=========================================================="
 
 if (-not (Test-Path "$releaseDir\easy_tunnel.exe")) {
@@ -46,7 +46,28 @@ try {
 
 Write-Host "[1/3] Packing core release binaries into archive..." -ForegroundColor Yellow
 if (Test-Path $zipPath) { Remove-Item -Path $zipPath -Force }
-Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipPath -Force
+$stageDir = Join-Path $scriptDir "_stage_release"
+if (Test-Path $stageDir) { Remove-Item -Path $stageDir -Recurse -Force }
+New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+Copy-Item -Path "$releaseDir\*" -Destination $stageDir -Recurse -Force
+
+# Never ship local runtime configs, credentials, or temp artifacts inside the installer
+$excludedRelPaths = @(
+    "data\config.json",
+    "data\usage_history.json",
+    "data\device.json",
+    "extracted_icon.png"
+)
+foreach ($rel in $excludedRelPaths) {
+    $target = Join-Path $stageDir $rel
+    if (Test-Path $target) {
+        Remove-Item -Path $target -Force
+    }
+}
+Get-ChildItem -Path (Join-Path $stageDir "data") -Filter "*.tmp" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+
+Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
+Remove-Item -Path $stageDir -Recurse -Force
 $zipSize = (Get-Item $zipPath).Length / 1MB
 Write-Host "      Created package: app_package.zip ($([math]::Round($zipSize, 2)) MB)" -ForegroundColor Green
 

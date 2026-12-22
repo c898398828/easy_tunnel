@@ -40,6 +40,24 @@ void main() {
     expect(inv.arguments, ['tunnel', 'run', '--token', 'TOK']);
   });
 
+  test('cloudflare custom 带 token 和 metricsPort 传递独立指标端口', () {
+    final inv = TunnelEngine.buildInvocation(
+      t(mode: 'custom', token: 'TOK'),
+      cloudflaredPath: 'cf',
+      ngrokPath: 'ng',
+      metricsPort: 20255,
+    );
+    expect(inv.arguments, [
+      'tunnel',
+      '--no-autoupdate',
+      '--metrics',
+      '127.0.0.1:20255',
+      'run',
+      '--token',
+      'TOK',
+    ]);
+  });
+
   test('ngrok 基础命令与 token/domain 追加', () {
     final inv = TunnelEngine.buildInvocation(
       t(provider: 'ngrok', mode: 'custom', token: 'NT', domain: 'a.example.com'),

@@ -9,6 +9,11 @@ class TunnelModel {
   String mode; // 'quick' | 'custom'
   String? customDomain;
   String? token;
+  String? cloudflareTunnelId;
+  String? cloudflareTunnelName;
+  String? zoneId;
+  String? dnsRecordId;
+  bool managedByApp;
   TunnelStatus status;
   String? publicUrl;
   int? processPid;
@@ -30,6 +35,17 @@ class TunnelModel {
   String get latencyDisplay =>
       avgLatencyMs > 0 ? '${avgLatencyMs.toStringAsFixed(0)}ms' : (lastLatencyMs > 0 ? '${lastLatencyMs.toStringAsFixed(0)}ms' : '--');
 
+  bool get hasDedicatedCloudflareTunnel =>
+      provider == 'cloudflare' &&
+      mode == 'custom' &&
+      cloudflareTunnelId != null &&
+      cloudflareTunnelId!.isNotEmpty;
+
+  bool get isLegacySharedCloudflare =>
+      provider == 'cloudflare' &&
+      mode == 'custom' &&
+      (cloudflareTunnelId == null || cloudflareTunnelId!.isEmpty);
+
   TunnelModel({
     required this.id,
     required this.name,
@@ -39,6 +55,11 @@ class TunnelModel {
     this.mode = 'quick',
     this.customDomain,
     this.token,
+    this.cloudflareTunnelId,
+    this.cloudflareTunnelName,
+    this.zoneId,
+    this.dnsRecordId,
+    this.managedByApp = false,
     this.status = TunnelStatus.stopped,
     this.publicUrl,
     this.processPid,
@@ -57,20 +78,44 @@ class TunnelModel {
     String? name,
     int? targetPort,
     String? dockerContainerName,
+    bool clearDockerContainerName = false,
     String? provider,
     String? mode,
     String? customDomain,
+    bool clearCustomDomain = false,
     String? token,
+    bool clearToken = false,
+    String? cloudflareTunnelId,
+    bool clearCloudflareTunnelId = false,
+    String? cloudflareTunnelName,
+    bool clearCloudflareTunnelName = false,
+    String? zoneId,
+    bool clearZoneId = false,
+    String? dnsRecordId,
+    bool clearDnsRecordId = false,
+    bool? managedByApp,
   }) {
     return TunnelModel(
       id: id,
       name: name ?? this.name,
       targetPort: targetPort ?? this.targetPort,
-      dockerContainerName: dockerContainerName ?? this.dockerContainerName,
+      dockerContainerName: clearDockerContainerName
+          ? null
+          : (dockerContainerName ?? this.dockerContainerName),
       provider: provider ?? this.provider,
       mode: mode ?? this.mode,
-      customDomain: customDomain ?? this.customDomain,
-      token: token ?? this.token,
+      customDomain:
+          clearCustomDomain ? null : (customDomain ?? this.customDomain),
+      token: clearToken ? null : (token ?? this.token),
+      cloudflareTunnelId: clearCloudflareTunnelId
+          ? null
+          : (cloudflareTunnelId ?? this.cloudflareTunnelId),
+      cloudflareTunnelName: clearCloudflareTunnelName
+          ? null
+          : (cloudflareTunnelName ?? this.cloudflareTunnelName),
+      zoneId: clearZoneId ? null : (zoneId ?? this.zoneId),
+      dnsRecordId: clearDnsRecordId ? null : (dnsRecordId ?? this.dnsRecordId),
+      managedByApp: managedByApp ?? this.managedByApp,
       status: status,
       publicUrl: publicUrl,
       processPid: processPid,
@@ -96,6 +141,11 @@ class TunnelModel {
       mode: (json['mode'] as String?) ?? 'quick',
       customDomain: json['customDomain'] as String?,
       token: json['token'] as String?,
+      cloudflareTunnelId: json['cloudflareTunnelId'] as String?,
+      cloudflareTunnelName: json['cloudflareTunnelName'] as String?,
+      zoneId: json['zoneId'] as String?,
+      dnsRecordId: json['dnsRecordId'] as String?,
+      managedByApp: (json['managedByApp'] as bool?) ?? false,
       status: TunnelStatus.values.firstWhere(
         (s) => s.name == json['status'],
         orElse: () => TunnelStatus.stopped,
@@ -112,6 +162,11 @@ class TunnelModel {
         'mode': mode,
         'customDomain': customDomain,
         'token': token,
+        'cloudflareTunnelId': cloudflareTunnelId,
+        'cloudflareTunnelName': cloudflareTunnelName,
+        'zoneId': zoneId,
+        'dnsRecordId': dnsRecordId,
+        'managedByApp': managedByApp,
         'status': status.name,
       };
 }

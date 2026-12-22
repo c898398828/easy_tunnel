@@ -6,7 +6,10 @@ import 'package:provider/provider.dart';
 
 import '../../models/tunnel_model.dart';
 import '../../providers/tunnel_provider.dart';
+import '../../services/cloudflare_api_service.dart';
 import '../../theme.dart';
+import 'cloudflare_conflict_dialog.dart';
+import 'edit_tunnel_dialog.dart';
 
 class TunnelCard extends StatelessWidget {
   final TunnelModel tunnel;
@@ -132,8 +135,51 @@ class TunnelCard extends StatelessWidget {
           // 公网地址栏
           if (tunnel.publicUrl != null) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
               child: _UrlBar(url: tunnel.publicUrl!),
+            ),
+          ],
+
+          // Cloudflare 独立 Tunnel 标识行
+          if (tunnel.provider == 'cloudflare' &&
+              tunnel.mode == 'custom' &&
+              tunnel.hasDedicatedCloudflareTunnel) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: _CloudflareBindingRow(tunnel: tunnel),
+            ),
+          ],
+
+          // 云端 Tunnel 缺失告警
+          if (provider.isCloudflareTunnelMissing(tunnel)) ...[
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.red.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: AppColors.red.withValues(alpha: 0.3)),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.cloud_off_rounded, size: 13, color: AppColors.red),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '绑定的 Cloudflare Tunnel 在云端未找到，可能已在 Dashboard 被删除，请重新创建或切换绑定。',
+                      style: TextStyle(fontSize: 11, color: AppColors.red),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          // 旧版共享 Tunnel 迁移提示
+          if (tunnel.isLegacySharedCloudflare) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: _LegacyMigrationBanner(tunnel: tunnel),
             ),
           ],
 
@@ -572,38 +618,158 @@ class _MoreMenu extends StatelessWidget {
         side: const BorderSide(color: AppColors.borderLight),
       ),
       onSelected: (v) async {
-        if (v == 'copy_port') {
+        if (v == 'edit') {
+          await showDialog(
+            context: context,
+            builder: (_) => EditTunnelDialog(tunnel: tunnel),
+          );
+        } else if (v == 'migrate') {
+          await _migrateLegacyTunnel(context, provider, tunnel);
+        } else if (v == 'copy_port') {
           Clipboard.setData(ClipboardData(text: '127.0.0.1:${tunnel.targetPort}'));
         } else if (v == 'delete') {
-          final ok = await showDialog<bool>(
+          final isManagedDedicated =
+              tunnel.managedByApp && tunnel.hasDedicatedCloudflareTunnel;
+          final canDeleteCloud =
+              isManagedDedicated && provider.canManageCloudflareApi;
+
+          bool deleteCloud = canDeleteCloud;
+          final confirmed = await showDialog<bool>(
             context: context,
-            builder: (ctx) => AlertDialog(
-              backgroundColor: const Color(0xFF1E1E1E),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: const BorderSide(color: AppColors.borderLight),
+            builder: (ctx) => StatefulBuilder(
+              builder: (ctx, setDialogState) => AlertDialog(
+                backgroundColor: const Color(0xFF1E1E1E),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  side: const BorderSide(color: AppColors.borderLight),
+                ),
+                title: const Text(
+                  '删除隧道',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '确定删除隧道「${tunnel.name}」吗？',
+                      style: const TextStyle(fontSize: 12, color: AppColors.textSub),
+                    ),
+                    if (isManagedDedicated) ...[
+                      const SizedBox(height: 12),
+                      InkWell(
+                        onTap: canDeleteCloud
+                            ? () => setDialogState(() => deleteCloud = !deleteCloud)
+                            : null,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: Checkbox(
+                                value: deleteCloud,
+                                onChanged: canDeleteCloud
+                                    ? (val) => setDialogState(
+                                          () => deleteCloud = val ?? false,
+                                        )
+                                    : null,
+                                activeColor: AppColors.red,
+                                side: const BorderSide(color: AppColors.borderLight),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '同时删除 Cloudflare 云端独立 Tunnel 与 DNS 记录',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: canDeleteCloud
+                                          ? Colors.white
+                                          : AppColors.textMuted,
+                                    ),
+                                  ),
+                                  if (!canDeleteCloud)
+                                    const Padding(
+                                      padding: EdgeInsets.only(top: 2),
+                                      child: Text(
+                                        '当前未处于 Cloudflare API 模式，仅移除本地记录。',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: AppColors.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else if (tunnel.provider == 'cloudflare' &&
+                        tunnel.mode == 'custom') ...[
+                      const SizedBox(height: 8),
+                      const Text(
+                        '此操作仅移除本地记录，不会删除外部或共享的 Cloudflare Tunnel 与 DNS 记录。',
+                        style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+                      ),
+                    ],
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('取消', style: TextStyle(color: AppColors.textSub)),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('删除', style: TextStyle(color: AppColors.red)),
+                  ),
+                ],
               ),
-              title: const Text('删除隧道', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-              content: Text('确定删除隧道「${tunnel.name}」吗？',
-                  style: const TextStyle(fontSize: 12, color: AppColors.textSub)),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('取消', style: TextStyle(color: AppColors.textSub)),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('删除', style: TextStyle(color: AppColors.red)),
-                ),
-              ],
             ),
           );
-          if (ok == true) {
-            await provider.removeTunnel(tunnel.id);
+          if (confirmed == true) {
+            try {
+              await provider.removeTunnel(
+                tunnel.id,
+                deleteCloudResources: isManagedDedicated && deleteCloud,
+              );
+            } catch (e) {
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    '删除失败: $e',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  behavior: SnackBarBehavior.floating,
+                  backgroundColor: const Color(0xFF3A1D1D),
+                ),
+              );
+            }
           }
         }
       },
       itemBuilder: (_) => [
+        const PopupMenuItem(
+          value: 'edit',
+          height: 34,
+          child: Text('编辑隧道配置', style: TextStyle(fontSize: 11)),
+        ),
+        if (tunnel.isLegacySharedCloudflare && provider.canManageCloudflareApi)
+          const PopupMenuItem(
+            value: 'migrate',
+            height: 34,
+            child: Text(
+              '迁移为独立 Tunnel',
+              style: TextStyle(fontSize: 11, color: AppColors.amber),
+            ),
+          ),
         const PopupMenuItem(
           value: 'copy_port',
           height: 34,
@@ -616,6 +782,218 @@ class _MoreMenu extends StatelessWidget {
           child: Text('删除隧道', style: TextStyle(fontSize: 11, color: AppColors.red)),
         ),
       ],
+    );
+  }
+}
+
+Future<bool> _migrateLegacyTunnel(
+  BuildContext context,
+  TunnelProvider provider,
+  TunnelModel tunnel,
+) async {
+  try {
+    await provider.migrateLegacyCloudflareTunnel(tunnel.id);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '隧道「${tunnel.name}」已迁移为独立 Cloudflare Tunnel',
+            style: const TextStyle(fontSize: 12),
+          ),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+    return true;
+  } on CloudflareDnsConflictException catch (conflict) {
+    if (!context.mounted) return false;
+    final confirmed = await showCloudflareDnsConflictDialog(
+      context,
+      conflict,
+      isMigration: true,
+    );
+    if (!confirmed) return false;
+    try {
+      await provider.migrateLegacyCloudflareTunnel(
+        tunnel.id,
+        allowOverwriteDns: true,
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '隧道「${tunnel.name}」已迁移并更新 DNS 指向独立 Tunnel',
+              style: const TextStyle(fontSize: 12),
+            ),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('迁移失败: $e', style: const TextStyle(fontSize: 12)),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: const Color(0xFF3A1D1D),
+          ),
+        );
+      }
+      return false;
+    }
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('迁移失败: $e', style: const TextStyle(fontSize: 12)),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFF3A1D1D),
+        ),
+      );
+    }
+    return false;
+  }
+}
+
+class _CloudflareBindingRow extends StatelessWidget {
+  final TunnelModel tunnel;
+
+  const _CloudflareBindingRow({required this.tunnel});
+
+  @override
+  Widget build(BuildContext context) {
+    final tunnelLabel = tunnel.cloudflareTunnelName?.isNotEmpty == true
+        ? tunnel.cloudflareTunnelName!
+        : (tunnel.cloudflareTunnelId ?? '自定义 Token');
+    final badgeText = tunnel.managedByApp ? '独立托管' : '外部绑定';
+    final badgeColor = tunnel.managedByApp ? AppColors.sky : AppColors.textSub;
+
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: badgeColor.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(color: badgeColor.withValues(alpha: 0.3)),
+          ),
+          child: Text(
+            badgeText,
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w600,
+              color: badgeColor,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Tooltip(
+            message: 'Cloudflare Tunnel: $tunnelLabel',
+            waitDuration: const Duration(milliseconds: 400),
+            child: Text(
+              'Tunnel: $tunnelLabel',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 10.5,
+                fontFamily: 'Consolas',
+                color: AppColors.textMuted,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _LegacyMigrationBanner extends StatefulWidget {
+  final TunnelModel tunnel;
+
+  const _LegacyMigrationBanner({required this.tunnel});
+
+  @override
+  State<_LegacyMigrationBanner> createState() => _LegacyMigrationBannerState();
+}
+
+class _LegacyMigrationBannerState extends State<_LegacyMigrationBanner> {
+  bool _migrating = false;
+
+  Future<void> _handleMigrate() async {
+    if (_migrating) return;
+    setState(() => _migrating = true);
+    final provider = context.read<TunnelProvider>();
+    try {
+      await _migrateLegacyTunnel(context, provider, widget.tunnel);
+    } finally {
+      if (mounted) {
+        setState(() => _migrating = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.watch<TunnelProvider>();
+    final canMigrate = provider.canManageCloudflareApi;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: AppColors.amber.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.amber.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.upgrade_rounded, size: 14, color: AppColors.amber),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              canMigrate
+                  ? '旧版共享 Tunnel，建议升级为独立 Tunnel 以避免多隧道或多设备冲突。'
+                  : '旧版共享 Tunnel，请在设置中配置 Cloudflare API Token 后一键升级。',
+              style: const TextStyle(fontSize: 10.5, color: AppColors.amber),
+            ),
+          ),
+          if (canMigrate) ...[
+            const SizedBox(width: 8),
+            InkWell(
+              onTap: _migrating ? null : _handleMigrate,
+              borderRadius: BorderRadius.circular(4),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppColors.amber.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: AppColors.amber.withValues(alpha: 0.45)),
+                ),
+                child: _migrating
+                    ? const SizedBox(
+                        width: 11,
+                        height: 11,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.5,
+                          color: AppColors.amber,
+                        ),
+                      )
+                    : const Text(
+                        '迁移为独立 Tunnel',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.amber,
+                        ),
+                      ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

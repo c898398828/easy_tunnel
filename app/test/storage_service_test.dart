@@ -69,4 +69,35 @@ void main() {
     expect(await bak.exists(), isTrue);
     expect(await bak.readAsString(), '{not json');
   });
+
+  test('旧配置按凭证自动推断 cloudflareAuthMode', () {
+    final manualCfg = AppSettings.fromJson({
+      'cloudflareToken': 'manual-tok',
+      'cloudflareApiToken': '',
+    });
+    expect(manualCfg.cloudflareAuthMode, 'manual');
+
+    final apiCfg = AppSettings.fromJson({
+      'cloudflareToken': 'old-tok',
+      'cloudflareApiToken': 'api-tok',
+    });
+    expect(apiCfg.cloudflareAuthMode, 'api');
+
+    final explicitManual = AppSettings.fromJson({
+      'cloudflareAuthMode': 'manual',
+      'cloudflareApiToken': 'api-tok',
+      'cloudflareToken': 'manual-tok',
+    });
+    expect(explicitManual.cloudflareAuthMode, 'manual');
+  });
+
+  test('loadOrCreateDeviceId 在指定设备文件上持久化稳定 UUID', () async {
+    final deviceFile = File('${tmp.path}/device.json');
+    final svc = StorageService(File('${tmp.path}/config.json'), deviceFile: deviceFile);
+    final id1 = await svc.loadOrCreateDeviceId();
+    final id2 = await svc.loadOrCreateDeviceId();
+    expect(id1, isNotEmpty);
+    expect(id2, id1);
+    expect(await deviceFile.exists(), isTrue);
+  });
 }

@@ -6,6 +6,7 @@ import '../../providers/tunnel_provider.dart';
 import '../../services/cloudflare_api_service.dart';
 import '../../services/port_monitor_service.dart';
 import '../../theme.dart';
+import 'cloudflare_conflict_dialog.dart';
 import 'engine_config_dialog.dart';
 
 class NewTunnelDialog extends StatefulWidget {
@@ -20,14 +21,16 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
   final _portCtrl = TextEditingController(text: '8787');
   final _domainCtrl = TextEditingController();
   final _subDomainCtrl = TextEditingController(text: 't');
+  final _manualTokenCtrl = TextEditingController();
 
   String _provider = 'cloudflare';
   String _mode = 'quick';
+  String _cfBindingMode = 'auto'; // 'auto' | 'existing'
+  String? _selectedExistingTunnelId;
   String? _dockerSelection;
   CloudflareZone? _selectedZone;
   PortStatus? _probe;
   bool _probing = false;
-  final bool _autoSyncCf = true;
   bool _isSaving = false;
 
   @override
@@ -36,6 +39,7 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
     _portCtrl.dispose();
     _domainCtrl.dispose();
     _subDomainCtrl.dispose();
+    _manualTokenCtrl.dispose();
     super.dispose();
   }
 
@@ -84,44 +88,98 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
         port < 1 ||
         port > 65535) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('请填写隧道名称与合法端口 (1-65535)', style: TextStyle(fontSize: 12)),
+        content:
+            Text('请填写隧道名称与合法端口 (1-65535)', style: TextStyle(fontSize: 12)),
         behavior: SnackBarBehavior.floating,
       ));
       return;
     }
 
     final provider = context.read<TunnelProvider>();
-    String? fullCustomDomain;
+    final canAutoCf = _provider == 'cloudflare' &&
+        _mode == 'custom' &&
+        provider.canManageCloudflareApi &&
+        provider.cloudflareZones.isNotEmpty &&
+        _selectedZone != null;
 
+    String? fullCustomDomain;
     if (_mode == 'custom') {
-      if (_provider == 'cloudflare' && provider.cloudflareZones.isNotEmpty && _selectedZone != null) {
+      if (canAutoCf) {
         final sub = _subDomainCtrl.text.trim();
-        fullCustomDomain = sub.isEmpty ? _selectedZone!.name : '$sub.${_selectedZone!.name}';
+        fullCustomDomain =
+            sub.isEmpty ? _selectedZone!.name : '$sub.${_selectedZone!.name}';
       } else {
         fullCustomDomain = _domainCtrl.text.trim();
       }
+      if (fullCustomDomain.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('请填写有效的自定义域名', style: TextStyle(fontSize: 12)),
+          behavior: SnackBarBehavior.floating,
+        ));
+        return;
+      }
+    }
+
+    if (canAutoCf &&
+        _cfBindingMode == 'existing' &&
+        (_selectedExistingTunnelId == null ||
+            _selectedExistingTunnelId!.isEmpty)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('请选择一个要绑定的已有 Cloudflare Tunnel',
+            style: TextStyle(fontSize: 12)),
+        behavior: SnackBarBehavior.floating,
+      ));
+      return;
     }
 
     setState(() => _isSaving = true);
 
-    // 如果是 Cloudflare 专属模式且勾选了自动同步，自动通过官方 API 绑定路由与 DNS
-    if (_provider == 'cloudflare' && _mode == 'custom' && _autoSyncCf && _selectedZone != null) {
+    if (canAutoCf) {
       try {
-        await provider.autoBindCloudflareTunnelRoute(
-          zoneId: _selectedZone!.id,
-          hostname: fullCustomDomain!,
-          targetPort: port,
-        );
+        Future<void> runCreate({required bool allowOverwriteDns}) =>
+            provider.createCloudflareCustomTunnel(
+              name: _nameCtrl.text.trim(),
+              targetPort: port,
+              dockerContainerName: _dockerSelection,
+              zoneId: _selectedZone!.id,
+              hostname: fullCustomDomain!,
+              existingTunnelId: _cfBindingMode == 'existing'
+                  ? _selectedExistingTunnelId
+                  : null,
+              allowOverwriteDns: allowOverwriteDns,
+            );
+
+        try {
+          await runCreate(allowOverwriteDns: false);
+        } on CloudflareDnsConflictException catch (conflict) {
+          if (!mounted) return;
+          final confirmed =
+              await showCloudflareDnsConflictDialog(context, conflict);
+          if (!confirmed) {
+            if (mounted) setState(() => _isSaving = false);
+            return;
+          }
+          await runCreate(allowOverwriteDns: true);
+        }
+
+        if (!mounted) return;
+        setState(() => _isSaving = false);
+        Navigator.pop(context);
+        return;
       } catch (e) {
         if (!mounted) return;
+        setState(() => _isSaving = false);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Cloudflare 自动绑定提示: $e', style: const TextStyle(fontSize: 12)),
+          content: Text('Cloudflare 绑定失败（已取消保存并回滚）: $e',
+              style: const TextStyle(fontSize: 12)),
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
+          duration: const Duration(seconds: 4),
         ));
+        return;
       }
     }
 
+    final manualToken = _manualTokenCtrl.text.trim();
     final tunnel = TunnelModel(
       id: provider.newId(),
       name: _nameCtrl.text.trim(),
@@ -130,6 +188,11 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
       provider: _provider,
       mode: _mode,
       customDomain: fullCustomDomain,
+      token: (_provider == 'cloudflare' &&
+              _mode == 'custom' &&
+              manualToken.isNotEmpty)
+          ? manualToken
+          : null,
     );
 
     await provider.addTunnel(tunnel);
@@ -141,381 +204,518 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<TunnelProvider>();
-    final dockerList = provider.dockerContainers.where((c) => c.hostPorts.isNotEmpty).toList();
-    final hasCfApi = provider.cloudflareZones.isNotEmpty;
+    final dockerList =
+        provider.dockerContainers.where((c) => c.hostPorts.isNotEmpty).toList();
+    final hasCfApi =
+        provider.canManageCloudflareApi && provider.cloudflareZones.isNotEmpty;
 
     if (_selectedZone == null && hasCfApi) {
       _selectedZone = provider.cloudflareZones.first;
+    }
+    if (_selectedExistingTunnelId == null &&
+        provider.cloudflareTunnels.isNotEmpty) {
+      _selectedExistingTunnelId = provider.cloudflareTunnels.first.id;
     }
 
     String fullDomainPreview = '';
     if (_provider == 'cloudflare' && hasCfApi && _selectedZone != null) {
       final sub = _subDomainCtrl.text.trim();
-      fullDomainPreview = sub.isEmpty ? _selectedZone!.name : '$sub.${_selectedZone!.name}';
+      fullDomainPreview =
+          sub.isEmpty ? _selectedZone!.name : '$sub.${_selectedZone!.name}';
     }
+
+    final maxDialogHeight = MediaQuery.of(context).size.height * 0.85;
 
     return Dialog(
       backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      child: Container(
-        width: 530,
-        decoration: BoxDecoration(
-          color: const Color(0xFF161920),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFF2A303C)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.6),
-              blurRadius: 30,
-              offset: const Offset(0, 10),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // 顶栏标题
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: Color(0xFF222631))),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxDialogHeight),
+        child: Container(
+          width: 550,
+          decoration: BoxDecoration(
+            color: const Color(0xFF161920),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFF2A303C)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.6),
+                blurRadius: 30,
+                offset: const Offset(0, 10),
               ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: AppColors.blue.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.blue.withValues(alpha: 0.3)),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 顶栏标题
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                decoration: const BoxDecoration(
+                  border: Border(bottom: BorderSide(color: Color(0xFF222631))),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: AppColors.blue.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: AppColors.blue.withValues(alpha: 0.3)),
+                      ),
+                      child: const Icon(Icons.add_rounded,
+                          size: 18, color: AppColors.sky),
                     ),
-                    child: const Icon(Icons.add_rounded, size: 18, color: AppColors.sky),
-                  ),
-                  const SizedBox(width: 12),
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '新建内网穿透条目',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        '将本地端口或 Docker 容器服务暴露发布至公网',
-                        style: TextStyle(fontSize: 11, color: AppColors.textSub),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 18, color: AppColors.textMuted),
-                    hoverColor: const Color(0xFF222631),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-            ),
-
-            // 表单内容
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const _FieldLabel('隧道显示名称'),
-                  TextField(
-                    controller: _nameCtrl,
-                    style: const TextStyle(fontSize: 12, color: Colors.white),
-                    decoration: _inputDecoration('例如: 业务前端开发服务'),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  Row(
-                    children: [
-                      const _FieldLabel('本地映射端口 (Target Port)'),
-                      const Spacer(),
-                      InkWell(
-                        onTap: _probing ? null : _probePort,
-                        borderRadius: BorderRadius.circular(4),
-                        child: Text(
-                          _probing ? '探测中...' : '探测端口占用',
-                          style: const TextStyle(fontSize: 11, color: AppColors.sky),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 130,
-                        child: TextField(
-                          controller: _portCtrl,
-                          keyboardType: TextInputType.number,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontFamily: 'Consolas',
-                            fontWeight: FontWeight.w600,
+                    const SizedBox(width: 12),
+                    const Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '新建内网穿透条目',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
                             color: Colors.white,
                           ),
-                          decoration: _inputDecoration('8080'),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          isExpanded: true,
-                          dropdownColor: const Color(0xFF161920),
-                          style: const TextStyle(fontSize: 12, color: AppColors.textSub),
-                          decoration: _inputDecoration('从运行中的 Docker 容器快捷选择'),
-                          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: AppColors.textMuted),
-                          items: dockerList
-                              .map((c) => DropdownMenuItem(
-                                    value: c.label,
-                                    child: Row(
-                                      children: [
-                                        const Icon(Icons.dns_outlined, size: 13, color: AppColors.sky),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            c.label,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(fontSize: 12, color: Colors.white),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ))
-                              .toList(),
-                          onChanged: _applyDocker,
+                        SizedBox(height: 2),
+                        Text(
+                          '将本地端口或 Docker 容器服务暴露发布至公网',
+                          style:
+                              TextStyle(fontSize: 11, color: AppColors.textSub),
                         ),
-                      ),
-                    ],
-                  ),
-
-                  if (_probe != null) ...[
-                    const SizedBox(height: 8),
-                    _ProbeResult(
-                      probe: _probe!,
-                      onKill: _killProbed,
+                      ],
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      icon: const Icon(Icons.close,
+                          size: 18, color: AppColors.textMuted),
+                      hoverColor: const Color(0xFF222631),
+                      onPressed: () => Navigator.pop(context),
                     ),
                   ],
+                ),
+              ),
 
-                  const SizedBox(height: 14),
-
-                  const _FieldLabel('穿透服务商'),
-                  Row(
+              // 表单内容（支持滚动，防止屏幕较矮时溢出）
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _ChoiceTile(
-                        icon: Icons.cloud_outlined,
-                        iconColor: AppColors.amber,
-                        label: 'Cloudflare',
-                        subtitle: '免费无限制、高并发',
-                        selected: _provider == 'cloudflare',
-                        onTap: () => setState(() => _provider = 'cloudflare'),
+                      const _FieldLabel('隧道显示名称'),
+                      TextField(
+                        controller: _nameCtrl,
+                        style:
+                            const TextStyle(fontSize: 12, color: Colors.white),
+                        decoration: _inputDecoration('例如: 业务前端开发服务'),
                       ),
-                      const SizedBox(width: 10),
-                      _ChoiceTile(
-                        icon: Icons.view_in_ar,
-                        iconColor: AppColors.indigo,
-                        label: 'ngrok',
-                        subtitle: '极速稳定、易用',
-                        selected: _provider == 'ngrok',
-                        onTap: () => setState(() => _provider = 'ngrok'),
-                      ),
-                    ],
-                  ),
 
-                  const SizedBox(height: 14),
+                      const SizedBox(height: 14),
 
-                  const _FieldLabel('公网域名分配'),
-                  Row(
-                    children: [
-                      _ChoiceTile(
-                        icon: Icons.shuffle_rounded,
-                        label: '自动随机分配 (免配置)',
-                        subtitle: _provider == 'cloudflare'
-                            ? '即开即用 *.trycloudflare.com'
-                            : '即开即用 *.ngrok-free.app',
-                        selected: _mode == 'quick',
-                        onTap: () => setState(() => _mode = 'quick'),
-                      ),
-                      const SizedBox(width: 10),
-                      _ChoiceTile(
-                        icon: Icons.lock_outline_rounded,
-                        label: '专属自定义域名',
-                        subtitle: _provider == 'cloudflare'
-                            ? '绑定已有二级域名'
-                            : '绑定已有二级或静态域名',
-                        selected: _mode == 'custom',
-                        onTap: () => setState(() => _mode = 'custom'),
-                      ),
-                    ],
-                  ),
-
-                  if (_mode == 'custom') ...[
-                    const SizedBox(height: 12),
-
-                    // 如果是 Cloudflare 且已同步到官方域名列表，展示全自动组合输入
-                    if (_provider == 'cloudflare' && hasCfApi) ...[
                       Row(
                         children: [
-                          // 子域名前缀输入框
+                          const _FieldLabel('本地映射端口 (Target Port)'),
+                          const Spacer(),
+                          InkWell(
+                            onTap: _probing ? null : _probePort,
+                            borderRadius: BorderRadius.circular(4),
+                            child: Text(
+                              _probing ? '探测中...' : '探测端口占用',
+                              style: const TextStyle(
+                                  fontSize: 11, color: AppColors.sky),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
                           SizedBox(
                             width: 130,
                             child: TextField(
-                              controller: _subDomainCtrl,
-                              onChanged: (_) => setState(() {}),
+                              controller: _portCtrl,
+                              keyboardType: TextInputType.number,
                               style: const TextStyle(
                                 fontSize: 13,
                                 fontFamily: 'Consolas',
                                 fontWeight: FontWeight.w600,
                                 color: Colors.white,
                               ),
-                              decoration: _inputDecoration('子域 (如 t)'),
+                              decoration: _inputDecoration('8080'),
                             ),
                           ),
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 6),
-                            child: Text('.', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.textMuted)),
-                          ),
-                          // 主域名下拉选择框
+                          const SizedBox(width: 10),
                           Expanded(
-                            child: DropdownButtonFormField<CloudflareZone>(
-                              initialValue: _selectedZone,
+                            child: DropdownButtonFormField<String>(
                               isExpanded: true,
                               dropdownColor: const Color(0xFF161920),
-                              style: const TextStyle(fontSize: 12, color: Colors.white),
-                              decoration: _inputDecoration('选择主域名'),
-                              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: AppColors.textMuted),
-                              items: provider.cloudflareZones
-                                  .map((z) => DropdownMenuItem(
-                                        value: z,
-                                        child: Text(z.name, style: const TextStyle(fontSize: 12, fontFamily: 'Consolas', color: Colors.white)),
+                              style: const TextStyle(
+                                  fontSize: 12, color: AppColors.textSub),
+                              decoration:
+                                  _inputDecoration('从运行中的 Docker 容器快捷选择'),
+                              icon: const Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 16,
+                                  color: AppColors.textMuted),
+                              items: dockerList
+                                  .map((c) => DropdownMenuItem(
+                                        value: c.label,
+                                        child: Row(
+                                          children: [
+                                            const Icon(Icons.dns_outlined,
+                                                size: 13, color: AppColors.sky),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                c.label,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                    fontSize: 12,
+                                                    color: Colors.white),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ))
                                   .toList(),
-                              onChanged: (z) => setState(() => _selectedZone = z),
+                              onChanged: _applyDocker,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+
+                      if (_probe != null) ...[
+                        const SizedBox(height: 8),
+                        _ProbeResult(
+                          probe: _probe!,
+                          onKill: _killProbed,
+                        ),
+                      ],
+
+                      const SizedBox(height: 14),
+
+                      const _FieldLabel('穿透服务商'),
+                      Row(
+                        children: [
+                          _ChoiceTile(
+                            icon: Icons.cloud_outlined,
+                            iconColor: AppColors.amber,
+                            label: 'Cloudflare',
+                            subtitle: '免费无限制、高并发',
+                            selected: _provider == 'cloudflare',
+                            onTap: () =>
+                                setState(() => _provider = 'cloudflare'),
+                          ),
+                          const SizedBox(width: 10),
+                          _ChoiceTile(
+                            icon: Icons.view_in_ar,
+                            iconColor: AppColors.indigo,
+                            label: 'ngrok',
+                            subtitle: '极速稳定、易用',
+                            selected: _provider == 'ngrok',
+                            onTap: () => setState(() => _provider = 'ngrok'),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 14),
+
+                      const _FieldLabel('公网域名分配'),
+                      Row(
+                        children: [
+                          _ChoiceTile(
+                            icon: Icons.shuffle_rounded,
+                            label: '自动随机分配 (免配置)',
+                            subtitle: _provider == 'cloudflare'
+                                ? '即开即用 *.trycloudflare.com'
+                                : '即开即用 *.ngrok-free.app',
+                            selected: _mode == 'quick',
+                            onTap: () => setState(() => _mode = 'quick'),
+                          ),
+                          const SizedBox(width: 10),
+                          _ChoiceTile(
+                            icon: Icons.lock_outline_rounded,
+                            label: '专属自定义域名',
+                            subtitle: _provider == 'cloudflare'
+                                ? '绑定独立 Tunnel + 域名'
+                                : '绑定已有二级或静态域名',
+                            selected: _mode == 'custom',
+                            onTap: () => setState(() => _mode = 'custom'),
+                          ),
+                        ],
+                      ),
+
+                      if (_mode == 'custom') ...[
+                        const SizedBox(height: 12),
+                        if (_provider == 'cloudflare' && hasCfApi) ...[
+                          Row(
+                            children: [
+                              SizedBox(
+                                width: 130,
+                                child: TextField(
+                                  controller: _subDomainCtrl,
+                                  onChanged: (_) => setState(() {}),
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontFamily: 'Consolas',
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                  ),
+                                  decoration: _inputDecoration('子域 (如 t)'),
+                                ),
+                              ),
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 6),
+                                child: Text('.',
+                                    style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: AppColors.textMuted)),
+                              ),
+                              Expanded(
+                                child: DropdownButtonFormField<CloudflareZone>(
+                                  initialValue: _selectedZone,
+                                  isExpanded: true,
+                                  dropdownColor: const Color(0xFF161920),
+                                  style: const TextStyle(
+                                      fontSize: 12, color: Colors.white),
+                                  decoration: _inputDecoration('选择主域名'),
+                                  icon: const Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      size: 16,
+                                      color: AppColors.textMuted),
+                                  items: provider.cloudflareZones
+                                      .map((z) => DropdownMenuItem(
+                                            value: z,
+                                            child: Text(z.name,
+                                                style: const TextStyle(
+                                                    fontSize: 12,
+                                                    fontFamily: 'Consolas',
+                                                    color: Colors.white)),
+                                          ))
+                                      .toList(),
+                                  onChanged: (z) =>
+                                      setState(() => _selectedZone = z),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          const _FieldLabel('Cloudflare Tunnel 归属策略'),
+                          Row(
+                            children: [
+                              _ChoiceTile(
+                                icon: Icons.shield_outlined,
+                                iconColor: AppColors.green,
+                                label: '自动创建独立 Tunnel',
+                                subtitle: '推荐：多设备隔离、独立启停',
+                                selected: _cfBindingMode == 'auto',
+                                onTap: () =>
+                                    setState(() => _cfBindingMode = 'auto'),
+                              ),
+                              const SizedBox(width: 10),
+                              _ChoiceTile(
+                                icon: Icons.hub_outlined,
+                                iconColor: AppColors.amber,
+                                label: '绑定已有 Tunnel',
+                                subtitle: '高级：复用云端指定 Tunnel',
+                                selected: _cfBindingMode == 'existing',
+                                onTap: () => setState(
+                                    () => _cfBindingMode = 'existing'),
+                              ),
+                            ],
+                          ),
+                          if (_cfBindingMode == 'existing') ...[
+                            const SizedBox(height: 8),
+                            if (provider.cloudflareTunnels.isEmpty)
+                              const Text(
+                                '当前账号下尚无可用的已有 Tunnel，请改用「自动创建独立 Tunnel」。',
+                                style: TextStyle(
+                                    fontSize: 11, color: AppColors.amber),
+                              )
+                            else ...[
+                              DropdownButtonFormField<String>(
+                                initialValue: _selectedExistingTunnelId,
+                                isExpanded: true,
+                                dropdownColor: const Color(0xFF161920),
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.white),
+                                decoration: _inputDecoration('选择已有 Tunnel'),
+                                icon: const Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 16,
+                                    color: AppColors.textMuted),
+                                items: provider.cloudflareTunnels
+                                    .map((ct) => DropdownMenuItem(
+                                          value: ct.id,
+                                          child: Text(
+                                            '${ct.name} (${ct.status})',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                                fontSize: 12,
+                                                fontFamily: 'Consolas',
+                                                color: Colors.white),
+                                          ),
+                                        ))
+                                    .toList(),
+                                onChanged: (v) => setState(
+                                    () => _selectedExistingTunnelId = v),
+                              ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                '注意：复用已有 Tunnel 时，若另有其他进程也连接该 Tunnel，停止本条记录不会切断其他副本转发的流量。',
+                                style: TextStyle(
+                                    fontSize: 10.5, color: AppColors.amber),
+                              ),
+                            ],
+                          ],
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF121418),
+                              borderRadius: BorderRadius.circular(6),
+                              border:
+                                  Border.all(color: const Color(0xFF222631)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.auto_awesome,
+                                    size: 12, color: AppColors.sky),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    _cfBindingMode == 'auto'
+                                        ? '完整主机名: $fullDomainPreview（保存时自动新建独立 Tunnel、Ingress 与 DNS，冲突会提前提示）'
+                                        : '完整主机名: $fullDomainPreview（追加到所选 Tunnel 的 Ingress 与 DNS，冲突会提前提示）',
+                                    style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontFamily: 'Consolas',
+                                        color: AppColors.sky),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ] else ...[
+                          // 手动输入模式
+                          TextField(
+                            controller: _domainCtrl,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontFamily: 'Consolas',
+                              color: Colors.white,
+                            ),
+                            decoration:
+                                _inputDecoration('输入自定义域名，如 app.mydomain.com'),
+                          ),
+                          if (_provider == 'cloudflare') ...[
+                            const SizedBox(height: 8),
+                            TextField(
+                              controller: _manualTokenCtrl,
+                              obscureText: true,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontFamily: 'Consolas',
+                                color: Colors.white,
+                              ),
+                              decoration: _inputDecoration(
+                                  '可选：本记录专属 Tunnel Token（留空则使用全局手动 Token）'),
+                            ),
+                            const SizedBox(height: 6),
+                            InkWell(
+                              onTap: () {
+                                showDialog(
+                                  context: context,
+                                  builder: (_) => const EngineConfigDialog(
+                                      engine: EngineType.cloudflare),
+                                );
+                              },
+                              child: const Text(
+                                '提示：在左侧 Cloudflare 配置中启用 API 全自动模式并同步，可为每条记录自动创建独立 Tunnel 与 DNS',
+                                style: TextStyle(
+                                    fontSize: 10.5, color: AppColors.sky),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+
+              // 底部操作按钮
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                decoration: const BoxDecoration(
+                  color: Color(0xFF12141A),
+                  borderRadius:
+                      BorderRadius.vertical(bottom: Radius.circular(16)),
+                  border: Border(top: BorderSide(color: Color(0xFF222631))),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: _isSaving ? null : () => Navigator.pop(context),
+                      child: const Text('取消',
+                          style: TextStyle(
+                              fontSize: 12, color: AppColors.textSub)),
+                    ),
+                    const SizedBox(width: 10),
+                    InkWell(
+                      onTap: _isSaving ? null : _save,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 8),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF121418),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: const Color(0xFF222631)),
+                          color: AppColors.blue,
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppColors.blue.withValues(alpha: 0.35),
+                              blurRadius: 10,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.auto_awesome, size: 12, color: AppColors.sky),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                '完整主机名: $fullDomainPreview (保存时自动添加 CNAME 与 Ingress 路由)',
-                                style: const TextStyle(fontSize: 10.5, fontFamily: 'Consolas', color: AppColors.sky),
+                            if (_isSaving) ...[
+                              const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 1.5, color: Colors.white),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Text(
+                              _isSaving ? '云端配置中...' : '保存并加入',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
                               ),
                             ),
                           ],
                         ),
                       ),
-                    ] else ...[
-                      // 普通手动输入模式
-                      TextField(
-                        controller: _domainCtrl,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontFamily: 'Consolas',
-                          color: Colors.white,
-                        ),
-                        decoration: _inputDecoration('输入自定义域名，如 app.mydomain.com'),
-                      ),
-                      if (_provider == 'cloudflare' && !hasCfApi) ...[
-                        const SizedBox(height: 6),
-                        InkWell(
-                          onTap: () {
-                            showDialog(
-                              context: context,
-                              builder: (_) => const EngineConfigDialog(engine: EngineType.cloudflare),
-                            );
-                          },
-                          child: const Text(
-                            '💡 提示：在左侧 Cloudflare 配置中填入 API Token，即可自动列出域名并一键自动绑定',
-                            style: TextStyle(fontSize: 10.5, color: AppColors.sky),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ],
-                ],
-              ),
-            ),
-
-            // 底部操作按钮
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-              decoration: const BoxDecoration(
-                color: Color(0xFF12141A),
-                borderRadius: BorderRadius.vertical(bottom: Radius.circular(16)),
-                border: Border(top: BorderSide(color: Color(0xFF222631))),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('取消', style: TextStyle(fontSize: 12, color: AppColors.textSub)),
-                  ),
-                  const SizedBox(width: 10),
-                  InkWell(
-                    onTap: _isSaving ? null : _save,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: AppColors.blue,
-                        borderRadius: BorderRadius.circular(8),
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppColors.blue.withValues(alpha: 0.35),
-                            blurRadius: 10,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        children: [
-                          if (_isSaving) ...[
-                            const SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.white),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          Text(
-                            _isSaving ? '自动绑定中...' : '保存并加入',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -527,7 +727,8 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
         isDense: true,
         filled: true,
         fillColor: const Color(0xFF0F1116),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: const BorderSide(color: Color(0xFF222631)),
@@ -598,7 +799,10 @@ class _ChoiceTile extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(icon, size: 16, color: iconColor ?? (selected ? AppColors.blue : AppColors.textMuted)),
+              Icon(icon,
+                  size: 16,
+                  color: iconColor ??
+                      (selected ? AppColors.blue : AppColors.textMuted)),
               const SizedBox(width: 8),
               Expanded(
                 child: Column(
@@ -608,7 +812,8 @@ class _ChoiceTile extends StatelessWidget {
                       label,
                       style: TextStyle(
                         fontSize: 11.5,
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                        fontWeight:
+                            selected ? FontWeight.w600 : FontWeight.w500,
                         color: selected ? Colors.white : AppColors.textMain,
                       ),
                     ),
@@ -651,7 +856,8 @@ class _ProbeResult extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const Icon(Icons.check_circle_rounded, size: 12, color: AppColors.green),
+            const Icon(Icons.check_circle_rounded,
+                size: 12, color: AppColors.green),
             const SizedBox(width: 6),
             Text('端口 ${probe.port} 空闲，可以立即进行穿透',
                 style: const TextStyle(fontSize: 11, color: AppColors.green)),
@@ -660,9 +866,11 @@ class _ProbeResult extends StatelessWidget {
       );
     }
 
-    final isDocker = probe.processName?.toLowerCase().contains('docker') ?? false;
-    final isOrphanTunnel = (probe.processName?.toLowerCase().contains('cloudflared') ?? false) ||
-        (probe.processName?.toLowerCase().contains('ngrok') ?? false);
+    final isDocker =
+        probe.processName?.toLowerCase().contains('docker') ?? false;
+    final isOrphanTunnel =
+        (probe.processName?.toLowerCase().contains('cloudflared') ?? false) ||
+            (probe.processName?.toLowerCase().contains('ngrok') ?? false);
 
     if (isDocker) {
       return Container(
@@ -674,7 +882,8 @@ class _ProbeResult extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const Icon(Icons.check_circle_rounded, size: 12, color: AppColors.green),
+            const Icon(Icons.check_circle_rounded,
+                size: 12, color: AppColors.green),
             const SizedBox(width: 6),
             Text('端口 ${probe.port} 已由 Docker 容器正常监听中',
                 style: const TextStyle(fontSize: 11, color: AppColors.green)),
@@ -695,8 +904,12 @@ class _ProbeResult extends StatelessWidget {
           children: [
             const Icon(Icons.sensors_rounded, size: 12, color: AppColors.sky),
             const SizedBox(width: 6),
-            Text('端口 ${probe.port} 已有本地服务监听: ${probe.processName ?? "未知"} (PID: ${probe.pid})',
-                style: const TextStyle(fontSize: 11, color: AppColors.sky)),
+            Expanded(
+              child: Text(
+                '端口 ${probe.port} 已有本地服务监听: ${probe.processName ?? "未知"} (PID: ${probe.pid})',
+                style: const TextStyle(fontSize: 11, color: AppColors.sky),
+              ),
+            ),
           ],
         ),
       );
@@ -711,7 +924,8 @@ class _ProbeResult extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.warning_amber_rounded, size: 13, color: AppColors.amber),
+          const Icon(Icons.warning_amber_rounded,
+              size: 13, color: AppColors.amber),
           const SizedBox(width: 6),
           Expanded(
             child: Text(

@@ -41,4 +41,18 @@ void main() {
     expect(await svc.killProcessTree(9412), isTrue);
     expect(captured, ['taskkill', '/F', '/T', '/PID', '9412']);
   });
+
+  test('buildOrphanKillScript 限定托管目录、排除存活 PID 并拒绝无条件强杀', () {
+    expect(PortMonitorService.buildOrphanKillScript(), isNull);
+
+    final script = PortMonitorService.buildOrphanKillScript(
+      port: 80,
+      managedBinDir: r'D:\EasyTunnel\bin',
+      excludePids: {1001, 2002},
+    );
+    expect(script, isNotNull);
+    expect(script, contains(r"StartsWith('D:\EasyTunnel\bin\'"));
+    expect(script, contains('-notin @(1001,2002)'));
+    expect(script, contains(':80'));
+  });
 }
