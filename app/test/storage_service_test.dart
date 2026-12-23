@@ -34,6 +34,23 @@ void main() {
     expect(cfg.settings.detailedLogs, isTrue);
   });
 
+  test('save 在入队时捕获配置，后续内存修改不会改变已提交快照', () async {
+    final svc = StorageService(File('${tmp.path}/config.json'));
+    final cfg = AppConfig(
+      tunnels: [TunnelModel(id: 'a', name: 'before', targetPort: 3000)],
+      settings: AppSettings(cloudflareAccountId: 'account-before'),
+    );
+    final saving = svc.save(cfg);
+    cfg.tunnels.single.name = 'after';
+    cfg.settings.cloudflareAccountId = 'account-after';
+    cfg.tunnels.add(TunnelModel(id: 'b', name: 'later', targetPort: 8080));
+    await saving;
+
+    final loaded = await svc.load();
+    expect(loaded.tunnels.single.name, 'before');
+    expect(loaded.settings.cloudflareAccountId, 'account-before');
+  });
+
   test('JSON 损坏时返回默认配置', () async {
     final file = File('${tmp.path}/bad.json');
     await file.writeAsString('{not json');

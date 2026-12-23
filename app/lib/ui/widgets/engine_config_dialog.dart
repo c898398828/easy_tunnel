@@ -22,6 +22,7 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
   bool _obscureApi = true;
   bool _rechecking = false;
   bool _syncingApi = false;
+  bool _saving = false;
   int _activeMode = 0; // 0: API 全自动模式, 1: 纯手动 Token 模式
 
   bool get _isCf => widget.engine == EngineType.cloudflare;
@@ -49,25 +50,45 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
     final provider = context.read<TunnelProvider>();
     final val = _tokenCtrl.text.trim();
-    if (_isCf) {
-      provider.settings.cloudflareAuthMode =
-          _activeMode == 0 ? 'api' : 'manual';
-      provider.settings.cloudflareToken = val;
-      provider.settings.cloudflareApiToken = _apiTokenCtrl.text.trim();
-    } else {
-      provider.settings.ngrokToken = val;
+    try {
+      if (_isCf) {
+        final saved = await provider.saveCloudflareCredentials(
+          authMode: _activeMode == 0 ? 'api' : 'manual',
+          runtimeToken: val,
+          apiToken: _apiTokenCtrl.text.trim(),
+        );
+        if (!saved) return;
+      } else {
+        provider.settings.ngrokToken = val;
+        await provider.saveSettings();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${_isCf ? "Cloudflare" : "ngrok"} 凭据已保存',
+            style: const TextStyle(fontSize: 12),
+          ),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 1),
+        ),
+      );
+      Navigator.pop(context);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('凭据保存失败，$error', style: const TextStyle(fontSize: 12)),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
-    await provider.saveSettings();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('${_isCf ? "Cloudflare" : "ngrok"} 凭据已保存',
-          style: const TextStyle(fontSize: 12)),
-      behavior: SnackBarBehavior.floating,
-      duration: const Duration(seconds: 1),
-    ));
-    Navigator.pop(context);
   }
 
   Future<void> _syncCloudflare() async {
@@ -83,16 +104,18 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
     setState(() => _syncingApi = true);
     final provider = context.read<TunnelProvider>();
     try {
-      await provider.syncCloudflareAccount(token: token);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(
-          '账号同步成功！已加载当前账号 ${provider.activeAccountCloudflareZones.length} 个主域名、${provider.cloudflareTunnels.length} 个现有 Tunnel（不会覆盖本地绑定）',
-          style: const TextStyle(fontSize: 12),
+      final synced = await provider.syncCloudflareAccount(token: token);
+      if (!mounted || !synced) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '账号同步成功！已加载当前账号 ${provider.activeAccountCloudflareZones.length} 个主域名、${provider.cloudflareTunnels.length} 个现有 Tunnel（不会覆盖本地绑定）',
+            style: const TextStyle(fontSize: 12),
+          ),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
         ),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-      ));
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -321,12 +344,15 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                           ),
                           const SizedBox(width: 8),
                           InkWell(
-                            onTap: _syncingApi ? null : _syncCloudflare,
+                            onTap: _syncingApi || _saving
+                                ? null
+                                : _syncCloudflare,
                             borderRadius: BorderRadius.circular(6),
                             child: Container(
                               height: 34,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 12),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
                               decoration: BoxDecoration(
                                 color: AppColors.blue,
                                 borderRadius: BorderRadius.circular(6),
@@ -484,26 +510,32 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                 children: [
                   TextButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('取消',
-                        style:
-                            TextStyle(fontSize: 12, color: AppColors.textSub)),
+                    child: const Text(
+                      '取消',
+                      style: TextStyle(fontSize: 12, color: AppColors.textSub),
+                    ),
                   ),
                   const SizedBox(width: 8),
                   InkWell(
-                    onTap: _save,
+                    onTap: _saving || _syncingApi ? null : _save,
                     borderRadius: BorderRadius.circular(6),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 7),
+                        horizontal: 16,
+                        vertical: 7,
+                      ),
                       decoration: BoxDecoration(
                         color: AppColors.blue,
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      child: const Text('保存配置',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white)),
+                      child: Text(
+                        _saving ? '保存中...' : '保存配置',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
                     ),
                   ),
                 ],

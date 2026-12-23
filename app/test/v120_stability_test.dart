@@ -165,6 +165,7 @@ class _ScriptedEngine extends TunnelEngine {
 }
 
 class _AutoCfFakeApi extends CloudflareApiService {
+  final Map<String, Map<String, dynamic>> configurations = {};
   int createTunnelCalls = 0;
   int upsertDnsCalls = 0;
   bool lastCreateOnly = false;
@@ -259,10 +260,38 @@ class _AutoCfFakeApi extends CloudflareApiService {
     required int localPort,
     bool replaceAll = false,
     String? previousHostname,
+    bool rejectExistingHostname = false,
+    void Function(Map<String, dynamic> previous, Map<String, dynamic> written)?
+    onBeforeWrite,
   }) async {
     if (failBindRoute) {
       throw Exception('HTTP 403 Forbidden: bindTunnelRoute denied');
     }
+    await super.bindTunnelRoute(
+      accountId: accountId,
+      tunnelId: tunnelId,
+      hostname: hostname,
+      localPort: localPort,
+      replaceAll: replaceAll,
+      previousHostname: previousHostname,
+      rejectExistingHostname: rejectExistingHostname,
+      onBeforeWrite: onBeforeWrite,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>?> getTunnelConfiguration({
+    required String accountId,
+    required String tunnelId,
+  }) async => configurations[tunnelId];
+
+  @override
+  Future<void> setTunnelConfiguration({
+    required String accountId,
+    required String tunnelId,
+    required Map<String, dynamic> configuration,
+  }) async {
+    configurations[tunnelId] = configuration;
   }
 
   @override

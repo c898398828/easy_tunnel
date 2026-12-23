@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 import 'package:easy_tunnel/models/tunnel_model.dart';
 import 'package:easy_tunnel/providers/tunnel_provider.dart';
 import 'package:easy_tunnel/services/cloudflare_api_service.dart';
@@ -10,6 +12,7 @@ import 'package:easy_tunnel/services/docker_service.dart';
 import 'package:easy_tunnel/services/port_monitor_service.dart';
 import 'package:easy_tunnel/services/storage_service.dart';
 import 'package:easy_tunnel/services/tunnel_engine.dart';
+import 'package:easy_tunnel/ui/widgets/engine_config_dialog.dart';
 
 class _MemStorage extends StorageService {
   AppConfig stored = AppConfig();
@@ -163,6 +166,7 @@ class _Review2CfApi extends CloudflareApiService {
     CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
   ];
   List<CloudflareTunnelSummary> tunnels = const [];
+  final Map<String, Map<String, dynamic>> configurations = {};
 
   _Review2CfApi() : super(apiToken: 'fake-token');
 
@@ -200,21 +204,19 @@ class _Review2CfApi extends CloudflareApiService {
   }
 
   @override
-  Future<void> bindTunnelRoute({
+  Future<Map<String, dynamic>?> getTunnelConfiguration({
     required String accountId,
     required String tunnelId,
-    required String hostname,
-    required int localPort,
-    bool replaceAll = false,
-    String? previousHostname,
-  }) async {}
+  }) async => configurations[tunnelId];
 
   @override
-  Future<void> removeTunnelRoute({
+  Future<void> setTunnelConfiguration({
     required String accountId,
     required String tunnelId,
-    required String hostname,
-  }) async {}
+    required Map<String, dynamic> configuration,
+  }) async {
+    configurations[tunnelId] = configuration;
+  }
 
   @override
   Future<List<CloudflareDnsRecord>> listDnsRecords({
@@ -306,6 +308,133 @@ class _Review2CfApi extends CloudflareApiService {
 
   @override
   void close() {}
+}
+
+class _SyncApi extends _Review2CfApi {
+  Completer<void>? verificationGate;
+  Completer<void>? zonesGate;
+  final Completer<void> tunnelsListed = Completer<void>();
+  bool valid = true;
+  int verificationCalls = 0;
+
+  _SyncApi(String accountId) {
+    zones = [
+      CloudflareZone(
+        id: 'zone-$accountId',
+        name: '$accountId.example.com',
+        accountId: accountId,
+      ),
+    ];
+    tunnels = [
+      CloudflareTunnelSummary(
+        id: 'tunnel-$accountId',
+        name: accountId,
+        status: 'healthy',
+      ),
+    ];
+  }
+
+  @override
+  Future<bool> verifyToken() async {
+    verificationCalls++;
+    await verificationGate?.future;
+    return valid;
+  }
+
+  @override
+  Future<List<CloudflareZone>> listZones() async {
+    await zonesGate?.future;
+    return zones;
+  }
+
+  @override
+  Future<List<CloudflareTunnelSummary>> listTunnels(String accountId) async {
+    if (!tunnelsListed.isCompleted) tunnelsListed.complete();
+    return super.listTunnels(accountId);
+  }
+}
+
+class _SyncStorage extends _MemStorage {
+  Completer<void>? firstSaveGate;
+  final Completer<void> firstSaveEntered = Completer<void>();
+  bool failFirstSave = false;
+  int attempts = 0;
+
+  @override
+  Future<void> save(AppConfig config) async {
+    final snapshot = AppConfig.fromJson(config.toJson());
+    if (attempts++ == 0 && firstSaveGate != null) {
+      firstSaveEntered.complete();
+      await firstSaveGate!.future;
+      if (failFirstSave) {
+        throw const FileSystemException('simulated first save failure');
+      }
+    }
+    await super.save(snapshot);
+  }
+}
+
+TunnelProvider _syncProvider(_MemStorage storage, Map<String, _SyncApi> apis) {
+  final provider = TunnelProvider(
+    storage: storage,
+    deps: _DepsStub(),
+    engine: _FakeEngine(),
+    portMonitor: _PortStub(),
+    docker: _DockerStub(),
+    cloudflareApiFactory: (token) => apis[token]!,
+  );
+  provider.settings
+    ..cloudflareAuthMode = 'api'
+    ..cloudflareToken = 'old-runtime-token'
+    ..cloudflareApiToken = 'old-sync-token'
+    ..cloudflareAccountId = 'acc-old';
+  provider.cloudflareZones = const [
+    CloudflareZone(
+      id: 'zone-old',
+      name: 'old.example.com',
+      accountId: 'acc-old',
+    ),
+  ];
+  provider.cloudflareTunnels = const [
+    CloudflareTunnelSummary(id: 'tunnel-old', name: 'old', status: 'healthy'),
+  ];
+  provider.hasSyncedCloudflareTunnels = true;
+  storage.stored = AppConfig.fromJson(
+    AppConfig(settings: provider.settings).toJson(),
+  );
+  return provider;
+}
+
+class _FalseSyncProvider extends TunnelProvider {
+  _FalseSyncProvider()
+    : super(
+        storage: _MemStorage(),
+        deps: _DepsStub(),
+        engine: _FakeEngine(),
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+      );
+
+  @override
+  Future<bool> syncCloudflareAccount({String? token}) async => false;
+}
+
+Future<void> _pumpEngineDialog(
+  WidgetTester tester,
+  TunnelProvider provider,
+) async {
+  tester.view.physicalSize = const Size(900, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    ChangeNotifierProvider<TunnelProvider>.value(
+      value: provider,
+      child: const MaterialApp(
+        home: Scaffold(body: EngineConfigDialog(engine: EngineType.cloudflare)),
+      ),
+    ),
+  );
 }
 
 Future<void> _waitUntil(
@@ -902,6 +1031,316 @@ void main() {
       expect(current.status, TunnelStatus.running);
 
       provider.dispose();
+    });
+  });
+
+  group('第三轮账号同步', () {
+    test('较早请求迟到时保留最新账号和缓存并返回 false', () async {
+      final first = _SyncApi('acc-first')..zonesGate = Completer<void>();
+      final second = _SyncApi('acc-second');
+      final provider = _syncProvider(_MemStorage(), {
+        'first-sync-token': first,
+        'second-sync-token': second,
+      });
+      addTearDown(provider.dispose);
+
+      final oldRequest = provider.syncCloudflareAccount(
+        token: 'first-sync-token',
+      );
+      expect(
+        await provider.syncCloudflareAccount(token: 'second-sync-token'),
+        isTrue,
+      );
+      first.zonesGate!.complete();
+      expect(await oldRequest, isFalse);
+      expect(provider.settings.cloudflareApiToken, 'second-sync-token');
+      expect(provider.settings.cloudflareAccountId, 'acc-second');
+      expect(provider.cloudflareZones.single.id, 'zone-acc-second');
+      expect(provider.cloudflareTunnels.single.id, 'tunnel-acc-second');
+      expect(provider.isSyncingCloudflare, isFalse);
+    });
+
+    test('旧请求写盘失败不能回滚后续请求的账号数据', () async {
+      final storage = _SyncStorage()
+        ..firstSaveGate = Completer<void>()
+        ..failFirstSave = true;
+      final second = _SyncApi('acc-second');
+      final provider = _syncProvider(storage, {
+        'first-sync-token': _SyncApi('acc-first'),
+        'second-sync-token': second,
+      });
+      addTearDown(provider.dispose);
+
+      final oldRequest = provider
+          .syncCloudflareAccount(token: 'first-sync-token')
+          .catchError((_) => false);
+      await storage.firstSaveEntered.future;
+      final latestRequest = provider.syncCloudflareAccount(
+        token: 'second-sync-token',
+      );
+      await second.tunnelsListed.future;
+      await Future<void>.delayed(Duration.zero);
+      storage.firstSaveGate!.complete();
+
+      expect(await oldRequest, isFalse);
+      expect(await latestRequest, isTrue);
+      expect(provider.settings.cloudflareApiToken, 'second-sync-token');
+      expect(provider.settings.cloudflareAccountId, 'acc-second');
+      expect(provider.cloudflareZones.single.id, 'zone-acc-second');
+      expect(storage.stored.settings.cloudflareApiToken, 'second-sync-token');
+    });
+
+    test('旧请求失败不会结束最新请求的同步状态', () async {
+      final first = _SyncApi('acc-first')
+        ..verificationGate = Completer<void>()
+        ..valid = false;
+      final second = _SyncApi('acc-second')..zonesGate = Completer<void>();
+      final provider = _syncProvider(_MemStorage(), {
+        'first-sync-token': first,
+        'second-sync-token': second,
+      });
+      addTearDown(provider.dispose);
+
+      final oldRequest = provider
+          .syncCloudflareAccount(token: 'first-sync-token')
+          .catchError((_) => false);
+      final latestRequest = provider.syncCloudflareAccount(
+        token: 'second-sync-token',
+      );
+      first.verificationGate!.complete();
+      expect(await oldRequest, isFalse);
+      expect(provider.isSyncingCloudflare, isTrue);
+
+      second.zonesGate!.complete();
+      expect(await latestRequest, isTrue);
+      expect(provider.isSyncingCloudflare, isFalse);
+      expect(provider.settings.cloudflareAccountId, 'acc-second');
+    });
+
+    test('API 凭据验证和写盘失败均完整保留旧凭据与账号缓存', () async {
+      final storage = _MemStorage();
+      final api = _SyncApi('acc-new')..valid = false;
+      final provider = _syncProvider(storage, {'new-sync-token': api});
+      addTearDown(provider.dispose);
+
+      Future<bool> save() => provider.saveCloudflareCredentials(
+        authMode: 'api',
+        runtimeToken: 'new-runtime-token',
+        apiToken: 'new-sync-token',
+      );
+      await expectLater(save(), throwsA(isA<Exception>()));
+      expect(storage.saveCalls, 0);
+      api.valid = true;
+      storage.failNextSave = true;
+      await expectLater(save(), throwsA(isA<FileSystemException>()));
+
+      expect(provider.settings.cloudflareApiToken, 'old-sync-token');
+      expect(provider.settings.cloudflareToken, 'old-runtime-token');
+      expect(provider.settings.cloudflareAccountId, 'acc-old');
+      expect(provider.cloudflareZones.single.id, 'zone-old');
+      expect(provider.cloudflareTunnels.single.id, 'tunnel-old');
+      expect(provider.hasSyncedCloudflareTunnels, isTrue);
+      expect(provider.isSyncingCloudflare, isFalse);
+      expect(storage.stored.settings.cloudflareApiToken, 'old-sync-token');
+    });
+
+    test('手动凭据保存使在途同步失效并清除旧账号缓存', () async {
+      final storage = _MemStorage();
+      final api = _SyncApi('acc-new')..zonesGate = Completer<void>();
+      final provider = _syncProvider(storage, {'new-sync-token': api});
+      addTearDown(provider.dispose);
+      final oldRequest = provider.syncCloudflareAccount(
+        token: 'new-sync-token',
+      );
+
+      expect(
+        await provider.saveCloudflareCredentials(
+          authMode: 'manual',
+          runtimeToken: 'manual-runtime-token',
+          apiToken: 'staged-api-token',
+        ),
+        isTrue,
+      );
+      api.zonesGate!.complete();
+      expect(await oldRequest, isFalse);
+      expect(provider.settings.cloudflareAuthMode, 'manual');
+      expect(provider.settings.cloudflareToken, 'manual-runtime-token');
+      expect(provider.settings.cloudflareApiToken, 'staged-api-token');
+      expect(provider.settings.cloudflareAccountId, isEmpty);
+      expect(provider.cloudflareZones, isEmpty);
+      expect(provider.cloudflareTunnels, isEmpty);
+      expect(provider.hasSyncedCloudflareTunnels, isFalse);
+      expect(provider.isSyncingCloudflare, isFalse);
+      expect(storage.stored.settings.cloudflareAccountId, isEmpty);
+    });
+
+    test('手动凭据写盘失败回滚自身字段并保持旧同步失效', () async {
+      final storage = _MemStorage()..failNextSave = true;
+      final api = _SyncApi('acc-new')..zonesGate = Completer<void>();
+      final provider = _syncProvider(storage, {'new-sync-token': api});
+      addTearDown(provider.dispose);
+      final oldRequest = provider.syncCloudflareAccount(
+        token: 'new-sync-token',
+      );
+
+      await expectLater(
+        provider.saveCloudflareCredentials(
+          authMode: 'manual',
+          runtimeToken: 'manual-runtime-token',
+          apiToken: '',
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      api.zonesGate!.complete();
+      expect(await oldRequest, isFalse);
+      expect(provider.settings.cloudflareAuthMode, 'api');
+      expect(provider.settings.cloudflareApiToken, 'old-sync-token');
+      expect(provider.settings.cloudflareToken, 'old-runtime-token');
+      expect(provider.settings.cloudflareAccountId, 'acc-old');
+      expect(provider.cloudflareZones.single.id, 'zone-old');
+      expect(provider.cloudflareTunnels.single.id, 'tunnel-old');
+    });
+
+    test('清空 API Token 直接保存空账号并清除旧缓存', () async {
+      final storage = _MemStorage();
+      final provider = _syncProvider(storage, {});
+      addTearDown(provider.dispose);
+      expect(
+        await provider.saveCloudflareCredentials(
+          authMode: 'api',
+          runtimeToken: '',
+          apiToken: '',
+        ),
+        isTrue,
+      );
+      expect(storage.saveCalls, 1);
+      expect(provider.settings.cloudflareApiToken, isEmpty);
+      expect(provider.settings.cloudflareAccountId, isEmpty);
+      expect(provider.cloudflareZones, isEmpty);
+      expect(provider.cloudflareTunnels, isEmpty);
+      expect(provider.hasSyncedCloudflareTunnels, isFalse);
+    });
+
+    test('API 凭据与运行 Token 一次提交，同 Token 保存复用有效缓存', () async {
+      final storage = _MemStorage();
+      final api = _SyncApi('acc-new');
+      final provider = _syncProvider(storage, {'new-sync-token': api});
+      addTearDown(provider.dispose);
+      expect(
+        await provider.saveCloudflareCredentials(
+          authMode: 'api',
+          runtimeToken: 'new-runtime-token',
+          apiToken: 'new-sync-token',
+        ),
+        isTrue,
+      );
+      expect(storage.saveCalls, 1);
+      expect(storage.stored.settings.cloudflareApiToken, 'new-sync-token');
+      expect(storage.stored.settings.cloudflareToken, 'new-runtime-token');
+      expect(storage.stored.settings.cloudflareAccountId, 'acc-new');
+      expect(provider.cloudflareZones.single.id, 'zone-acc-new');
+      expect(provider.cloudflareTunnels.single.id, 'tunnel-acc-new');
+
+      expect(
+        await provider.saveCloudflareCredentials(
+          authMode: 'api',
+          runtimeToken: 'edited-runtime-token',
+          apiToken: 'new-sync-token',
+        ),
+        isTrue,
+      );
+      expect(api.verificationCalls, 1);
+      expect(storage.saveCalls, 2);
+      expect(provider.settings.cloudflareAccountId, 'acc-new');
+      expect(provider.settings.cloudflareToken, 'edited-runtime-token');
+    });
+
+    test('同 Token 保存排队后前次提交失败时重新验证账号，避免混用缓存', () async {
+      final storage = _SyncStorage()
+        ..firstSaveGate = Completer<void>()
+        ..failFirstSave = true;
+      final api = _SyncApi('acc-new');
+      final provider = _syncProvider(storage, {'new-sync-token': api});
+      addTearDown(provider.dispose);
+      final oldRequest = provider
+          .syncCloudflareAccount(token: 'new-sync-token')
+          .catchError((_) => false);
+      await storage.firstSaveEntered.future;
+      final save = provider.saveCloudflareCredentials(
+        authMode: 'api',
+        runtimeToken: 'new-runtime-token',
+        apiToken: 'new-sync-token',
+      );
+      storage.firstSaveGate!.complete();
+      expect(await oldRequest, isFalse);
+      expect(await save, isTrue);
+      expect(api.verificationCalls, 2);
+      expect(provider.settings.cloudflareApiToken, 'new-sync-token');
+      expect(provider.settings.cloudflareAccountId, 'acc-new');
+      expect(provider.cloudflareZones.single.id, 'zone-acc-new');
+      expect(storage.stored.settings.cloudflareAccountId, 'acc-new');
+      expect(storage.stored.settings.cloudflareToken, 'new-runtime-token');
+    });
+
+    test('旧配置同 Token 但账号尚未同步时先验证并修正账号', () async {
+      final storage = _MemStorage();
+      final api = _SyncApi('acc-new');
+      final provider = _syncProvider(storage, {'new-sync-token': api});
+      addTearDown(provider.dispose);
+      provider.settings.cloudflareApiToken = 'new-sync-token';
+      provider.hasSyncedCloudflareTunnels = false;
+
+      expect(
+        await provider.saveCloudflareCredentials(
+          authMode: 'api',
+          runtimeToken: 'new-runtime-token',
+          apiToken: 'new-sync-token',
+        ),
+        isTrue,
+      );
+      expect(api.verificationCalls, 1);
+      expect(storage.saveCalls, 1);
+      expect(provider.settings.cloudflareAccountId, 'acc-new');
+      expect(provider.cloudflareZones.single.id, 'zone-acc-new');
+      expect(provider.cloudflareTunnels.single.id, 'tunnel-acc-new');
+      expect(storage.stored.settings.cloudflareAccountId, 'acc-new');
+    });
+
+    testWidgets('配置弹窗验证 API 后保存失败显示 Snackbar 并保留旧配置', (tester) async {
+      final storage = _MemStorage()..failNextSave = true;
+      final api = _SyncApi('acc-new');
+      final provider = _syncProvider(storage, {'new-sync-token': api});
+      addTearDown(provider.dispose);
+      await _pumpEngineDialog(tester, provider);
+      await tester.enterText(find.byType(TextField).first, 'new-sync-token');
+      await tester.tap(find.text('保存配置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(api.verificationCalls, 1);
+      expect(provider.settings.cloudflareApiToken, 'old-sync-token');
+      expect(provider.settings.cloudflareAccountId, 'acc-old');
+      expect(find.textContaining('凭据保存失败'), findsOneWidget);
+      expect(find.textContaining('凭据已保存'), findsNothing);
+      expect(find.byType(EngineConfigDialog), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('配置弹窗同步返回 false 时不显示成功提示', (tester) async {
+      final provider = _FalseSyncProvider();
+      addTearDown(provider.dispose);
+      await _pumpEngineDialog(tester, provider);
+      await tester.enterText(find.byType(TextField).first, 'unused-sync-token');
+      await tester.tap(find.text('同步账号与域名'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.textContaining('账号同步成功'), findsNothing);
+      expect(find.text('同步账号与域名'), findsOneWidget);
+      expect(find.byType(EngineConfigDialog), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
   });
 }

@@ -100,7 +100,20 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: () async {
                   await provider.inspectAllPorts();
                   if (provider.canManageCloudflareApi) {
-                    await provider.syncCloudflareAccount();
+                    final synced = await provider.syncCloudflareAccount();
+                    if (!synced) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            '账号同步已由更新的操作接管',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                      return;
+                    }
                   }
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(

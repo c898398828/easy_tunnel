@@ -61,6 +61,8 @@ class CloudflareDnsRecord {
   final String name;
   final String content;
   final bool proxied;
+  final int ttl;
+  final Map<String, dynamic> attributes;
 
   const CloudflareDnsRecord({
     required this.id,
@@ -68,6 +70,8 @@ class CloudflareDnsRecord {
     required this.name,
     required this.content,
     required this.proxied,
+    this.ttl = 1,
+    this.attributes = const {},
   });
 
   factory CloudflareDnsRecord.fromJson(Map<String, dynamic> json) {
@@ -77,8 +81,30 @@ class CloudflareDnsRecord {
       name: (json['name'] as String?) ?? '',
       content: (json['content'] as String?) ?? '',
       proxied: (json['proxied'] as bool?) ?? false,
+      ttl: (json['ttl'] as num?)?.toInt() ?? 1,
+      attributes: {
+        for (final key in const [
+          'priority',
+          'data',
+          'settings',
+          'comment',
+          'tags',
+        ])
+          if (json.containsKey(key)) key: json[key],
+      },
     );
   }
+
+  Map<String, dynamic> toPayload() => {
+    ...attributes,
+    'type': type,
+    'name': name,
+    'content': content,
+    'proxied': proxied,
+    'ttl': ttl,
+  };
+
+  Map<String, dynamic> toJson() => {'id': id, ...toPayload()};
 }
 
 class CloudflareApiException implements Exception {
@@ -307,6 +333,19 @@ class CloudflareApiService {
       return CloudflareCreatedTunnel(id: id, name: createdName, token: token);
     } catch (e) {
       try {
+        final configuration = await getTunnelConfiguration(
+          accountId: accountId,
+          tunnelId: id,
+        );
+        final ingress = configuration?['ingress'] as List? ?? [];
+        if (ingress.any(
+          (rule) =>
+              rule is! Map ||
+              (rule['hostname'] as String? ?? '').isNotEmpty ||
+              rule['service'] != 'http_status:404',
+        )) {
+          throw Exception('新 Tunnel 已配置其他路由，保留资源供人工核对');
+        }
         await deleteTunnel(accountId: accountId, tunnelId: id, cascade: true);
       } catch (cleanupErr) {
         throw CloudflareOrphanTunnelException(
@@ -399,6 +438,9 @@ class CloudflareApiService {
     required int localPort,
     bool replaceAll = false,
     String? previousHostname,
+    bool rejectExistingHostname = false,
+    void Function(Map<String, dynamic> previous, Map<String, dynamic> written)?
+    onBeforeWrite,
   }) async {
     final normalizedHost = hostname.trim().toLowerCase();
     final normalizedPrev = previousHostname?.trim().toLowerCase();
@@ -406,29 +448,29 @@ class CloudflareApiService {
     final List<dynamic> ingressList = [];
     final List<dynamic> preservedCatchAlls = [];
     Map<String, dynamic>? preservedRuleExtra;
+    Map<String, dynamic> previousConfiguration = {};
 
     if (!replaceAll) {
-      Map<String, dynamic>? existingConfig;
-      try {
-        final res = await _request(
-          'GET',
-          '/accounts/$accountId/cfd_tunnel/$tunnelId/configurations',
-        );
-        existingConfig = (res['result'] as Map<String, dynamic>?)?['config']
-            as Map<String, dynamic>?;
-      } on CloudflareApiException catch (e) {
-        // 仅当远端尚未初始化配置（HTTP 404）时视为空配置；其他错误必须中止防止清空已有路由。
-        if (e.statusCode != 404) rethrow;
-      }
+      final existingConfig = await getTunnelConfiguration(
+        accountId: accountId,
+        tunnelId: tunnelId,
+      );
 
       if (existingConfig != null) {
+        previousConfiguration = Map<String, dynamic>.from(existingConfig);
         configBody = Map<String, dynamic>.from(existingConfig);
         if (existingConfig['ingress'] is List) {
           for (final item in existingConfig['ingress'] as List) {
             if (item is Map) {
-              final itemHost =
-                  (item['hostname'] as String?)?.trim().toLowerCase();
+              final itemHost = (item['hostname'] as String?)
+                  ?.trim()
+                  .toLowerCase();
               final hasHostname = itemHost != null && itemHost.isNotEmpty;
+              if (rejectExistingHostname &&
+                  itemHost == normalizedHost &&
+                  itemHost != normalizedPrev) {
+                throw Exception('域名 $normalizedHost 已存在 Ingress 路由，请通过原绑定修改配置');
+              }
               if (!hasHostname) {
                 preservedCatchAlls.add(Map<String, dynamic>.from(item));
                 continue;
@@ -467,13 +509,112 @@ class CloudflareApiService {
 
     configBody['ingress'] = ingressList;
 
+    onBeforeWrite?.call(
+      jsonDecode(jsonEncode(previousConfiguration)) as Map<String, dynamic>,
+      jsonDecode(jsonEncode(configBody)) as Map<String, dynamic>,
+    );
+
+    await setTunnelConfiguration(
+      accountId: accountId,
+      tunnelId: tunnelId,
+      configuration: configBody,
+    );
+  }
+
+  Future<Map<String, dynamic>?> getTunnelConfiguration({
+    required String accountId,
+    required String tunnelId,
+  }) async {
+    try {
+      final response = await _request(
+        'GET',
+        '/accounts/$accountId/cfd_tunnel/$tunnelId/configurations',
+      );
+      return (response['result'] as Map<String, dynamic>?)?['config']
+          as Map<String, dynamic>?;
+    } on CloudflareApiException catch (error) {
+      if (error.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  Future<void> setTunnelConfiguration({
+    required String accountId,
+    required String tunnelId,
+    required Map<String, dynamic> configuration,
+  }) async {
     await _request(
       'PUT',
       '/accounts/$accountId/cfd_tunnel/$tunnelId/configurations',
-      body: {
-        'config': configBody,
-      },
+      body: {'config': configuration},
     );
+  }
+
+  static bool _sameJson(Object? left, Object? right) {
+    if (left is Map && right is Map) {
+      return left.length == right.length &&
+          left.keys.every(
+            (key) => right.containsKey(key) && _sameJson(left[key], right[key]),
+          );
+    }
+    if (left is List && right is List) {
+      return left.length == right.length &&
+          List.generate(
+            left.length,
+            (index) => index,
+          ).every((index) => _sameJson(left[index], right[index]));
+    }
+    return left == right;
+  }
+
+  /// 只恢复本次修改的主机名规则，并保留并发添加的其他主机名。
+  Future<bool> restoreTunnelRouteChange({
+    required String accountId,
+    required String tunnelId,
+    required Set<String> hostnames,
+    required Map<String, dynamic> previousConfiguration,
+    required Map<String, dynamic> writtenConfiguration,
+  }) async {
+    final current = await getTunnelConfiguration(
+      accountId: accountId,
+      tunnelId: tunnelId,
+    );
+    final currentConfig = current ?? <String, dynamic>{};
+    final currentIngress = List<dynamic>.from(
+      currentConfig['ingress'] as List? ?? [],
+    );
+    bool affected(dynamic rule) =>
+        rule is Map &&
+        hostnames.contains((rule['hostname'] as String?)?.trim().toLowerCase());
+    final previousRules = (previousConfiguration['ingress'] as List? ?? [])
+        .where(affected)
+        .toList();
+    final writtenRules = (writtenConfiguration['ingress'] as List? ?? [])
+        .where(affected)
+        .toList();
+    final currentRules = currentIngress.where(affected).toList();
+    if (_sameJson(currentRules, previousRules)) return true;
+    if (!_sameJson(currentRules, writtenRules)) return false;
+
+    var insertionIndex = currentIngress.indexWhere(affected);
+    currentIngress.removeWhere(affected);
+    if (insertionIndex < 0) {
+      insertionIndex = currentIngress.indexWhere(
+        (rule) =>
+            rule is Map && (rule['hostname'] as String? ?? '').trim().isEmpty,
+      );
+      if (insertionIndex < 0) insertionIndex = currentIngress.length;
+    }
+    currentIngress.insertAll(
+      insertionIndex.clamp(0, currentIngress.length),
+      previousRules,
+    );
+    await setTunnelConfiguration(
+      accountId: accountId,
+      tunnelId: tunnelId,
+      configuration: {...currentConfig, 'ingress': currentIngress},
+    );
+    return true;
   }
 
   /// 从共享 Tunnel 中移除单条指定主机名的 Ingress 路由，保留其他规则
@@ -481,24 +622,27 @@ class CloudflareApiService {
     required String accountId,
     required String tunnelId,
     required String hostname,
+    int? expectedLocalPort,
   }) async {
     final normalizedHost = hostname.trim().toLowerCase();
-    Map<String, dynamic>? existingConfig;
-    try {
-      final res = await _request(
-        'GET',
-        '/accounts/$accountId/cfd_tunnel/$tunnelId/configurations',
-      );
-      existingConfig = (res['result'] as Map<String, dynamic>?)?['config']
-          as Map<String, dynamic>?;
-    } on CloudflareApiException catch (e) {
-      if (e.statusCode == 404) return;
-      rethrow;
-    }
+    final existingConfig = await getTunnelConfiguration(
+      accountId: accountId,
+      tunnelId: tunnelId,
+    );
 
     if (existingConfig == null || existingConfig['ingress'] is! List) return;
     final configBody = Map<String, dynamic>.from(existingConfig);
     final ingressList = List<dynamic>.from(existingConfig['ingress'] as List);
+    if (expectedLocalPort != null &&
+        ingressList.any(
+          (item) =>
+              item is Map &&
+              (item['hostname'] as String?)?.trim().toLowerCase() ==
+                  normalizedHost &&
+              item['service'] != 'http://localhost:$expectedLocalPort',
+        )) {
+      throw Exception('域名 $normalizedHost 的 Ingress 已被修改，请人工核对');
+    }
     final beforeLen = ingressList.length;
     ingressList.removeWhere((item) {
       if (item is Map) {
@@ -521,10 +665,10 @@ class CloudflareApiService {
     }
 
     configBody['ingress'] = ingressList;
-    await _request(
-      'PUT',
-      '/accounts/$accountId/cfd_tunnel/$tunnelId/configurations',
-      body: {'config': configBody},
+    await setTunnelConfiguration(
+      accountId: accountId,
+      tunnelId: tunnelId,
+      configuration: configBody,
     );
   }
 
@@ -612,6 +756,8 @@ class CloudflareApiService {
             name: snap.name,
             content: snap.content,
             proxied: snap.proxied,
+            ttl: snap.ttl,
+            attributes: snap.attributes,
           );
         } catch (_) {}
       }
@@ -779,11 +925,13 @@ class CloudflareApiService {
     required String content,
     bool proxied = false,
     int ttl = 1,
+    Map<String, dynamic> attributes = const {},
   }) async {
     final res = await _request(
       'POST',
       '/zones/$zoneId/dns_records',
       body: {
+        ...attributes,
         'type': type,
         'name': name,
         'content': content,
@@ -804,11 +952,13 @@ class CloudflareApiService {
     required String content,
     bool proxied = false,
     int ttl = 1,
+    Map<String, dynamic> attributes = const {},
   }) async {
     final res = await _request(
       'PUT',
       '/zones/$zoneId/dns_records/$recordId',
       body: {
+        ...attributes,
         'type': type,
         'name': name,
         'content': content,
@@ -834,103 +984,87 @@ class CloudflareApiService {
     required List<CloudflareDnsRecord> previousRecords,
   }) async {
     final normalizedHost = hostname.trim().toLowerCase();
-    final conflictingPrevious = previousRecords
+    final originalRecords = previousRecords
         .where(
           (r) =>
               r.name.trim().toLowerCase() == normalizedHost &&
               _cnameConflictingTypes.contains(r.type.trim().toUpperCase()),
         )
         .toList();
-
+    final currentRecords =
+        (await listDnsRecords(zoneId: zoneId, hostname: normalizedHost))
+            .where(
+              (record) => _cnameConflictingTypes.contains(
+                record.type.trim().toUpperCase(),
+              ),
+            )
+            .toList();
+    bool sameRecord(CloudflareDnsRecord left, CloudflareDnsRecord right) =>
+        _sameJson(left.toPayload(), right.toPayload());
+    final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
     final trimmedRecordId = writtenRecordId?.trim() ?? '';
-    CloudflareDnsRecord? inPlaceUpdated;
-    if (trimmedRecordId.isNotEmpty) {
-      for (final r in conflictingPrevious) {
-        if (r.id == trimmedRecordId && r.type.trim().toUpperCase() == 'CNAME') {
-          inPlaceUpdated = r;
-          break;
-        }
-      }
-    }
 
-    if (inPlaceUpdated != null) {
-      final current = await getDnsRecord(
-        zoneId: zoneId,
-        recordId: inPlaceUpdated.id,
-      );
-      if (current == null) {
+    // 先检查全部记录，再进行任何恢复写入。原值相同的记录保持原样。
+    for (final current in currentRecords) {
+      if (originalRecords.any((original) => sameRecord(original, current))) {
+        continue;
+      }
+      if (current.type.toUpperCase() != 'CNAME' ||
+          current.content.trim().toLowerCase() != expectedTarget ||
+          !current.proxied ||
+          current.ttl != 1 ||
+          (trimmedRecordId.isNotEmpty && current.id != trimmedRecordId)) {
         return false;
       }
-      final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
-      if (current.type.trim().toUpperCase() != 'CNAME' ||
-          current.content.trim().toLowerCase() != expectedTarget) {
-        // 已被外部修改，不再强行覆盖
-        return false;
-      }
-      await updateDnsRecord(
-        zoneId: zoneId,
-        recordId: inPlaceUpdated.id,
-        type: inPlaceUpdated.type,
-        name: inPlaceUpdated.name,
-        content: inPlaceUpdated.content,
-        proxied: inPlaceUpdated.proxied,
-      );
-      for (final snap in conflictingPrevious) {
-        if (snap.id == inPlaceUpdated.id) continue;
-        await createDnsRecord(
-          zoneId: zoneId,
-          type: snap.type,
-          name: snap.name,
-          content: snap.content,
-          proxied: snap.proxied,
-        );
-      }
-      return true;
     }
 
-    // 非原地 PUT 复用的情形：先清理本次写入的 CNAME（仅限仍指向 expectedTunnelId 的记录）
-    if (trimmedRecordId.isNotEmpty) {
-      final deleted = await deleteDnsRecordIfTargetsTunnel(
-        zoneId: zoneId,
-        recordId: trimmedRecordId,
-        expectedTunnelId: expectedTunnelId,
-        expectedHostname: normalizedHost,
+    final restoredOriginalIds = <String>{};
+    for (final current in currentRecords) {
+      final unchanged = originalRecords.where(
+        (original) => sameRecord(original, current),
       );
-      if (!deleted) {
-        // 可能是未知/变化后的记录，尝试按域名再次核查是否仍指向本 Tunnel
-        final latest = await listDnsRecords(
-          zoneId: zoneId,
-          hostname: normalizedHost,
-        );
-        final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
-        final stillPointsToUs = latest.any(
-          (r) =>
-              r.type.trim().toUpperCase() == 'CNAME' &&
-              r.content.trim().toLowerCase() == expectedTarget,
-        );
-        if (stillPointsToUs) {
-          await deleteDnsRecordsIfTargetsTunnelByHost(
-            zoneId: zoneId,
-            hostname: normalizedHost,
-            expectedTunnelId: expectedTunnelId,
-          );
-        }
+      if (unchanged.isNotEmpty) {
+        restoredOriginalIds.add(unchanged.first.id);
+        continue;
       }
-    } else {
-      await deleteDnsRecordsIfTargetsTunnelByHost(
-        zoneId: zoneId,
-        hostname: normalizedHost,
-        expectedTunnelId: expectedTunnelId,
-      );
+      final verified = await getDnsRecord(zoneId: zoneId, recordId: current.id);
+      if (verified == null || !sameRecord(verified, current)) return false;
+      final original = originalRecords
+          .where((record) => record.id == current.id)
+          .firstOrNull;
+      if (original != null && original.type.toUpperCase() == 'CNAME') {
+        await updateDnsRecord(
+          zoneId: zoneId,
+          recordId: current.id,
+          type: original.type,
+          name: original.name,
+          content: original.content,
+          proxied: original.proxied,
+          ttl: original.ttl,
+          attributes: original.attributes,
+        );
+        restoredOriginalIds.add(original.id);
+      } else {
+        final deleted = await deleteDnsRecordIfTargetsTunnel(
+          zoneId: zoneId,
+          recordId: current.id,
+          expectedTunnelId: expectedTunnelId,
+          expectedHostname: normalizedHost,
+        );
+        if (!deleted) return false;
+      }
     }
 
-    for (final snap in conflictingPrevious) {
+    for (final original in originalRecords) {
+      if (restoredOriginalIds.contains(original.id)) continue;
       await createDnsRecord(
         zoneId: zoneId,
-        type: snap.type,
-        name: snap.name,
-        content: snap.content,
-        proxied: snap.proxied,
+        type: original.type,
+        name: original.name,
+        content: original.content,
+        proxied: original.proxied,
+        ttl: original.ttl,
+        attributes: original.attributes,
       );
     }
     return true;

@@ -56,36 +56,48 @@ class _EasyTunnelAppState extends State<EasyTunnelApp> {
     if (_exiting) return;
     _exiting = true;
     try {
-      final failedPids = await widget.provider.stopAll();
-      if (failedPids.isNotEmpty) {
+      await widget.provider.stopAll();
+      final failedPids = widget.provider.lastStopAllFailedPids;
+      final pendingStarts = widget.provider.lastStopAllPendingStartIds;
+      final pendingMutations = widget.provider.pendingMutationCount;
+      if (failedPids.isNotEmpty ||
+          pendingStarts.isNotEmpty ||
+          pendingMutations > 0) {
         final navContext = _navKey.currentContext;
-        if (navContext != null && navContext.mounted) {
-          await windowManager.show();
-          await windowManager.focus();
-          if (!navContext.mounted) return;
-          final forceExit = await showDialog<bool>(
-            context: navContext,
-            barrierDismissible: false,
-            builder: (ctx) => AlertDialog(
-              title: const Text('部分隧道进程未能停止'),
-              content: Text(
-                '以下隧道进程未能自动终止 (PID: ${failedPids.join(", ")})，继续退出可能会留下仍在运行的公网入口。\n\n建议先取消退出并手动结束这些进程，或确认仍要强制退出。',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('取消退出'),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('仍要退出'),
-                ),
-              ],
+        if (navContext == null || !navContext.mounted) return;
+        await windowManager.show();
+        await windowManager.focus();
+        if (!navContext.mounted) return;
+        final forceExit = await showDialog<bool>(
+          context: navContext,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            title: const Text('部分隧道任务尚未停止'),
+            content: Text(
+              [
+                if (failedPids.isNotEmpty)
+                  '以下隧道进程未能自动终止（PID ${failedPids.join(", ")}）。',
+                if (pendingStarts.isNotEmpty)
+                  '仍有 ${pendingStarts.length} 个启动任务等待进程返回，应用会继续接管并停止这些进程。',
+                if (pendingMutations > 0)
+                  '仍有 $pendingMutations 个配置或云端变更任务正在收尾。',
+                '取消退出可继续等待或重试停止。强制退出可能留下尚未结束的公网进程或云端变更。',
+              ].join('\n\n'),
             ),
-          );
-          if (forceExit != true) {
-            return;
-          }
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('取消退出'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('仍要退出'),
+              ),
+            ],
+          ),
+        );
+        if (forceExit != true) {
+          return;
         }
       }
       await _tray?.disposeService();

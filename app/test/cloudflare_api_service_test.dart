@@ -512,11 +512,26 @@ void main() {
     expect(deleteCalls, 1);
   });
 
-  test('restoreOverwrittenDnsRecords 恢复原地覆盖的 CNAME，并在被外部修改时安全中止',
-      () async {
+  test('restoreOverwrittenDnsRecords 恢复原地覆盖的 CNAME，并在被外部修改时安全中止', () async {
     var currentContent = 'new-tun.cfargotunnel.com';
     Map<String, dynamic>? putBody;
     handler = (req, body) async {
+      if (req.method == 'GET' && req.uri.path == '/zones/z1/dns_records') {
+        await writeJson(req, {
+          'success': true,
+          'result': [
+            {
+              'id': 'rec-cname',
+              'type': 'CNAME',
+              'name': 'app.example.com',
+              'content': currentContent,
+              'proxied': true,
+              'ttl': 1,
+            },
+          ],
+        });
+        return;
+      }
       if (req.method == 'GET' &&
           req.uri.path == '/zones/z1/dns_records/rec-cname') {
         await writeJson(req, {
@@ -551,6 +566,11 @@ void main() {
         name: 'app.example.com',
         content: 'old-origin.example.net',
         proxied: false,
+        ttl: 120,
+        attributes: {
+          'comment': 'keep original',
+          'tags': ['owner:original'],
+        },
       ),
     ];
 
@@ -564,6 +584,9 @@ void main() {
     expect(ok, isTrue);
     expect(putBody?['content'], 'old-origin.example.net');
     expect(putBody?['proxied'], isFalse);
+    expect(putBody?['ttl'], 120);
+    expect(putBody?['comment'], 'keep original');
+    expect(putBody?['tags'], ['owner:original']);
 
     // 已被外部修改为其他目标：不再覆盖并返回 false
     putBody = null;
@@ -583,6 +606,24 @@ void main() {
     var deletedCname = false;
     Map<String, dynamic>? createdA;
     handler = (req, body) async {
+      if (req.method == 'GET' && req.uri.path == '/zones/z1/dns_records') {
+        await writeJson(req, {
+          'success': true,
+          'result': deletedCname
+              ? []
+              : [
+                  {
+                    'id': 'rec-new-cname',
+                    'type': 'CNAME',
+                    'name': 'api.example.com',
+                    'content': 'new-tun.cfargotunnel.com',
+                    'proxied': true,
+                    'ttl': 1,
+                  },
+                ],
+        });
+        return;
+      }
       if (req.method == 'GET' &&
           req.uri.path == '/zones/z1/dns_records/rec-new-cname') {
         await writeJson(req, {
@@ -638,5 +679,197 @@ void main() {
     expect(createdA?['type'], 'A');
     expect(createdA?['content'], '203.0.113.10');
     expect(createdA?['proxied'], isFalse);
+  });
+
+  test('复用已有同名 Ingress 在写入前拒绝覆盖', () async {
+    handler = (req, body) async {
+      await writeJson(req, {
+        'success': true,
+        'result': {
+          'config': {
+            'ingress': [
+              {
+                'hostname': 'prod.example.com',
+                'service': 'http://localhost:3000',
+              },
+              {'service': 'http_status:404'},
+            ],
+          },
+        },
+      });
+    };
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    addTearDown(api.close);
+
+    await expectLater(
+      api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 'tun-1',
+        hostname: 'prod.example.com',
+        localPort: 8080,
+        rejectExistingHostname: true,
+      ),
+      throwsException,
+    );
+
+    expect(recorded.every((request) => request.method == 'GET'), isTrue);
+  });
+
+  test('Ingress 回滚保留并发添加的其他域名并恢复完整原规则', () async {
+    Map<String, dynamic> configuration = {
+      'originRequest': {'connectTimeout': 10},
+      'ingress': [
+        {
+          'hostname': 'prod.example.com',
+          'service': 'http://localhost:3000',
+          'originRequest': {'httpHostHeader': 'original.example.com'},
+        },
+        {'service': 'http_status:404'},
+      ],
+    };
+    handler = (req, body) async {
+      if (req.method == 'GET') {
+        await writeJson(req, {
+          'success': true,
+          'result': {'config': configuration},
+        });
+      } else {
+        configuration = body!['config'] as Map<String, dynamic>;
+        await writeJson(req, {'success': true, 'result': {}});
+      }
+    };
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    addTearDown(api.close);
+    late Map<String, dynamic> previous;
+    late Map<String, dynamic> written;
+    await api.bindTunnelRoute(
+      accountId: 'acc1',
+      tunnelId: 'tun-1',
+      hostname: 'prod.example.com',
+      localPort: 8080,
+      onBeforeWrite: (before, after) {
+        previous = before;
+        written = after;
+      },
+    );
+    (configuration['ingress'] as List).insert(1, {
+      'hostname': 'other.example.com',
+      'service': 'http://localhost:9000',
+    });
+
+    final restored = await api.restoreTunnelRouteChange(
+      accountId: 'acc1',
+      tunnelId: 'tun-1',
+      hostnames: {'prod.example.com'},
+      previousConfiguration: previous,
+      writtenConfiguration: written,
+    );
+
+    expect(restored, isTrue);
+    final rules = (configuration['ingress'] as List).whereType<Map>();
+    final prod = rules.singleWhere(
+      (rule) => rule['hostname'] == 'prod.example.com',
+    );
+    expect(prod['service'], 'http://localhost:3000');
+    expect(prod['originRequest'], {'httpHostHeader': 'original.example.com'});
+    expect(
+      rules.any((rule) => rule['hostname'] == 'other.example.com'),
+      isTrue,
+    );
+    expect(configuration['originRequest'], {'connectTimeout': 10});
+  });
+
+  test('Ingress 被其他设备修改后回滚保留其当前规则', () async {
+    Map<String, dynamic> configuration = {
+      'ingress': [
+        {'hostname': 'prod.example.com', 'service': 'http://localhost:3000'},
+        {'service': 'http_status:404'},
+      ],
+    };
+    handler = (req, body) async {
+      if (req.method == 'GET') {
+        await writeJson(req, {
+          'success': true,
+          'result': {'config': configuration},
+        });
+      } else {
+        configuration = body!['config'] as Map<String, dynamic>;
+        await writeJson(req, {'success': true, 'result': {}});
+      }
+    };
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    addTearDown(api.close);
+    late Map<String, dynamic> previous;
+    late Map<String, dynamic> written;
+    await api.bindTunnelRoute(
+      accountId: 'acc1',
+      tunnelId: 'tun-1',
+      hostname: 'prod.example.com',
+      localPort: 8080,
+      onBeforeWrite: (before, after) {
+        previous = before;
+        written = after;
+      },
+    );
+    (configuration['ingress'] as List).first['service'] =
+        'http://localhost:9000';
+    final writesBefore = recorded
+        .where((request) => request.method == 'PUT')
+        .length;
+
+    final restored = await api.restoreTunnelRouteChange(
+      accountId: 'acc1',
+      tunnelId: 'tun-1',
+      hostnames: {'prod.example.com'},
+      previousConfiguration: previous,
+      writtenConfiguration: written,
+    );
+
+    expect(restored, isFalse);
+    expect(
+      (configuration['ingress'] as List).first['service'],
+      'http://localhost:9000',
+    );
+    expect(
+      recorded.where((request) => request.method == 'PUT').length,
+      writesBefore,
+    );
+  });
+
+  test('创建后获取 Token 失败时保留已被其他设备配置的 Tunnel', () async {
+    handler = (req, body) async {
+      if (req.method == 'POST') {
+        await writeJson(req, {
+          'success': true,
+          'result': {'id': 'new-tunnel', 'name': 'new'},
+        });
+      } else if (req.uri.path.endsWith('/token')) {
+        await writeJson(req, {'success': false}, statusCode: 500);
+      } else {
+        await writeJson(req, {
+          'success': true,
+          'result': {
+            'config': {
+              'ingress': [
+                {
+                  'hostname': 'external.example.com',
+                  'service': 'http://localhost:9000',
+                },
+                {'service': 'http_status:404'},
+              ],
+            },
+          },
+        });
+      }
+    };
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    addTearDown(api.close);
+
+    await expectLater(
+      api.createTunnel(accountId: 'acc1', name: 'new'),
+      throwsA(isA<CloudflareOrphanTunnelException>()),
+    );
+
+    expect(recorded.where((request) => request.method == 'DELETE'), isEmpty);
   });
 }

@@ -81,6 +81,18 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
     }
   }
 
+  String _cloudFailureNote(TunnelProvider provider, int pendingBefore) {
+    final pending = provider.settings.pendingCloudCleanups.skip(pendingBefore);
+    if (pending.any((item) => item.status == 'needs_manual_review')) {
+      return '已保留云端资源及恢复快照，请核对顶部待办';
+    }
+    if (pending.any((item) => item.status == 'needs_verification')) {
+      return '存在待核对云端记录，请在顶部栏核对清理';
+    }
+    if (pending.isNotEmpty) return '部分云端资源清理失败，请在顶部栏重试清理';
+    return '已取消保存';
+  }
+
   Future<void> _save() async {
     final port = int.tryParse(_portCtrl.text.trim());
     if (_nameCtrl.text.trim().isEmpty ||
@@ -133,23 +145,17 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
       } catch (e) {
         if (!mounted) return;
         setState(() => _isSaving = false);
-        final newPending =
-            provider.settings.pendingCloudCleanups.length > pendingBefore
-                ? provider.settings.pendingCloudCleanups.sublist(pendingBefore)
-                : const [];
-        final hasPendingVerify =
-            newPending.any((item) => item.status == 'needs_verification');
-        final statusNote = newPending.isEmpty
-            ? '已回滚'
-            : (hasPendingVerify
-                ? '存在待核对云端记录，请稍后在顶部栏核对清理'
-                : '部分云端资源清理失败，请稍后在顶部栏重试清理');
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('自动生成专属域名失败（$statusNote）: $e',
-              style: const TextStyle(fontSize: 12)),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 4),
-        ));
+        final statusNote = _cloudFailureNote(provider, pendingBefore);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '自动生成专属域名失败（$statusNote）。$e',
+              style: const TextStyle(fontSize: 12),
+            ),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+          ),
+        );
         return;
       }
     }
@@ -187,6 +193,7 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
     setState(() => _isSaving = true);
 
     if (canAutoCf) {
+      final pendingBefore = provider.settings.pendingCloudCleanups.length;
       try {
         Future<void> runCreate({required bool allowOverwriteDns}) =>
             provider.createCloudflareCustomTunnel(
@@ -221,12 +228,16 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
       } catch (e) {
         if (!mounted) return;
         setState(() => _isSaving = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Cloudflare 绑定失败（已取消保存并回滚）: $e',
-              style: const TextStyle(fontSize: 12)),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 4),
-        ));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Cloudflare 绑定失败（${_cloudFailureNote(provider, pendingBefore)}）。$e',
+              style: const TextStyle(fontSize: 12),
+            ),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+          ),
+        );
         return;
       }
     }
@@ -247,7 +258,22 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
       bindingMode: isManualCfStandalone ? 'manual' : null,
     );
 
-    await provider.addTunnel(tunnel);
+    try {
+      await provider.addTunnel(tunnel);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '保存穿透配置失败。$error',
+            style: const TextStyle(fontSize: 12),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
     if (!mounted) return;
     setState(() => _isSaving = false);
     Navigator.pop(context);

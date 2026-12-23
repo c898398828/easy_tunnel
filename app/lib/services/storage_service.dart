@@ -17,8 +17,12 @@ class PendingCloudCleanup {
   final String? dnsRecordId;
   final String? hostname;
   final String? ownerDeviceId;
+  final int? targetPort;
   final String reason;
   final String createdAt;
+  final List<Map<String, dynamic>> previousDnsRecords;
+  final Map<String, dynamic>? previousTunnelConfiguration;
+  final Map<String, dynamic>? writtenTunnelConfiguration;
 
   const PendingCloudCleanup({
     required this.id,
@@ -30,8 +34,12 @@ class PendingCloudCleanup {
     this.dnsRecordId,
     this.hostname,
     this.ownerDeviceId,
+    this.targetPort,
     required this.reason,
     required this.createdAt,
+    this.previousDnsRecords = const [],
+    this.previousTunnelConfiguration,
+    this.writtenTunnelConfiguration,
   });
 
   factory PendingCloudCleanup.fromJson(Map<String, dynamic> json) =>
@@ -45,23 +53,56 @@ class PendingCloudCleanup {
         dnsRecordId: json['dnsRecordId'] as String?,
         hostname: json['hostname'] as String?,
         ownerDeviceId: json['ownerDeviceId'] as String?,
+        targetPort: (json['targetPort'] as num?)?.toInt(),
         reason: (json['reason'] as String?) ?? '',
         createdAt: (json['createdAt'] as String?) ?? '',
+        previousDnsRecords: (json['previousDnsRecords'] as List? ?? [])
+            .whereType<Map<String, dynamic>>()
+            .toList(),
+        previousTunnelConfiguration:
+            json['previousTunnelConfiguration'] as Map<String, dynamic>?,
+        writtenTunnelConfiguration:
+            json['writtenTunnelConfiguration'] as Map<String, dynamic>?,
       );
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'resourceType': resourceType,
-        'status': status,
-        'accountId': accountId,
-        'tunnelId': tunnelId,
-        'zoneId': zoneId,
-        'dnsRecordId': dnsRecordId,
-        'hostname': hostname,
-        'ownerDeviceId': ownerDeviceId,
-        'reason': reason,
-        'createdAt': createdAt,
-      };
+    'id': id,
+    'resourceType': resourceType,
+    'status': status,
+    'accountId': accountId,
+    'tunnelId': tunnelId,
+    'zoneId': zoneId,
+    'dnsRecordId': dnsRecordId,
+    'hostname': hostname,
+    'ownerDeviceId': ownerDeviceId,
+    if (targetPort != null) 'targetPort': targetPort,
+    'reason': reason,
+    'createdAt': createdAt,
+    if (previousDnsRecords.isNotEmpty) 'previousDnsRecords': previousDnsRecords,
+    if (previousTunnelConfiguration != null)
+      'previousTunnelConfiguration': previousTunnelConfiguration,
+    if (writtenTunnelConfiguration != null)
+      'writtenTunnelConfiguration': writtenTunnelConfiguration,
+  };
+
+  PendingCloudCleanup copyWith({String? status, String? reason}) =>
+      PendingCloudCleanup(
+        id: id,
+        resourceType: resourceType,
+        status: status ?? this.status,
+        accountId: accountId,
+        tunnelId: tunnelId,
+        zoneId: zoneId,
+        dnsRecordId: dnsRecordId,
+        hostname: hostname,
+        ownerDeviceId: ownerDeviceId,
+        targetPort: targetPort,
+        reason: reason ?? this.reason,
+        createdAt: createdAt,
+        previousDnsRecords: previousDnsRecords,
+        previousTunnelConfiguration: previousTunnelConfiguration,
+        writtenTunnelConfiguration: writtenTunnelConfiguration,
+      );
 }
 
 class AppSettings {
@@ -300,19 +341,20 @@ class StorageService {
   }
 
   Future<void> save(AppConfig config) {
-    final write = _writeChain.then((_) => _writeAtomically(config));
+    final snapshot = const JsonEncoder.withIndent('  ')
+        .convert(config.toJson());
+    final write = _writeChain.then((_) => _writeAtomically(snapshot));
     // Keep the chain alive after a failure so later saves still run.
     _writeChain = write.catchError((_) {});
     return write;
   }
 
-  Future<void> _writeAtomically(AppConfig config) async {
+  Future<void> _writeAtomically(String snapshot) async {
     await file.parent.create(recursive: true);
     final tmp = File('${file.path}.tmp');
     final sink = tmp.openWrite();
     try {
-      sink.write(
-          const JsonEncoder.withIndent('  ').convert(config.toJson()));
+      sink.write(snapshot);
       await sink.flush();
       await sink.close();
     } catch (_) {
