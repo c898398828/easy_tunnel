@@ -160,6 +160,18 @@ void main() {
         isTrue,
       );
       expect(
+        isCloudflareQuickRateLimit(
+          'failed to request quick Tunnel: status 429: rate limited',
+        ),
+        isTrue,
+      );
+      expect(
+        isCloudflareQuickRateLimit(
+          'quick tunnel provisioning failed (code=429; retry later)',
+        ),
+        isTrue,
+      );
+      expect(
         isCloudflareQuickRateLimit('GET /api/login HTTP/1.1 429 Too Many Requests'),
         isFalse,
       );

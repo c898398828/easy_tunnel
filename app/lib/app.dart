@@ -25,6 +25,7 @@ class EasyTunnelApp extends StatefulWidget {
 }
 
 class _EasyTunnelAppState extends State<EasyTunnelApp> {
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   TrayWindowService? _tray;
   bool _trayReady = true;
   bool _exiting = false;
@@ -55,7 +56,38 @@ class _EasyTunnelAppState extends State<EasyTunnelApp> {
     if (_exiting) return;
     _exiting = true;
     try {
-      await widget.provider.stopAll();
+      final failedPids = await widget.provider.stopAll();
+      if (failedPids.isNotEmpty) {
+        final navContext = _navKey.currentContext;
+        if (navContext != null && navContext.mounted) {
+          await windowManager.show();
+          await windowManager.focus();
+          if (!navContext.mounted) return;
+          final forceExit = await showDialog<bool>(
+            context: navContext,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: const Text('部分隧道进程未能停止'),
+              content: Text(
+                '以下隧道进程未能自动终止 (PID: ${failedPids.join(", ")})，继续退出可能会留下仍在运行的公网入口。\n\n建议先取消退出并手动结束这些进程，或确认仍要强制退出。',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('取消退出'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('仍要退出'),
+                ),
+              ],
+            ),
+          );
+          if (forceExit != true) {
+            return;
+          }
+        }
+      }
       await _tray?.disposeService();
       await windowManager.destroy();
       exit(0);
@@ -69,6 +101,7 @@ class _EasyTunnelAppState extends State<EasyTunnelApp> {
     return ChangeNotifierProvider.value(
       value: widget.provider,
       child: MaterialApp(
+        navigatorKey: _navKey,
         title: 'Easy Tunnel',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),

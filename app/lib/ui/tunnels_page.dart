@@ -301,15 +301,34 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = provider.settings.pendingCloudCleanups;
-    final verifyCount =
-        items.where((e) => e.status == 'needs_verification').length;
-    final failedCount = items.length - verifyCount;
+    final manualCount = items
+        .where(
+          (e) =>
+              e.status == 'needs_manual_review' ||
+              e.resourceType == 'dns_restore',
+        )
+        .length;
+    final verifyCount = items
+        .where(
+          (e) =>
+              e.status == 'needs_verification' &&
+              e.resourceType != 'dns_restore',
+        )
+        .length;
+    final failedCount = items.length - manualCount - verifyCount;
+    final hasAutoCleanable = (items.length - manualCount) > 0;
     final busy = provider.isReconcilingCloudCleanups;
-    final canReconcile = provider.canManageCloudflareApi && !busy;
+    final canReconcile =
+        provider.canManageCloudflareApi && !busy && hasAutoCleanable;
 
     final summaryParts = <String>[];
+    if (manualCount > 0) summaryParts.add('$manualCount 条需人工核对');
     if (verifyCount > 0) summaryParts.add('$verifyCount 条待核对');
     if (failedCount > 0) summaryParts.add('$failedCount 条清理失败');
+
+    final description = manualCount > 0 && !hasAutoCleanable
+        ? '检测到 $manualCount 条需人工核对的 Cloudflare 云端记录（如 DNS 覆盖恢复失败，已保护对应 Tunnel 不自动删除），请前往 Cloudflare 控制台确认后再清理。'
+        : '检测到 ${items.length} 条未完成回滚的 Cloudflare 云端资源（${summaryParts.join("，")}），建议及时核对清理以免残留孤儿记录。';
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -325,7 +344,7 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '检测到 ${items.length} 条未完成回滚的 Cloudflare 云端资源（${summaryParts.join("，")}），建议及时核对清理以免残留孤儿记录。',
+              description,
               style: const TextStyle(fontSize: 11, color: AppColors.amber),
             ),
           ),
@@ -336,14 +355,24 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
                     final cleaned =
                         await provider.reconcilePendingCloudCleanups();
                     if (!context.mounted) return;
-                    final remaining =
-                        provider.settings.pendingCloudCleanups.length;
+                    final remainingItems =
+                        provider.settings.pendingCloudCleanups;
+                    final remaining = remainingItems.length;
+                    final remainingManual = remainingItems
+                        .where(
+                          (e) =>
+                              e.status == 'needs_manual_review' ||
+                              e.resourceType == 'dns_restore',
+                        )
+                        .length;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text(
                           remaining == 0
                               ? '已完成核对，成功清理 $cleaned 条云端残留记录'
-                              : '已清理 $cleaned 条，仍有 $remaining 条需稍后重试或检查权限',
+                              : remainingManual == remaining
+                                  ? '已清理 $cleaned 条；剩余 $remaining 条需前往 Cloudflare 控制台人工核对'
+                                  : '已清理 $cleaned 条，仍有 $remaining 条需稍后重试、切换对应账号或人工核对',
                           style: const TextStyle(fontSize: 12),
                         ),
                         behavior: SnackBarBehavior.floating,
@@ -366,9 +395,11 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
               child: Text(
                 busy
                     ? '核对中...'
-                    : (provider.canManageCloudflareApi
-                        ? '立即核对清理'
-                        : '需配置 CF API'),
+                    : (!hasAutoCleanable
+                        ? '需人工核对'
+                        : (provider.canManageCloudflareApi
+                            ? '立即核对清理'
+                            : '需配置 CF API')),
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w600,

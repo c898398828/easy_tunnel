@@ -1,0 +1,907 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:easy_tunnel/models/tunnel_model.dart';
+import 'package:easy_tunnel/providers/tunnel_provider.dart';
+import 'package:easy_tunnel/services/cloudflare_api_service.dart';
+import 'package:easy_tunnel/services/dependency_service.dart';
+import 'package:easy_tunnel/services/docker_service.dart';
+import 'package:easy_tunnel/services/port_monitor_service.dart';
+import 'package:easy_tunnel/services/storage_service.dart';
+import 'package:easy_tunnel/services/tunnel_engine.dart';
+
+class _MemStorage extends StorageService {
+  AppConfig stored = AppConfig();
+  bool failNextSave = false;
+  int saveCalls = 0;
+
+  _MemStorage() : super(File('unused_review2.json'));
+
+  @override
+  Future<AppConfig> load() async => AppConfig.fromJson(stored.toJson());
+
+  @override
+  Future<String> loadOrCreateDeviceId() async => 'device-local';
+
+  @override
+  Future<void> save(AppConfig config) async {
+    saveCalls += 1;
+    if (failNextSave) {
+      failNextSave = false;
+      throw const FileSystemException('simulated save failure');
+    }
+    stored = AppConfig.fromJson(config.toJson());
+  }
+}
+
+class _PortStub extends PortMonitorService {
+  _PortStub() : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
+}
+
+class _DockerStub extends DockerService {
+  _DockerStub() : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
+}
+
+class _DepsStub extends DependencyService {
+  _DepsStub() : super(Directory.systemTemp);
+
+  @override
+  Future<String> resolveCloudflared() async => 'cmd';
+
+  @override
+  Future<String> resolveNgrok() async => 'cmd';
+}
+
+class _FakeProc implements Process {
+  static int _seq = 50000;
+  @override
+  final int pid = ++_seq;
+
+  final Completer<int> _exitCompleter = Completer<int>();
+  final StreamController<List<int>> _stdoutCtrl = StreamController<List<int>>();
+  final StreamController<List<int>> _stderrCtrl = StreamController<List<int>>();
+
+  void finish(int code) {
+    if (!_stdoutCtrl.isClosed) _stdoutCtrl.close();
+    if (!_stderrCtrl.isClosed) _stderrCtrl.close();
+    if (!_exitCompleter.isCompleted) _exitCompleter.complete(code);
+  }
+
+  @override
+  Future<int> get exitCode => _exitCompleter.future;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    finish(1);
+    return true;
+  }
+
+  @override
+  Stream<List<int>> get stderr => _stderrCtrl.stream;
+
+  @override
+  IOSink get stdin => throw UnimplementedError();
+
+  @override
+  Stream<List<int>> get stdout => _stdoutCtrl.stream;
+}
+
+class _StartedProc {
+  final String tunnelId;
+  final _FakeProc proc;
+  final void Function(String line) onLine;
+  final void Function(String url) onUrl;
+
+  _StartedProc({
+    required this.tunnelId,
+    required this.proc,
+    required this.onLine,
+    required this.onUrl,
+  });
+}
+
+class _FakeEngine extends TunnelEngine {
+  bool refuseStop = false;
+  final List<String> startedIds = [];
+  final Map<String, List<_StartedProc>> byTunnel = {};
+  final Map<int, _FakeProc> _byPid = {};
+
+  _StartedProc? latest(String id) {
+    final list = byTunnel[id];
+    if (list == null || list.isEmpty) return null;
+    return list.last;
+  }
+
+  @override
+  Future<Process> start(
+    TunnelModel tunnel, {
+    required String cloudflaredPath,
+    required String ngrokPath,
+    required void Function(String line) onLine,
+    required void Function(String url) onUrl,
+    int? metricsPort,
+  }) async {
+    startedIds.add(tunnel.id);
+    final proc = _FakeProc();
+    _byPid[proc.pid] = proc;
+    final rec = _StartedProc(
+      tunnelId: tunnel.id,
+      proc: proc,
+      onLine: onLine,
+      onUrl: onUrl,
+    );
+    byTunnel.putIfAbsent(tunnel.id, () => []).add(rec);
+    return proc;
+  }
+
+  @override
+  Future<bool> stop(int pid) async {
+    if (refuseStop) return false;
+    _byPid[pid]?.finish(0);
+    return true;
+  }
+}
+
+class _Review2CfApi extends CloudflareApiService {
+  Completer<void>? createTunnelGate;
+  Future<void> Function(String tunnelId)? onDeleteTunnelHook;
+
+  bool failListTunnels = false;
+  bool failRestoreDns = false;
+  bool restoreDnsReturnValue = true;
+
+  int _tunSeq = 0;
+  int _dnsSeq = 0;
+
+  final List<String> deletedTunnelIds = [];
+  final List<String> deletedDnsIds = [];
+  final List<String> restoredHosts = [];
+  final Map<String, List<CloudflareDnsRecord>> dnsByHost = {};
+  final Map<String, String> dnsToTunnel = {};
+  List<CloudflareZone> zones = const [
+    CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
+  ];
+  List<CloudflareTunnelSummary> tunnels = const [];
+
+  _Review2CfApi() : super(apiToken: 'fake-token');
+
+  @override
+  Future<bool> verifyToken() async => true;
+
+  @override
+  Future<List<CloudflareZone>> listZones() async => zones;
+
+  @override
+  Future<List<CloudflareTunnelSummary>> listTunnels(String accountId) async {
+    if (failListTunnels) {
+      throw const CloudflareApiException(
+        statusCode: 500,
+        message: 'simulated listTunnels failure',
+      );
+    }
+    return tunnels;
+  }
+
+  @override
+  Future<CloudflareCreatedTunnel> createTunnel({
+    required String accountId,
+    required String name,
+  }) async {
+    if (createTunnelGate != null) {
+      await createTunnelGate!.future;
+    }
+    _tunSeq += 1;
+    return CloudflareCreatedTunnel(
+      id: 'cf-tun-$_tunSeq',
+      name: name,
+      token: 'cf-tok-$_tunSeq',
+    );
+  }
+
+  @override
+  Future<void> bindTunnelRoute({
+    required String accountId,
+    required String tunnelId,
+    required String hostname,
+    required int localPort,
+    bool replaceAll = false,
+    String? previousHostname,
+  }) async {}
+
+  @override
+  Future<void> removeTunnelRoute({
+    required String accountId,
+    required String tunnelId,
+    required String hostname,
+  }) async {}
+
+  @override
+  Future<List<CloudflareDnsRecord>> listDnsRecords({
+    required String zoneId,
+    required String hostname,
+  }) async {
+    return List.of(dnsByHost[hostname.trim().toLowerCase()] ?? const []);
+  }
+
+  @override
+  Future<List<CloudflareDnsRecord>> findDnsConflicts({
+    required String zoneId,
+    required String hostname,
+    String? expectedTunnelId,
+    String? allowedRecordId,
+  }) async =>
+      const [];
+
+  @override
+  Future<String> upsertDnsCnameRecord({
+    required String zoneId,
+    required String hostname,
+    required String tunnelId,
+    String? existingRecordId,
+    bool allowOverwrite = false,
+    bool createOnly = false,
+  }) async {
+    _dnsSeq += 1;
+    final id = 'dns-new-$_dnsSeq';
+    final host = hostname.trim().toLowerCase();
+    dnsToTunnel[id] = tunnelId;
+    dnsByHost[host] = [
+      CloudflareDnsRecord(
+        id: id,
+        type: 'CNAME',
+        name: host,
+        content: '$tunnelId.cfargotunnel.com',
+        proxied: true,
+      ),
+    ];
+    return id;
+  }
+
+  @override
+  Future<bool> restoreOverwrittenDnsRecords({
+    required String zoneId,
+    required String hostname,
+    required String expectedTunnelId,
+    String? writtenRecordId,
+    required List<CloudflareDnsRecord> previousRecords,
+  }) async {
+    restoredHosts.add(hostname.trim().toLowerCase());
+    if (failRestoreDns) {
+      throw const SocketException('simulated restore DNS failure');
+    }
+    if (!restoreDnsReturnValue) {
+      return false;
+    }
+    dnsByHost[hostname.trim().toLowerCase()] = List.of(previousRecords);
+    return true;
+  }
+
+  @override
+  Future<bool> deleteDnsRecordIfTargetsTunnel({
+    required String zoneId,
+    required String recordId,
+    required String expectedTunnelId,
+    String? expectedHostname,
+  }) async {
+    if (dnsToTunnel[recordId] == expectedTunnelId) {
+      deletedDnsIds.add(recordId);
+      dnsToTunnel.remove(recordId);
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<void> deleteTunnel({
+    required String accountId,
+    required String tunnelId,
+    bool cascade = true,
+  }) async {
+    if (onDeleteTunnelHook != null) {
+      await onDeleteTunnelHook!(tunnelId);
+    }
+    deletedTunnelIds.add(tunnelId);
+  }
+
+  @override
+  void close() {}
+}
+
+Future<void> _waitUntil(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 3),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+void main() {
+  group('P0-1: stopAll 取消并发升级自动启动并汇总停止失败 PID', () {
+    test('升级进行中触发 stopAll，升级完成后不会自动启动新隧道', () async {
+      final storage = _MemStorage();
+      final engine = _FakeEngine();
+      final api = _Review2CfApi()..createTunnelGate = Completer<void>();
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: engine,
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        cloudflareApiFactory: (_) => api,
+        autoSubdomainLabelGenerator: () => 'et-stoprace',
+      );
+      provider.deviceId = 'device-local';
+      provider.settings
+        ..cloudflareAuthMode = 'api'
+        ..cloudflareApiToken = 'api-tok'
+        ..cloudflareAccountId = 'acc-1';
+      provider.cloudflareZones = api.zones;
+
+      await provider.addTunnel(TunnelModel(
+        id: 'quick-1',
+        name: '待升级服务',
+        targetPort: 8787,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ));
+
+      final upgradeFuture = provider.upgradeTunnelToAutoCloudflareCustom(
+        'quick-1',
+        zoneId: 'z-1',
+        zoneName: 'example.com',
+        autoStart: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final stopAllFuture = provider.stopAll();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      api.createTunnelGate!.complete();
+
+      final upgraded = await upgradeFuture;
+      final failedPids = await stopAllFuture;
+
+      expect(failedPids, isEmpty);
+      expect(upgraded.customDomain, 'et-stoprace.example.com');
+      // 绝不因 autoStart 重新启动
+      expect(engine.startedIds, isEmpty);
+      expect(provider.tunnelById(upgraded.id)?.status, TunnelStatus.stopped);
+
+      provider.dispose();
+    });
+
+    test('stopAll 返回未能终止的残留 PID 列表并记录 lastStopAllFailedPids', () async {
+      final storage = _MemStorage();
+      final engine = _FakeEngine();
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: engine,
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        jitterMs: (_) => 0,
+      );
+
+      await provider.addTunnel(TunnelModel(
+        id: 'cf-1',
+        name: '运行中服务',
+        targetPort: 8080,
+        provider: 'cloudflare',
+        mode: 'custom',
+        token: 'tok-1',
+        customDomain: 'a.example.com',
+      ));
+
+      await provider.startTunnel('cf-1');
+      await _waitUntil(() => engine.latest('cf-1') != null);
+      final proc = engine.latest('cf-1')!.proc;
+      engine.latest('cf-1')!.onLine('Registered tunnel connection connIndex=0');
+      await _waitUntil(
+        () => provider.tunnelById('cf-1')?.status == TunnelStatus.running,
+      );
+
+      engine.refuseStop = true;
+      final failed = await provider.stopAll();
+
+      expect(failed, [proc.pid]);
+      expect(provider.lastStopAllFailedPids, [proc.pid]);
+      expect(provider.tunnelById('cf-1')?.status, TunnelStatus.error);
+      expect(provider.tunnelById('cf-1')?.processPid, proc.pid);
+
+      // 允许清理收尾
+      engine.refuseStop = false;
+      proc.finish(0);
+      await _waitUntil(() => provider.tunnelById('cf-1')?.processPid == null);
+      provider.dispose();
+    });
+  });
+
+  group('P0-2: reconcilePendingCloudCleanups 归属隔离、保护与增量删除', () {
+    test('跳过跨账号、跨设备、活跃绑定与 dns_restore 阻塞项，且保留并发新增项', () async {
+      final storage = _MemStorage();
+      final api = _Review2CfApi();
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: _FakeEngine(),
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        cloudflareApiFactory: (_) => api,
+      );
+      provider.deviceId = 'device-local';
+      provider.settings
+        ..cloudflareAuthMode = 'api'
+        ..cloudflareApiToken = 'api-tok'
+        ..cloudflareAccountId = 'acc-1';
+      provider.cloudflareZones = api.zones;
+
+      // 活跃本地隧道绑定 tun-active
+      await provider.addTunnel(TunnelModel(
+        id: 'local-active',
+        name: '活跃隧道',
+        targetPort: 3000,
+        provider: 'cloudflare',
+        mode: 'custom',
+        cloudflareTunnelId: 'tun-active',
+        dnsRecordId: 'dns-active',
+      ));
+
+      provider.settings.pendingCloudCleanups.addAll([
+        const PendingCloudCleanup(
+          id: 'c-other-acc',
+          resourceType: 'tunnel',
+          accountId: 'acc-2',
+          tunnelId: 'tun-other-acc',
+          ownerDeviceId: 'device-local',
+          reason: 'other account',
+          createdAt: '2026-01-01T00:00:00Z',
+        ),
+        const PendingCloudCleanup(
+          id: 'c-other-dev',
+          resourceType: 'tunnel',
+          accountId: 'acc-1',
+          tunnelId: 'tun-other-dev',
+          ownerDeviceId: 'device-remote',
+          reason: 'other device',
+          createdAt: '2026-01-01T00:00:00Z',
+        ),
+        const PendingCloudCleanup(
+          id: 'c-active',
+          resourceType: 'tunnel',
+          accountId: 'acc-1',
+          tunnelId: 'tun-active',
+          ownerDeviceId: 'device-local',
+          reason: 'rebound locally',
+          createdAt: '2026-01-01T00:00:00Z',
+        ),
+        const PendingCloudCleanup(
+          id: 'c-dns-restore',
+          resourceType: 'dns_restore',
+          status: 'needs_manual_review',
+          accountId: 'acc-1',
+          tunnelId: 'tun-protected',
+          zoneId: 'z-1',
+          hostname: 'prod.example.com',
+          ownerDeviceId: 'device-local',
+          reason: 'dns restore failed',
+          createdAt: '2026-01-01T00:00:00Z',
+        ),
+        const PendingCloudCleanup(
+          id: 'c-blocked-tun',
+          resourceType: 'tunnel',
+          accountId: 'acc-1',
+          tunnelId: 'tun-protected',
+          ownerDeviceId: 'device-local',
+          reason: 'blocked by dns_restore',
+          createdAt: '2026-01-01T00:00:00Z',
+        ),
+        const PendingCloudCleanup(
+          id: 'c-valid',
+          resourceType: 'tunnel',
+          accountId: 'acc-1',
+          tunnelId: 'tun-orphan-ok',
+          ownerDeviceId: 'device-local',
+          reason: 'valid orphan',
+          createdAt: '2026-01-01T00:00:00Z',
+        ),
+      ]);
+
+      // 模拟清理有效项期间并发写入一条新的待清理记录
+      api.onDeleteTunnelHook = (tunnelId) async {
+        if (tunnelId == 'tun-orphan-ok') {
+          provider.settings.pendingCloudCleanups.add(
+            const PendingCloudCleanup(
+              id: 'c-concurrent-new',
+              resourceType: 'tunnel',
+              accountId: 'acc-1',
+              tunnelId: 'tun-concurrent',
+              ownerDeviceId: 'device-local',
+              reason: 'added concurrently',
+              createdAt: '2026-01-01T00:01:00Z',
+            ),
+          );
+        }
+      };
+
+      final cleaned = await provider.reconcilePendingCloudCleanups();
+      expect(cleaned, 1);
+      expect(api.deletedTunnelIds, ['tun-orphan-ok']);
+
+      final remainingIds =
+          provider.settings.pendingCloudCleanups.map((e) => e.id).toSet();
+      expect(
+        remainingIds,
+        containsAll([
+          'c-other-acc',
+          'c-other-dev',
+          'c-active',
+          'c-dns-restore',
+          'c-blocked-tun',
+          'c-concurrent-new',
+        ]),
+      );
+      expect(remainingIds, isNot(contains('c-valid')));
+
+      provider.dispose();
+    });
+  });
+
+  group('P0-3: 覆盖 DNS 后本地保存失败的快照恢复与保护机制', () {
+    test('覆盖原 DNS 后本地落盘失败：恢复成功时回滚原 DNS 并删除新建 Tunnel', () async {
+      final storage = _MemStorage();
+      final api = _Review2CfApi();
+      api.dnsByHost['prod.example.com'] = const [
+        CloudflareDnsRecord(
+          id: 'orig-a',
+          type: 'A',
+          name: 'prod.example.com',
+          content: '198.51.100.8',
+          proxied: false,
+        ),
+      ];
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: _FakeEngine(),
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        cloudflareApiFactory: (_) => api,
+      );
+      provider.deviceId = 'device-local';
+      provider.settings
+        ..cloudflareAuthMode = 'api'
+        ..cloudflareApiToken = 'api-tok'
+        ..cloudflareAccountId = 'acc-1';
+      provider.cloudflareZones = api.zones;
+
+      storage.failNextSave = true;
+      await expectLater(
+        provider.createCloudflareCustomTunnel(
+          name: 'Prod',
+          targetPort: 8080,
+          zoneId: 'z-1',
+          hostname: 'prod.example.com',
+          allowOverwriteDns: true,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      expect(api.restoredHosts, ['prod.example.com']);
+      expect(api.dnsByHost['prod.example.com']?.single.content, '198.51.100.8');
+      expect(api.deletedTunnelIds, ['cf-tun-1']);
+      expect(provider.settings.pendingCloudCleanups, isEmpty);
+
+      provider.dispose();
+    });
+
+    test('覆盖原 DNS 后本地落盘失败且 DNS 恢复失败：保留新建 Tunnel 避免域名黑洞并写入人工核对项', () async {
+      final storage = _MemStorage();
+      final api = _Review2CfApi()..failRestoreDns = true;
+      api.dnsByHost['prod.example.com'] = const [
+        CloudflareDnsRecord(
+          id: 'orig-a',
+          type: 'A',
+          name: 'prod.example.com',
+          content: '198.51.100.8',
+          proxied: false,
+        ),
+      ];
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: _FakeEngine(),
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        cloudflareApiFactory: (_) => api,
+      );
+      provider.deviceId = 'device-local';
+      provider.settings
+        ..cloudflareAuthMode = 'api'
+        ..cloudflareApiToken = 'api-tok'
+        ..cloudflareAccountId = 'acc-1';
+      provider.cloudflareZones = api.zones;
+
+      storage.failNextSave = true;
+      await expectLater(
+        provider.createCloudflareCustomTunnel(
+          name: 'Prod',
+          targetPort: 8080,
+          zoneId: 'z-1',
+          hostname: 'prod.example.com',
+          allowOverwriteDns: true,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      // DNS 未恢复，绝不可删除新建 Tunnel
+      expect(api.deletedTunnelIds, isEmpty);
+      expect(provider.settings.pendingCloudCleanups.length, 1);
+      final record = provider.settings.pendingCloudCleanups.first;
+      expect(record.resourceType, 'dns_restore');
+      expect(record.status, 'needs_manual_review');
+      expect(record.tunnelId, 'cf-tun-1');
+
+      provider.dispose();
+    });
+
+    test('updateTunnelWithCloudSync 在本地保存失败时不提前删除旧托管 DNS', () async {
+      final storage = _MemStorage();
+      final api = _Review2CfApi();
+      api.dnsToTunnel['dns-old'] = 'tun-1';
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: _FakeEngine(),
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        cloudflareApiFactory: (_) => api,
+      );
+      provider.deviceId = 'device-local';
+      provider.settings
+        ..cloudflareAuthMode = 'api'
+        ..cloudflareApiToken = 'api-tok'
+        ..cloudflareAccountId = 'acc-1';
+      provider.cloudflareZones = api.zones;
+
+      final existing = TunnelModel(
+        id: 't-edit',
+        name: 'Web',
+        targetPort: 8080,
+        provider: 'cloudflare',
+        mode: 'custom',
+        customDomain: 'old.example.com',
+        token: 'tok-1',
+        cloudflareTunnelId: 'tun-1',
+        zoneId: 'z-1',
+        dnsRecordId: 'dns-old',
+        managedByApp: true,
+        bindingMode: 'managed_dedicated',
+      );
+      await provider.addTunnel(existing);
+
+      final updated = TunnelModel.fromJson(existing.toJson())
+        ..customDomain = 'new.example.com';
+
+      storage.failNextSave = true;
+      await expectLater(
+        provider.updateTunnelWithCloudSync(updated),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      // 旧托管 DNS 未被误删，且本地记录已回滚
+      expect(api.deletedDnsIds, isNot(contains('dns-old')));
+      expect(provider.tunnelById('t-edit')?.customDomain, 'old.example.com');
+      expect(provider.tunnelById('t-edit')?.dnsRecordId, 'dns-old');
+
+      provider.dispose();
+    });
+  });
+
+  group('P1: Quick 超时/注册保护、账号同步原子性、配置原地更新', () {
+    test('Quick 申请超时且终止失败时保留 PID，进程后续自然退出能回收且不自动重试', () async {
+      final storage = _MemStorage();
+      final engine = _FakeEngine()..refuseStop = true;
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: engine,
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        jitterMs: (_) => 0,
+        quickProvisioningTimeout: const Duration(milliseconds: 60),
+      );
+
+      await provider.addTunnel(TunnelModel(
+        id: 'q-timeout',
+        name: 'Quick 超时',
+        targetPort: 8000,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ));
+
+      await provider.startTunnel('q-timeout');
+      await _waitUntil(() => engine.latest('q-timeout') != null);
+      final proc = engine.latest('q-timeout')!.proc;
+
+      await _waitUntil(
+        () => provider.tunnelById('q-timeout')?.status == TunnelStatus.error,
+      );
+      expect(provider.tunnelById('q-timeout')?.processPid, proc.pid);
+
+      // 稍后进程自然退出 -> PID 被回收且不触发重启
+      proc.finish(1);
+      await _waitUntil(() => provider.tunnelById('q-timeout')?.processPid == null);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(engine.startedIds, ['q-timeout']);
+      expect(provider.tunnelById('q-timeout')?.status, TunnelStatus.error);
+
+      provider.dispose();
+    });
+
+    test('Quick 获取 URL 后长时间未收到 Registered tunnel connection 超时置错不卡死',
+        () async {
+      final storage = _MemStorage();
+      final engine = _FakeEngine();
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: engine,
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        jitterMs: (_) => 0,
+        quickProvisioningTimeout: const Duration(seconds: 5),
+        quickRegistrationTimeout: const Duration(milliseconds: 80),
+      );
+
+      await provider.addTunnel(TunnelModel(
+        id: 'q-reg',
+        name: 'Quick 注册超时',
+        targetPort: 8000,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ));
+
+      await provider.startTunnel('q-reg');
+      await _waitUntil(() => engine.latest('q-reg') != null);
+      engine
+          .latest('q-reg')!
+          .onUrl('https://pending-reg-123.trycloudflare.com');
+
+      await _waitUntil(
+        () => provider.tunnelById('q-reg')?.status == TunnelStatus.error,
+      );
+      expect(provider.tunnelById('q-reg')?.lastErrorStage, 'registration');
+      expect(
+        provider.tunnelById('q-reg')?.lastError,
+        contains('连接注册超时'),
+      );
+      expect(provider.tunnelById('q-reg')?.processPid, isNull);
+
+      await provider.stopAll();
+      provider.dispose();
+    });
+
+    test('syncCloudflareAccount 中途失败或落盘失败时完整回滚旧账号状态', () async {
+      final storage = _MemStorage();
+      final api = _Review2CfApi()
+        ..zones = const [
+          CloudflareZone(id: 'z-new', name: 'new.com', accountId: 'acc-new'),
+        ]
+        ..failListTunnels = true;
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: _FakeEngine(),
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        cloudflareApiFactory: (_) => api,
+      );
+      provider.settings
+        ..cloudflareAuthMode = 'api'
+        ..cloudflareApiToken = 'old-tok'
+        ..cloudflareAccountId = 'acc-old';
+      provider.cloudflareZones = const [
+        CloudflareZone(id: 'z-old', name: 'old.com', accountId: 'acc-old'),
+      ];
+      provider.hasSyncedCloudflareTunnels = true;
+
+      await expectLater(
+        provider.syncCloudflareAccount(token: 'new-tok'),
+        throwsA(isA<CloudflareApiException>()),
+      );
+
+      expect(provider.settings.cloudflareApiToken, 'old-tok');
+      expect(provider.settings.cloudflareAccountId, 'acc-old');
+      expect(provider.cloudflareZones.single.id, 'z-old');
+      expect(provider.hasSyncedCloudflareTunnels, isTrue);
+
+      // 放通 API 但模拟本地落盘失败 -> 同样原子回滚
+      api.failListTunnels = false;
+      storage.failNextSave = true;
+      await expectLater(
+        provider.syncCloudflareAccount(token: 'new-tok'),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      expect(provider.settings.cloudflareApiToken, 'old-tok');
+      expect(provider.settings.cloudflareAccountId, 'acc-old');
+      expect(provider.cloudflareZones.single.id, 'z-old');
+
+      provider.dispose();
+    });
+
+    test('updateTunnel 原地更新配置字段并保留运行态，落盘失败自动回滚', () async {
+      final storage = _MemStorage();
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: _FakeEngine(),
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+      );
+
+      final model = TunnelModel(
+        id: 't-live',
+        name: '旧名称',
+        targetPort: 3000,
+        provider: 'cloudflare',
+        mode: 'quick',
+      )
+        ..status = TunnelStatus.running
+        ..processPid = 9999
+        ..publicUrl = 'https://live.trycloudflare.com'
+        ..logs.add('running log');
+      await provider.addTunnel(model);
+
+      // 传入一个不带运行态的编辑副本
+      final edited = TunnelModel(
+        id: 't-live',
+        name: '新名称',
+        targetPort: 4000,
+        provider: 'cloudflare',
+        mode: 'quick',
+      );
+      await provider.updateTunnel(edited);
+
+      final current = provider.tunnelById('t-live')!;
+      expect(identical(current, model), isTrue);
+      expect(current.name, '新名称');
+      expect(current.targetPort, 4000);
+      expect(current.status, TunnelStatus.running);
+      expect(current.processPid, 9999);
+      expect(current.publicUrl, 'https://live.trycloudflare.com');
+      expect(current.logs, contains('running log'));
+
+      // 落盘失败时配置回滚且运行态不受损
+      storage.failNextSave = true;
+      final edited2 = TunnelModel(
+        id: 't-live',
+        name: '应回滚',
+        targetPort: 5000,
+        provider: 'cloudflare',
+        mode: 'quick',
+      );
+      await expectLater(
+        provider.updateTunnel(edited2),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(current.name, '新名称');
+      expect(current.targetPort, 4000);
+      expect(current.status, TunnelStatus.running);
+
+      provider.dispose();
+    });
+  });
+}

@@ -511,4 +511,132 @@ void main() {
     expect(deleted, isTrue);
     expect(deleteCalls, 1);
   });
+
+  test('restoreOverwrittenDnsRecords 恢复原地覆盖的 CNAME，并在被外部修改时安全中止',
+      () async {
+    var currentContent = 'new-tun.cfargotunnel.com';
+    Map<String, dynamic>? putBody;
+    handler = (req, body) async {
+      if (req.method == 'GET' &&
+          req.uri.path == '/zones/z1/dns_records/rec-cname') {
+        await writeJson(req, {
+          'success': true,
+          'result': {
+            'id': 'rec-cname',
+            'type': 'CNAME',
+            'name': 'app.example.com',
+            'content': currentContent,
+            'proxied': true,
+          },
+        });
+        return;
+      }
+      if (req.method == 'PUT' &&
+          req.uri.path == '/zones/z1/dns_records/rec-cname') {
+        putBody = body;
+        await writeJson(req, {
+          'success': true,
+          'result': {'id': 'rec-cname'},
+        });
+        return;
+      }
+      await writeJson(req, {'success': false}, statusCode: 404);
+    };
+
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    const prev = [
+      CloudflareDnsRecord(
+        id: 'rec-cname',
+        type: 'CNAME',
+        name: 'app.example.com',
+        content: 'old-origin.example.net',
+        proxied: false,
+      ),
+    ];
+
+    final ok = await api.restoreOverwrittenDnsRecords(
+      zoneId: 'z1',
+      hostname: 'app.example.com',
+      expectedTunnelId: 'new-tun',
+      writtenRecordId: 'rec-cname',
+      previousRecords: prev,
+    );
+    expect(ok, isTrue);
+    expect(putBody?['content'], 'old-origin.example.net');
+    expect(putBody?['proxied'], isFalse);
+
+    // 已被外部修改为其他目标：不再覆盖并返回 false
+    putBody = null;
+    currentContent = 'third-party.example.org';
+    final skipped = await api.restoreOverwrittenDnsRecords(
+      zoneId: 'z1',
+      hostname: 'app.example.com',
+      expectedTunnelId: 'new-tun',
+      writtenRecordId: 'rec-cname',
+      previousRecords: prev,
+    );
+    expect(skipped, isFalse);
+    expect(putBody, isNull);
+  });
+
+  test('restoreOverwrittenDnsRecords 删除新建 CNAME 并重建原 A 记录', () async {
+    var deletedCname = false;
+    Map<String, dynamic>? createdA;
+    handler = (req, body) async {
+      if (req.method == 'GET' &&
+          req.uri.path == '/zones/z1/dns_records/rec-new-cname') {
+        await writeJson(req, {
+          'success': true,
+          'result': {
+            'id': 'rec-new-cname',
+            'type': 'CNAME',
+            'name': 'api.example.com',
+            'content': 'new-tun.cfargotunnel.com',
+            'proxied': true,
+          },
+        });
+        return;
+      }
+      if (req.method == 'DELETE' &&
+          req.uri.path == '/zones/z1/dns_records/rec-new-cname') {
+        deletedCname = true;
+        await writeJson(req, {
+          'success': true,
+          'result': {'id': 'rec-new-cname'},
+        });
+        return;
+      }
+      if (req.method == 'POST' && req.uri.path == '/zones/z1/dns_records') {
+        createdA = body;
+        await writeJson(req, {
+          'success': true,
+          'result': {'id': 'rec-a-restored'},
+        });
+        return;
+      }
+      await writeJson(req, {'success': false}, statusCode: 404);
+    };
+
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    final ok = await api.restoreOverwrittenDnsRecords(
+      zoneId: 'z1',
+      hostname: 'api.example.com',
+      expectedTunnelId: 'new-tun',
+      writtenRecordId: 'rec-new-cname',
+      previousRecords: const [
+        CloudflareDnsRecord(
+          id: 'rec-a-old',
+          type: 'A',
+          name: 'api.example.com',
+          content: '203.0.113.10',
+          proxied: false,
+        ),
+      ],
+    );
+    expect(ok, isTrue);
+    expect(deletedCname, isTrue);
+    expect(createdA?['type'], 'A');
+    expect(createdA?['content'], '203.0.113.10');
+    expect(createdA?['proxied'], isFalse);
+  });
 }

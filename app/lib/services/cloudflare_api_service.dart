@@ -600,8 +600,23 @@ class CloudflareApiService {
     }
 
     // 确认覆盖时：若有可复用的 CNAME 冲突记录则更新它并清理其余冲突记录；
-    // 若只有 A/AAAA 等非 CNAME 冲突，先删除再创建 CNAME；若创建失败则尽力恢复已删记录。
+    // 若只有 A/AAAA 等非 CNAME 冲突，先删除再创建 CNAME；若中途失败则尽力恢复已删记录。
     final deletedSnapshots = <CloudflareDnsRecord>[];
+
+    Future<void> restoreDeletedSnapshots() async {
+      for (final snap in deletedSnapshots) {
+        try {
+          await createDnsRecord(
+            zoneId: zoneId,
+            type: snap.type,
+            name: snap.name,
+            content: snap.content,
+            proxied: snap.proxied,
+          );
+        } catch (_) {}
+      }
+    }
+
     if (conflicting.isNotEmpty && effectiveAllowOverwrite) {
       if (reusableRecord == null) {
         for (final r in conflicting) {
@@ -611,10 +626,15 @@ class CloudflareApiService {
           }
         }
       }
-      for (final r in conflicting) {
-        if (reusableRecord != null && r.id == reusableRecord.id) continue;
-        await deleteDnsRecord(zoneId: zoneId, recordId: r.id);
-        deletedSnapshots.add(r);
+      try {
+        for (final r in conflicting) {
+          if (reusableRecord != null && r.id == reusableRecord.id) continue;
+          await deleteDnsRecord(zoneId: zoneId, recordId: r.id);
+          deletedSnapshots.add(r);
+        }
+      } catch (_) {
+        await restoreDeletedSnapshots();
+        rethrow;
       }
     }
 
@@ -625,24 +645,6 @@ class CloudflareApiService {
       'proxied': true, // 开启 Cloudflare 代理以自动提供免费 SSL 证书
       'ttl': 1, // 1 = Auto TTL
     };
-
-    Future<void> restoreDeletedSnapshots() async {
-      for (final snap in deletedSnapshots) {
-        try {
-          await _request(
-            'POST',
-            '/zones/$zoneId/dns_records',
-            body: {
-              'type': snap.type,
-              'name': snap.name,
-              'content': snap.content,
-              'proxied': snap.proxied,
-              'ttl': 1,
-            },
-          );
-        } catch (_) {}
-      }
-    }
 
     if (!createOnly &&
         reusableRecord != null &&
@@ -663,8 +665,13 @@ class CloudflareApiService {
     }
 
     if (!createOnly && reusableRecord != null) {
-      await deleteDnsRecord(zoneId: zoneId, recordId: reusableRecord.id);
-      deletedSnapshots.add(reusableRecord);
+      try {
+        await deleteDnsRecord(zoneId: zoneId, recordId: reusableRecord.id);
+        deletedSnapshots.add(reusableRecord);
+      } catch (_) {
+        await restoreDeletedSnapshots();
+        rethrow;
+      }
     }
 
     try {
@@ -762,6 +769,171 @@ class CloudflareApiService {
       deleted += 1;
     }
     return deleted;
+  }
+
+  /// 创建单条 DNS 记录，返回新记录 ID。
+  Future<String> createDnsRecord({
+    required String zoneId,
+    required String type,
+    required String name,
+    required String content,
+    bool proxied = false,
+    int ttl = 1,
+  }) async {
+    final res = await _request(
+      'POST',
+      '/zones/$zoneId/dns_records',
+      body: {
+        'type': type,
+        'name': name,
+        'content': content,
+        'proxied': proxied,
+        'ttl': ttl,
+      },
+    );
+    final createdId = (res['result'] as Map<String, dynamic>?)?['id'] as String?;
+    return createdId ?? '';
+  }
+
+  /// 更新单条 DNS 记录，返回记录 ID。
+  Future<String> updateDnsRecord({
+    required String zoneId,
+    required String recordId,
+    required String type,
+    required String name,
+    required String content,
+    bool proxied = false,
+    int ttl = 1,
+  }) async {
+    final res = await _request(
+      'PUT',
+      '/zones/$zoneId/dns_records/$recordId',
+      body: {
+        'type': type,
+        'name': name,
+        'content': content,
+        'proxied': proxied,
+        'ttl': ttl,
+      },
+    );
+    final updatedId = (res['result'] as Map<String, dynamic>?)?['id'] as String?;
+    return updatedId ?? recordId;
+  }
+
+  /// 回滚被本次覆盖写入的 DNS 记录，尽量恢复到 [previousRecords] 快照。
+  ///
+  /// - 仅在当前 DNS 仍指向 [expectedTunnelId] 时才覆盖或删除，避免误伤并发写入；
+  /// - 若原本为复用更新的 CNAME 记录，则通过 PUT 恢复原目标与 proxied；
+  /// - 若原本为 A/AAAA 等已删除记录，则先删掉新建的 CNAME 再重建原记录；
+  /// - 仅当全部恢复步骤均成功时返回 true，调用方才可安全删除新建 Tunnel。
+  Future<bool> restoreOverwrittenDnsRecords({
+    required String zoneId,
+    required String hostname,
+    required String expectedTunnelId,
+    String? writtenRecordId,
+    required List<CloudflareDnsRecord> previousRecords,
+  }) async {
+    final normalizedHost = hostname.trim().toLowerCase();
+    final conflictingPrevious = previousRecords
+        .where(
+          (r) =>
+              r.name.trim().toLowerCase() == normalizedHost &&
+              _cnameConflictingTypes.contains(r.type.trim().toUpperCase()),
+        )
+        .toList();
+
+    final trimmedRecordId = writtenRecordId?.trim() ?? '';
+    CloudflareDnsRecord? inPlaceUpdated;
+    if (trimmedRecordId.isNotEmpty) {
+      for (final r in conflictingPrevious) {
+        if (r.id == trimmedRecordId && r.type.trim().toUpperCase() == 'CNAME') {
+          inPlaceUpdated = r;
+          break;
+        }
+      }
+    }
+
+    if (inPlaceUpdated != null) {
+      final current = await getDnsRecord(
+        zoneId: zoneId,
+        recordId: inPlaceUpdated.id,
+      );
+      if (current == null) {
+        return false;
+      }
+      final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
+      if (current.type.trim().toUpperCase() != 'CNAME' ||
+          current.content.trim().toLowerCase() != expectedTarget) {
+        // 已被外部修改，不再强行覆盖
+        return false;
+      }
+      await updateDnsRecord(
+        zoneId: zoneId,
+        recordId: inPlaceUpdated.id,
+        type: inPlaceUpdated.type,
+        name: inPlaceUpdated.name,
+        content: inPlaceUpdated.content,
+        proxied: inPlaceUpdated.proxied,
+      );
+      for (final snap in conflictingPrevious) {
+        if (snap.id == inPlaceUpdated.id) continue;
+        await createDnsRecord(
+          zoneId: zoneId,
+          type: snap.type,
+          name: snap.name,
+          content: snap.content,
+          proxied: snap.proxied,
+        );
+      }
+      return true;
+    }
+
+    // 非原地 PUT 复用的情形：先清理本次写入的 CNAME（仅限仍指向 expectedTunnelId 的记录）
+    if (trimmedRecordId.isNotEmpty) {
+      final deleted = await deleteDnsRecordIfTargetsTunnel(
+        zoneId: zoneId,
+        recordId: trimmedRecordId,
+        expectedTunnelId: expectedTunnelId,
+        expectedHostname: normalizedHost,
+      );
+      if (!deleted) {
+        // 可能是未知/变化后的记录，尝试按域名再次核查是否仍指向本 Tunnel
+        final latest = await listDnsRecords(
+          zoneId: zoneId,
+          hostname: normalizedHost,
+        );
+        final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
+        final stillPointsToUs = latest.any(
+          (r) =>
+              r.type.trim().toUpperCase() == 'CNAME' &&
+              r.content.trim().toLowerCase() == expectedTarget,
+        );
+        if (stillPointsToUs) {
+          await deleteDnsRecordsIfTargetsTunnelByHost(
+            zoneId: zoneId,
+            hostname: normalizedHost,
+            expectedTunnelId: expectedTunnelId,
+          );
+        }
+      }
+    } else {
+      await deleteDnsRecordsIfTargetsTunnelByHost(
+        zoneId: zoneId,
+        hostname: normalizedHost,
+        expectedTunnelId: expectedTunnelId,
+      );
+    }
+
+    for (final snap in conflictingPrevious) {
+      await createDnsRecord(
+        zoneId: zoneId,
+        type: snap.type,
+        name: snap.name,
+        content: snap.content,
+        proxied: snap.proxied,
+      );
+    }
+    return true;
   }
 
   /// 删除指定的 DNS 解析记录（404 视为已清理）

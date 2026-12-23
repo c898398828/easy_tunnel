@@ -9,8 +9,8 @@ import '../models/tunnel_model.dart';
 
 class PendingCloudCleanup {
   final String id;
-  final String resourceType; // 'tunnel' | 'dns'
-  final String status; // 'cleanup_failed' | 'needs_verification'
+  final String resourceType; // 'tunnel' | 'dns' | 'dns_restore'
+  final String status; // 'cleanup_failed' | 'needs_verification' | 'needs_manual_review'
   final String? accountId;
   final String? tunnelId;
   final String? zoneId;

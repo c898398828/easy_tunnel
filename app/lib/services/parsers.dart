@@ -193,7 +193,7 @@ bool isCloudflareQuickRateLimit(String line) {
       .replaceAll(RegExp(r'[a-z0-9-]+\.trycloudflare\.com'), ' ');
 
   final has429Token = stripped.contains('too many requests') ||
-      RegExp(r'(?:^|[\s:,=(\[])429(?:$|[\s,)\].!])').hasMatch(stripped);
+      RegExp(r'(?:^|[\s:,=(\[])429(?:$|[\s:,;)\].!])').hasMatch(stripped);
   if (!has429Token) return false;
 
   return stripped.contains('too many requests') ||
