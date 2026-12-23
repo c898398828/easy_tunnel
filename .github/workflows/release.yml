@@ -26,10 +26,16 @@ jobs:
       - name: Enable Windows Desktop
         run: flutter config --enable-windows-desktop
 
-      - name: Build Flutter Windows Application
+      - name: Install Dependencies & Verify Code
         working-directory: app
         run: |
           flutter pub get
+          flutter analyze
+          flutter test --no-pub
+
+      - name: Build Flutter Windows Application
+        working-directory: app
+        run: |
           flutter build windows --release
 
       - name: Compile Windows Installer Wizard

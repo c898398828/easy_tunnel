@@ -96,26 +96,28 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
     }
 
     final provider = context.read<TunnelProvider>();
+    final activeZones = provider.activeAccountCloudflareZones;
     final isCfAutoCustom =
         _provider == 'cloudflare' && _mode == 'auto_custom';
     final canAutoCf = _provider == 'cloudflare' &&
         _mode == 'custom' &&
         provider.canManageCloudflareApi &&
-        provider.cloudflareZones.isNotEmpty &&
+        activeZones.isNotEmpty &&
         _selectedZone != null;
 
     if (isCfAutoCustom) {
       if (!provider.canManageCloudflareApi ||
-          provider.cloudflareZones.isEmpty ||
+          activeZones.isEmpty ||
           _selectedZone == null) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('请先在左侧 Cloudflare 配置中同步 API Token 与主域名',
+          content: Text('请先在左侧 Cloudflare 配置中同步 API Token 与当前账号下的主域名',
               style: TextStyle(fontSize: 12)),
           behavior: SnackBarBehavior.floating,
         ));
         return;
       }
       setState(() => _isSaving = true);
+      final pendingBefore = provider.settings.pendingCloudCleanups.length;
       try {
         await provider.createAutoCloudflareCustomTunnel(
           name: _nameCtrl.text.trim(),
@@ -131,8 +133,19 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
       } catch (e) {
         if (!mounted) return;
         setState(() => _isSaving = false);
+        final newPending =
+            provider.settings.pendingCloudCleanups.length > pendingBefore
+                ? provider.settings.pendingCloudCleanups.sublist(pendingBefore)
+                : const [];
+        final hasPendingVerify =
+            newPending.any((item) => item.status == 'needs_verification');
+        final statusNote = newPending.isEmpty
+            ? '已回滚'
+            : (hasPendingVerify
+                ? '存在待核对云端记录，请稍后在顶部栏核对清理'
+                : '部分云端资源清理失败，请稍后在顶部栏重试清理');
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('自动生成专属域名失败（已回滚）: $e',
+          content: Text('自动生成专属域名失败（$statusNote）: $e',
               style: const TextStyle(fontSize: 12)),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 4),
@@ -245,11 +258,16 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
     final provider = context.watch<TunnelProvider>();
     final dockerList =
         provider.dockerContainers.where((c) => c.hostPorts.isNotEmpty).toList();
+    final activeZones = provider.activeAccountCloudflareZones;
     final hasCfApi =
-        provider.canManageCloudflareApi && provider.cloudflareZones.isNotEmpty;
+        provider.canManageCloudflareApi && activeZones.isNotEmpty;
 
+    if (_selectedZone != null &&
+        !activeZones.any((z) => z.id == _selectedZone!.id)) {
+      _selectedZone = null;
+    }
     if (_selectedZone == null && hasCfApi) {
-      _selectedZone = provider.cloudflareZones.first;
+      _selectedZone = activeZones.first;
     }
     if (_selectedExistingTunnelId == null &&
         provider.cloudflareTunnels.isNotEmpty) {
@@ -584,7 +602,7 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
                                   Icons.keyboard_arrow_down_rounded,
                                   size: 16,
                                   color: AppColors.textMuted),
-                              items: provider.cloudflareZones
+                              items: activeZones
                                   .map((z) => DropdownMenuItem(
                                         value: z,
                                         child: Text(z.name,
@@ -762,7 +780,7 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
                                       Icons.keyboard_arrow_down_rounded,
                                       size: 16,
                                       color: AppColors.textMuted),
-                                  items: provider.cloudflareZones
+                                  items: activeZones
                                       .map((z) => DropdownMenuItem(
                                             value: z,
                                             child: Text(z.name,

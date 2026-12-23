@@ -10,6 +10,7 @@ import '../models/tunnel_model.dart';
 class PendingCloudCleanup {
   final String id;
   final String resourceType; // 'tunnel' | 'dns'
+  final String status; // 'cleanup_failed' | 'needs_verification'
   final String? accountId;
   final String? tunnelId;
   final String? zoneId;
@@ -22,6 +23,7 @@ class PendingCloudCleanup {
   const PendingCloudCleanup({
     required this.id,
     required this.resourceType,
+    this.status = 'cleanup_failed',
     this.accountId,
     this.tunnelId,
     this.zoneId,
@@ -36,6 +38,7 @@ class PendingCloudCleanup {
       PendingCloudCleanup(
         id: (json['id'] as String?) ?? '',
         resourceType: (json['resourceType'] as String?) ?? 'tunnel',
+        status: (json['status'] as String?) ?? 'cleanup_failed',
         accountId: json['accountId'] as String?,
         tunnelId: json['tunnelId'] as String?,
         zoneId: json['zoneId'] as String?,
@@ -49,6 +52,7 @@ class PendingCloudCleanup {
   Map<String, dynamic> toJson() => {
         'id': id,
         'resourceType': resourceType,
+        'status': status,
         'accountId': accountId,
         'tunnelId': tunnelId,
         'zoneId': zoneId,

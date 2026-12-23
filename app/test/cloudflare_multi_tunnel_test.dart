@@ -56,6 +56,7 @@ class _DockerStub extends DockerService {
 
 class _MetricsCapturingEngine extends TunnelEngine {
   final Map<String, int?> capturedMetricsPorts = {};
+  final Map<String, void Function(String line)> onLineCallbacks = {};
   final bool emitUrlImmediately;
 
   _MetricsCapturingEngine({this.emitUrlImmediately = false});
@@ -70,6 +71,7 @@ class _MetricsCapturingEngine extends TunnelEngine {
     int? metricsPort,
   }) async {
     capturedMetricsPorts[tunnel.id] = metricsPort;
+    onLineCallbacks[tunnel.id] = onLine;
     if (emitUrlImmediately) {
       onUrl('https://early-ready.trycloudflare.com');
     }
@@ -149,6 +151,15 @@ class _FakeCloudflareApi extends CloudflareApiService {
     }
     deletedTunnelIds.add(tunnelId);
     remoteTunnels.removeWhere((t) => t.id == tunnelId);
+  }
+
+  @override
+  Future<List<CloudflareDnsRecord>> listDnsRecords({
+    required String zoneId,
+    required String hostname,
+  }) async {
+    final normalized = hostname.trim().toLowerCase();
+    return List.of(dnsByHostname[normalized] ?? const []);
   }
 
   @override
@@ -597,7 +608,7 @@ void main() {
     provider.dispose();
   });
 
-  test('start 同步触发 onUrl 时竞态修复后仍正确进入 running 状态', () async {
+  test('start 同步触发 onUrl 时保留早到 URL 且不提前上线，收到连接注册后进入 running', () async {
     final api = _FakeCloudflareApi();
     final engine = _MetricsCapturingEngine(emitUrlImmediately: true);
     final storage = _FakeStorage();
@@ -613,6 +624,14 @@ void main() {
     await provider.startTunnel('fast');
 
     final t = provider.tunnelById('fast')!;
+    // 仅收到早到 URL 但未注册连接时：URL 不丢失，状态保持 starting
+    expect(t.publicUrl, 'https://early-ready.trycloudflare.com');
+    expect(t.status, TunnelStatus.starting);
+
+    // 收到连接注册日志后进入 running 且保留原 URL
+    engine.onLineCallbacks['fast']!(
+      'INF Registered tunnel connection connIndex=0 connection=test',
+    );
     expect(t.status, TunnelStatus.running);
     expect(t.publicUrl, 'https://early-ready.trycloudflare.com');
 

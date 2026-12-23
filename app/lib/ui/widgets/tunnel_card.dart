@@ -533,12 +533,29 @@ class _StartStopButton extends StatelessWidget {
     final provider = context.read<TunnelProvider>();
     final running = tunnel.status == TunnelStatus.running ||
         tunnel.status == TunnelStatus.starting ||
-        tunnel.status == TunnelStatus.reconnecting;
+        tunnel.status == TunnelStatus.reconnecting ||
+        (tunnel.status == TunnelStatus.error && tunnel.processPid != null);
 
     return InkWell(
-      onTap: () => running
-          ? provider.stopTunnel(tunnel.id)
-          : provider.startTunnel(tunnel.id),
+      onTap: () async {
+        if (running) {
+          final stopped = await provider.stopTunnel(tunnel.id);
+          if (!stopped && context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '停止「${tunnel.name}」失败，旧进程仍在运行，请检查权限或手动结束进程',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                behavior: SnackBarBehavior.floating,
+                backgroundColor: const Color(0xFF3A1D1D),
+              ),
+            );
+          }
+        } else {
+          await provider.startTunnel(tunnel.id);
+        }
+      },
       borderRadius: BorderRadius.circular(6),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5.5),
@@ -1275,7 +1292,7 @@ class _TunnelErrorBannerState extends State<_TunnelErrorBanner> {
 
   Future<void> _upgradeToAutoCf(TunnelProvider provider) async {
     if (_upgrading) return;
-    final zones = provider.cloudflareZones;
+    final zones = provider.activeAccountCloudflareZones;
     if (zones.isEmpty) return;
 
     CloudflareZone? chosen = zones.first;
@@ -1365,8 +1382,21 @@ class _TunnelErrorBannerState extends State<_TunnelErrorBanner> {
       excludeTunnelId: widget.tunnel.id,
     );
     if (occupant != null) {
-      await provider.stopTunnel(occupant.id);
+      final stopped = await provider.stopTunnel(occupant.id);
       if (!mounted) return;
+      if (!stopped) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '停止占用隧道「${occupant.name}」失败，旧进程仍在运行，已中止启动「${widget.tunnel.name}」',
+              style: const TextStyle(fontSize: 12),
+            ),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: const Color(0xFF3A1D1D),
+          ),
+        );
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1386,7 +1416,7 @@ class _TunnelErrorBannerState extends State<_TunnelErrorBanner> {
     final tunnel = widget.tunnel;
     final code = tunnel.lastErrorCode;
     final canUpgradeCf = provider.canManageCloudflareApi &&
-        provider.cloudflareZones.isNotEmpty &&
+        provider.activeAccountCloudflareZones.isNotEmpty &&
         (code == TunnelErrorCode.cfQuick429 ||
             code == TunnelErrorCode.ngrok334 ||
             code == TunnelErrorCode.ngrok108 ||
@@ -1441,7 +1471,7 @@ class _TunnelErrorBannerState extends State<_TunnelErrorBanner> {
               children: [
                 if (is429)
                   _BannerActionChip(
-                    label: '立即重试',
+                    label: remaining > 0 ? '冷却后优先重试' : '立即重试',
                     color: AppColors.amber,
                     onTap: () => provider.retryQuickTunnelNow(tunnel.id),
                   ),

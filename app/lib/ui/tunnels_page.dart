@@ -161,6 +161,12 @@ class TunnelsPage extends StatelessWidget {
                   const SizedBox(height: 12),
                 ],
 
+                // 异常回滚遗留的待核对 / 待清理云端资源提示栏
+                if (provider.settings.pendingCloudCleanups.isNotEmpty) ...[
+                  _PendingCloudCleanupsBanner(provider: provider),
+                  const SizedBox(height: 12),
+                ],
+
                 // 隧道卡片列表
                 if (provider.tunnels.isEmpty)
                   Container(
@@ -257,10 +263,10 @@ class _QuickQueueStatusBanner extends StatelessWidget {
               style: TextStyle(fontSize: 11, color: accent),
             ),
           ),
-          if (isPaused || isCooling) ...[
+          if (isPaused) ...[
             const SizedBox(width: 10),
             InkWell(
-              onTap: () => provider.resumeQuickQueue(clearActiveCooldown: true),
+              onTap: () => provider.resumeQuickQueue(),
               borderRadius: BorderRadius.circular(6),
               child: Container(
                 padding:
@@ -271,7 +277,7 @@ class _QuickQueueStatusBanner extends StatelessWidget {
                   border: Border.all(color: accent.withValues(alpha: 0.45)),
                 ),
                 child: Text(
-                  isPaused ? '恢复排队' : '立即重试队列',
+                  isCooling ? '恢复排队（冷却后执行）' : '恢复排队',
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600,
@@ -281,6 +287,98 @@ class _QuickQueueStatusBanner extends StatelessWidget {
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PendingCloudCleanupsBanner extends StatelessWidget {
+  final TunnelProvider provider;
+
+  const _PendingCloudCleanupsBanner({required this.provider});
+
+  @override
+  Widget build(BuildContext context) {
+    final items = provider.settings.pendingCloudCleanups;
+    final verifyCount =
+        items.where((e) => e.status == 'needs_verification').length;
+    final failedCount = items.length - verifyCount;
+    final busy = provider.isReconcilingCloudCleanups;
+    final canReconcile = provider.canManageCloudflareApi && !busy;
+
+    final summaryParts = <String>[];
+    if (verifyCount > 0) summaryParts.add('$verifyCount 条待核对');
+    if (failedCount > 0) summaryParts.add('$failedCount 条清理失败');
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: AppColors.amber.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.amber.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cleaning_services_outlined,
+              size: 15, color: AppColors.amber),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '检测到 ${items.length} 条未完成回滚的 Cloudflare 云端资源（${summaryParts.join("，")}），建议及时核对清理以免残留孤儿记录。',
+              style: const TextStyle(fontSize: 11, color: AppColors.amber),
+            ),
+          ),
+          const SizedBox(width: 10),
+          InkWell(
+            onTap: canReconcile
+                ? () async {
+                    final cleaned =
+                        await provider.reconcilePendingCloudCleanups();
+                    if (!context.mounted) return;
+                    final remaining =
+                        provider.settings.pendingCloudCleanups.length;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          remaining == 0
+                              ? '已完成核对，成功清理 $cleaned 条云端残留记录'
+                              : '已清理 $cleaned 条，仍有 $remaining 条需稍后重试或检查权限',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                : null,
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+              decoration: BoxDecoration(
+                color: AppColors.amber.withValues(alpha: canReconcile ? 0.18 : 0.08),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: AppColors.amber
+                      .withValues(alpha: canReconcile ? 0.45 : 0.2),
+                ),
+              ),
+              child: Text(
+                busy
+                    ? '核对中...'
+                    : (provider.canManageCloudflareApi
+                        ? '立即核对清理'
+                        : '需配置 CF API'),
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: canReconcile
+                      ? AppColors.amber
+                      : AppColors.amber.withValues(alpha: 0.6),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );

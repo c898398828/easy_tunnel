@@ -10,9 +10,13 @@ import 'package:easy_tunnel/services/docker_service.dart';
 import 'package:easy_tunnel/services/port_monitor_service.dart';
 import 'package:easy_tunnel/services/storage_service.dart';
 import 'package:easy_tunnel/services/tunnel_engine.dart';
+import 'package:easy_tunnel/services/parsers.dart' show isCloudflareQuickRateLimit;
+import 'package:easy_tunnel/services/usage_history_service.dart';
 
 class _MemStorage extends StorageService {
   AppConfig stored = AppConfig();
+  bool failNextSave = false;
+  int saveCalls = 0;
   _MemStorage() : super(File('unused_v120.json'));
 
   @override
@@ -20,7 +24,15 @@ class _MemStorage extends StorageService {
       AppConfig.fromJson(stored.toJson());
 
   @override
+  Future<String> loadOrCreateDeviceId() async => 'test-device-v120';
+
+  @override
   Future<void> save(AppConfig config) async {
+    saveCalls += 1;
+    if (failNextSave) {
+      failNextSave = false;
+      throw const FileSystemException('simulated disk write failure');
+    }
     stored = AppConfig.fromJson(config.toJson());
   }
 }
@@ -161,6 +173,8 @@ class _AutoCfFakeApi extends CloudflareApiService {
   final Set<String> preConflictHosts = {};
   final Set<String> concurrentConflictHosts = {};
   bool failUpsertWith403 = false;
+  bool failUpsertAfterServerWrite = false;
+  bool failListDnsOnVerify = false;
   bool failDeleteTunnelOnRollback = false;
   bool failDeleteDnsOnRollback = false;
   bool failBindRoute = false;
@@ -169,8 +183,36 @@ class _AutoCfFakeApi extends CloudflareApiService {
   final List<String> deletedTunnelIds = [];
   final List<String> deletedDnsRecordIds = [];
   final Map<String, String> dnsToTunnel = {};
+  final Map<String, List<CloudflareDnsRecord>> remoteDnsByHost = {};
 
   _AutoCfFakeApi() : super(apiToken: 'fake-token');
+
+  @override
+  Future<List<CloudflareDnsRecord>> listDnsRecords({
+    required String zoneId,
+    required String hostname,
+  }) async {
+    if (failListDnsOnVerify) {
+      throw Exception('simulated network failure during DNS verification');
+    }
+    final normalized = hostname.trim().toLowerCase();
+    return List.of(remoteDnsByHost[normalized] ?? const []);
+  }
+
+  @override
+  Future<void> deleteDnsRecord({
+    required String zoneId,
+    required String recordId,
+  }) async {
+    if (failDeleteDnsOnRollback) {
+      throw Exception('rollback dns delete timeout');
+    }
+    deletedDnsRecordIds.add(recordId);
+    dnsToTunnel.remove(recordId);
+    for (final list in remoteDnsByHost.values) {
+      list.removeWhere((r) => r.id == recordId);
+    }
+  }
 
   @override
   Future<List<CloudflareDnsRecord>> findDnsConflicts({
@@ -237,7 +279,24 @@ class _AutoCfFakeApi extends CloudflareApiService {
     lastAllowOverwrite = allowOverwrite;
     final normalized = hostname.trim().toLowerCase();
     if (failUpsertWith403) {
-      throw Exception('HTTP 403 Forbidden: DNS write denied');
+      throw const CloudflareApiException(
+        statusCode: 403,
+        message: 'Forbidden: DNS write denied',
+      );
+    }
+    if (failUpsertAfterServerWrite) {
+      final dnsId = 'dns-lost-$upsertDnsCalls';
+      dnsToTunnel[dnsId] = tunnelId;
+      remoteDnsByHost.putIfAbsent(normalized, () => []).add(
+            CloudflareDnsRecord(
+              id: dnsId,
+              type: 'CNAME',
+              name: normalized,
+              content: '$tunnelId.cfargotunnel.com',
+              proxied: true,
+            ),
+          );
+      throw const SocketException('connection reset while reading DNS response');
     }
     if (concurrentConflictHosts.contains(normalized)) {
       throw CloudflareDnsConflictException(
@@ -256,6 +315,15 @@ class _AutoCfFakeApi extends CloudflareApiService {
     }
     final dnsId = 'dns-$upsertDnsCalls';
     dnsToTunnel[dnsId] = tunnelId;
+    remoteDnsByHost.putIfAbsent(normalized, () => []).add(
+          CloudflareDnsRecord(
+            id: dnsId,
+            type: 'CNAME',
+            name: normalized,
+            content: '$tunnelId.cfargotunnel.com',
+            proxied: true,
+          ),
+        );
     return dnsId;
   }
 
@@ -272,6 +340,9 @@ class _AutoCfFakeApi extends CloudflareApiService {
     if (dnsToTunnel[recordId] == expectedTunnelId) {
       deletedDnsRecordIds.add(recordId);
       dnsToTunnel.remove(recordId);
+      for (final list in remoteDnsByHost.values) {
+        list.removeWhere((r) => r.id == recordId);
+      }
       return true;
     }
     return false;
@@ -314,7 +385,235 @@ Future<void> _waitUntil(bool Function() condition,
   }
 }
 
+// 发布前回归用例复用本文件中的模拟进程和 Cloudflare API。
+// 不访问公网，不使用真实账号，不在工作目录写入使用历史。
+class _ReviewHistory extends UsageHistory {
+  @override
+  Future<void> saveTo(File file) async {}
+}
+
+class _ReviewEngine extends _ScriptedEngine {
+  bool refuseStop = false;
+
+  @override
+  Future<bool> stop(int pid) async {
+    if (refuseStop) return false;
+    return super.stop(pid);
+  }
+}
+
+class _ReviewProvider extends TunnelProvider {
+  final _history = _ReviewHistory();
+  final scheduledAttempts = <int>[];
+
+  _ReviewProvider(_ReviewEngine fake, _AutoCfFakeApi api,
+      {Duration cooldown = const Duration(minutes: 1)})
+      : super(
+          storage: _MemStorage(),
+          deps: _DepsStub(),
+          engine: fake,
+          portMonitor: _PortStub(),
+          docker: _DockerStub(),
+          cloudflareApiFactory: (_) => api,
+          jitterMs: (_) => 0,
+          quickCooldownDuration: (streak, {int? retryAfterSeconds}) =>
+              retryAfterSeconds == null
+                  ? cooldown
+                  : Duration(seconds: retryAfterSeconds),
+        ) {
+    deviceId = 'test-device';
+    settings
+      ..cloudflareApiToken = 'fake-token'
+      ..cloudflareAccountId = 'acc-1';
+    cloudflareZones = const [
+      CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
+    ];
+  }
+
+  @override
+  UsageHistory get usage => _history;
+
+  @override
+  Future<void> probeTunnelLatency(TunnelModel t) async {}
+
+  @override
+  Future<void> pollTunnelMetrics(TunnelModel t) async {}
+
+  @override
+  Duration retryDelay(int attempt) {
+    scheduledAttempts.add(attempt);
+    return Duration.zero;
+  }
+}
+
+class _ReviewApi extends _AutoCfFakeApi {
+  final creationAccounts = <String>[];
+
+  @override
+  Future<CloudflareCreatedTunnel> createTunnel({
+    required String accountId,
+    required String name,
+  }) async {
+    creationAccounts.add(accountId);
+    return super.createTunnel(accountId: accountId, name: name);
+  }
+}
+
 void main() {
+  group('v120-review', () {
+    late _ReviewEngine engine;
+    late _ReviewApi api;
+    late _ReviewProvider p;
+
+    void setupProvider({Duration cooldown = const Duration(minutes: 1)}) {
+      engine = _ReviewEngine();
+      api = _ReviewApi();
+      p = _ReviewProvider(engine, api, cooldown: cooldown);
+      addTearDown(() async {
+        engine.refuseStop = false;
+        p.dispose();
+        for (final proc in engine._byPid.values) {
+          if (!proc._exitCodeCompleter.isCompleted) proc.finish(0);
+        }
+        api.close();
+      });
+    }
+
+    Future<void> start(String id, {String provider = 'cloudflare'}) async {
+      await p.addTunnel(TunnelModel(
+        id: id,
+        name: id,
+        targetPort: 8787,
+        provider: provider,
+        mode: 'quick',
+      ));
+      await p.startTunnel(id);
+    }
+
+    void fail(String id, String line) {
+      final current = engine.latestHandle(id)!;
+      current.onLine(line);
+      (current.process as _FakeProcess).finish(1);
+    }
+
+    const rateLimit = 'quick tunnel provisioning failed with status 429';
+
+    test('单条 Quick 遇到 429，冷却到期无人点击也会重试一次', () async {
+      setupProvider(cooldown: const Duration(milliseconds: 60));
+      await start('q');
+      fail('q', rateLimit);
+      await _waitUntil(() => engine.startCount >= 2,
+          timeout: const Duration(seconds: 2));
+      expect(engine.startedIds, ['q', 'q']);
+    });
+
+    test('卡片与队列上的操作均不能提前取消 Retry-After', () async {
+      setupProvider();
+      await start('q');
+      fail('q', '$rateLimit Retry-After: 90');
+      await _waitUntil(() => p.quickRateLimitStreak == 1);
+      final deadline = p.quickCooldownUntil;
+      expect(deadline, isNotNull);
+      await p.retryQuickTunnelNow('q');
+      p.resumeQuickQueue(clearActiveCooldown: true);
+      expect(p.quickCooldownUntil, deadline);
+      expect(engine.startCount, 1);
+    });
+
+    test('重试遇到另一条正在申请的 Quick，出队后保留累计重试次数', () async {
+      setupProvider();
+      await start('a');
+      await start('b');
+      fail('a', 'ERR failed to connect to edge: i/o timeout');
+      await _waitUntil(() =>
+          p.quickQueuedIds.contains('a') && engine.startedIds.contains('b'));
+      expect(p.quickQueuedIds, contains('a'));
+      await p.stopTunnel('b');
+      await _waitUntil(() => engine.startCount >= 3);
+      expect(engine.startedIds, ['a', 'b', 'a']);
+      fail('a', 'ERR failed to connect to edge: i/o timeout');
+      await _waitUntil(() => p.scheduledAttempts.length >= 2);
+      expect(p.scheduledAttempts, [1, 2]);
+    });
+
+    test('只有 Quick URL 且没有注册连接时不能报告已连接', () async {
+      setupProvider();
+      await start('q');
+      final handle = engine.latestHandle('q')!;
+      handle.onLine('|  https://quick-demo.trycloudflare.com  |');
+      handle.onUrl('https://quick-demo.trycloudflare.com');
+      expect(p.tunnelById('q')!.status, isNot(TunnelStatus.running));
+      handle.onLine('INF Registered tunnel connection connIndex=0');
+      expect(p.tunnelById('q')!.status, TunnelStatus.running);
+    });
+
+    test('停止失败时不能将仍在运行的进程替换为专属隧道', () async {
+      setupProvider();
+      await start('old', provider: 'ngrok');
+      final pid = p.tunnelById('old')!.processPid;
+      expect(pid, isNotNull);
+      engine.refuseStop = true;
+      try {
+        await p.upgradeTunnelToAutoCloudflareCustom(
+          'old',
+          zoneId: 'z-1',
+          zoneName: 'example.com',
+          autoStart: false,
+        );
+      } catch (_) {
+        // 允许通过异常中止操作，以下断言检验最终状态。
+      }
+      expect(api.createTunnelCalls, 0);
+      expect(p.tunnelById('old')?.processPid, pid);
+      expect(p.tunnels.length, 1);
+    });
+
+    test('切换全局 ngrok 账号不会把旧进程重新归到新账号', () async {
+      setupProvider();
+      p.settings.ngrokToken = 'demo-account-a';
+      await start('a', provider: 'ngrok');
+      engine.latestHandle('a')!.onUrl('https://demo-a.ngrok-free.dev');
+      p.settings.ngrokToken = 'demo-account-b';
+      expect(p.findLocalNgrokOccupant(mode: 'quick'), isNull);
+      expect(p.findLocalNgrokOccupant(
+        mode: 'quick',
+        token: 'demo-account-a',
+      )?.id, 'a');
+    });
+
+    test('选中其他账号的 Zone 时拒绝写入或用所属账号创建 Tunnel', () async {
+      setupProvider();
+      p.cloudflareZones = const [
+        CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
+        CloudflareZone(id: 'z-2', name: 'example.org', accountId: 'acc-2'),
+      ];
+      try {
+        await p.createAutoCloudflareCustomTunnel(
+          name: 'multi-account',
+          targetPort: 8787,
+          zoneId: 'z-2',
+          zoneName: 'example.org',
+        );
+      } catch (_) {
+        // 只支持当前账号时，必须在任何创建请求之前拒绝。
+      }
+      expect(api.creationAccounts, isNot(contains('acc-1')));
+      if (api.creationAccounts.isEmpty) {
+        expect(api.upsertDnsCalls, 0);
+        expect(p.tunnels, isEmpty);
+      } else {
+        expect(api.creationAccounts, ['acc-2']);
+      }
+    });
+
+    test('域名包含数字 429 时不能仅凭域名认定遭到限流', () {
+      expect(isCloudflareQuickRateLimit(
+        '|  https://demo-429.trycloudflare.com  |',
+      ), isFalse);
+    });
+  });
+
+
   group('1. TunnelEngine.waitForOutputDrain 排空尾部 stderr', () {
     test('短命进程立即退出前完整收到最后一行 stderr', () async {
       final engine = TunnelEngine();
@@ -376,14 +675,24 @@ void main() {
       expect(provider.tunnelById('q3')!.isQueued, isTrue);
       expect(provider.quickQueuedIds, ['q2', 'q3']);
 
-      // q1 拿到公网 URL 上线 -> 释放申请槽并自动拉起 q2
+      // q1 拿到公网 URL -> 释放申请槽并自动拉起 q2，但未收到连接注册前保持 starting
       engine.latestHandle('q1')!.onUrl('https://one-test.trycloudflare.com');
       await _waitUntil(() => engine.startCount == 2);
 
-      expect(provider.tunnelById('q1')!.status, TunnelStatus.running);
+      expect(
+        provider.tunnelById('q1')!.publicUrl,
+        'https://one-test.trycloudflare.com',
+      );
+      expect(provider.tunnelById('q1')!.status, TunnelStatus.starting);
       expect(engine.startedIds, ['q1', 'q2']);
       expect(provider.tunnelById('q2')!.isQueued, isFalse);
       expect(provider.tunnelById('q3')!.isQueued, isTrue);
+
+      // q1 收到连接注册日志后才进入 running
+      engine.latestHandle('q1')!.onLine(
+        'INF Registered tunnel connection connIndex=0 connection=q1',
+      );
+      expect(provider.tunnelById('q1')!.status, TunnelStatus.running);
 
       // q2 停止 -> 释放槽位并唤醒 q3
       await provider.stopTunnel('q2');
@@ -396,7 +705,7 @@ void main() {
   });
 
   group('3. Cloudflare Quick 429 共享冷却、持久化与连续 3 次暂停', () {
-    test('429 触发共享冷却并持久化，连击 3 次自动暂停队列，手动恢复生效', () async {
+    test('429 触发共享冷却并持久化，自然到期连击 3 次自动暂停队列，恢复遵守冷却且支持手动取消', () async {
       final storage = _MemStorage();
       var fakeNow = DateTime(2026, 12, 23, 12, 0, 0);
       final recordedStreaks = <int>[];
@@ -414,7 +723,7 @@ void main() {
         quickCooldownDuration: (streak, {int? retryAfterSeconds}) {
           recordedStreaks.add(streak);
           recordedRetryAfter.add(retryAfterSeconds);
-          return const Duration(seconds: 60);
+          return const Duration(milliseconds: 60);
         },
       );
 
@@ -429,6 +738,13 @@ void main() {
         id: 'q2',
         name: 'quick-2',
         targetPort: 8081,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ));
+      await provider.addTunnel(TunnelModel(
+        id: 'q3',
+        name: 'quick-3',
+        targetPort: 8082,
         provider: 'cloudflare',
         mode: 'quick',
       ));
@@ -450,10 +766,15 @@ void main() {
       expect(storage.stored.settings.quickRateLimitStreak, 1);
       expect(storage.stored.settings.quickCooldownUntilIso, isNotNull);
 
-      // 冷却期间启动 q2 应直接进入排队，不拉起新进程
+      // 冷却期间启动 q2、q3 应进入排队，不拉起新进程；手动停止 q3 后应从队列移除
       await provider.startTunnel('q2');
+      await provider.startTunnel('q3');
       expect(engine.startCount, 1);
       expect(provider.tunnelById('q2')!.isQueued, isTrue);
+      expect(provider.tunnelById('q3')!.isQueued, isTrue);
+      await provider.stopTunnel('q3');
+      expect(provider.tunnelById('q3')!.isQueued, isFalse);
+      expect(provider.quickQueuedIds, isNot(contains('q3')));
 
       // 重启后从存储恢复冷却态
       final restored = TunnelProvider(
@@ -462,7 +783,7 @@ void main() {
         engine: _ScriptedEngine(),
         portMonitor: _PortStub(),
         docker: _DockerStub(),
-        now: () => fakeNow.add(const Duration(seconds: 10)),
+        now: () => fakeNow.add(const Duration(milliseconds: 10)),
         jitterMs: (_) => 0,
       );
       await restored.init();
@@ -470,29 +791,41 @@ void main() {
       expect(restored.quickRateLimitStreak, 1);
       restored.dispose();
 
-      // 手动立即重试 q1，连续第 2、3 次 429 后应自动暂停队列
+      // 冷却期内点击 retryQuickTunnelNow 仅优先排队，绝不绕过冷却
       await provider.retryQuickTunnelNow('q1');
+      expect(engine.startCount, 1);
+      expect(provider.quickQueuedIds.first, 'q1');
+
+      // 推进时钟并等待第 1 次冷却自然到期 -> q1 优先重试，触发第 2 次 429
+      fakeNow = fakeNow.add(const Duration(milliseconds: 80));
       await _waitUntil(() => engine.startCount == 2);
+      expect(engine.startedIds.last, 'q1');
       final h2 = engine.latestHandle('q1')!;
       h2.onLine('ERR quick tunnel provisioning failed with status 429');
       (h2.process as _FakeProcess).finish(1);
       await _waitUntil(() => provider.quickRateLimitStreak == 2);
       expect(provider.quickQueuePaused, isFalse);
 
-      await provider.retryQuickTunnelNow('q1');
+      // 推进时钟并等待第 2 次冷却自然到期 -> q2 出队申请，触发第 3 次 429 -> 自动暂停队列
+      fakeNow = fakeNow.add(const Duration(milliseconds: 80));
       await _waitUntil(() => engine.startCount == 3);
-      final h3 = engine.latestHandle('q1')!;
+      expect(engine.startedIds.last, 'q2');
+      final h3 = engine.latestHandle('q2')!;
       h3.onLine('ERR quick tunnel provisioning failed with status 429');
       (h3.process as _FakeProcess).finish(1);
       await _waitUntil(() => provider.quickRateLimitStreak == 3);
       expect(provider.quickQueuePaused, isTrue);
       expect(storage.stored.settings.quickQueuePaused, isTrue);
 
-      // 暂停态下手动恢复（清除冷却），应解除暂停并唤醒排队的 q2
-      provider.resumeQuickQueue(clearActiveCooldown: true);
+      // 暂停态下手动恢复仅解除暂停，遵守当前冷却期
+      provider.resumeQuickQueue();
       expect(provider.quickQueuePaused, isFalse);
+      expect(engine.startCount, 3);
+
+      // 冷却自然到期后才唤醒队列，且已取消的 q3 不会被启动
+      fakeNow = fakeNow.add(const Duration(milliseconds: 80));
       await _waitUntil(() => engine.startCount == 4);
-      expect(engine.startedIds.last, 'q2');
+      expect(engine.startedIds, isNot(contains('q3')));
 
       await provider.stopAll();
       provider.dispose();
@@ -913,4 +1246,225 @@ void main() {
       provider.dispose();
     });
   });
+
+  group('8. 审阅补充高风险并发与异常恢复场景', () {
+    test('A 依赖解析超时释放槽位后 B 遇 429，A 后续解析完成不会并发启动也不清掉 B 的冷却', () async {
+      final storage = _MemStorage();
+      final engine = _ScriptedEngine();
+      final firstResolveGate = Completer<String>();
+      var resolveCalls = 0;
+
+      final deps = _ControlledDeps(
+        onResolveCloudflared: () {
+          resolveCalls += 1;
+          if (resolveCalls == 1) return firstResolveGate.future;
+          return Future.value('cmd');
+        },
+      );
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: deps,
+        engine: engine,
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        jitterMs: (_) => 0,
+        quickProvisioningTimeout: const Duration(milliseconds: 60),
+        quickCooldownDuration: (streak, {int? retryAfterSeconds}) =>
+            const Duration(minutes: 2),
+      );
+
+      await provider.addTunnel(TunnelModel(
+        id: 'a',
+        name: 'quick-a',
+        targetPort: 8080,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ));
+      await provider.addTunnel(TunnelModel(
+        id: 'b',
+        name: 'quick-b',
+        targetPort: 8081,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ));
+
+      final startAFuture = provider.startTunnel('a');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await provider.startTunnel('b');
+      expect(engine.startCount, 0);
+
+      // 等待 A 申请超时释放槽位，B 获准启动并遭遇 429 建立冷却
+      await _waitUntil(() => engine.startCount == 1);
+      expect(engine.startedIds, ['b']);
+      final hb = engine.latestHandle('b')!;
+      hb.onLine('ERR quick tunnel provisioning failed with status 429');
+      (hb.process as _FakeProcess).finish(1);
+      await _waitUntil(() => provider.isQuickCooldownActive);
+      expect(provider.quickRateLimitStreak, 1);
+
+      // 放行 A 的旧依赖解析，确认 A 不会拉起进程也不会清除 B 的冷却
+      firstResolveGate.complete('cmd');
+      await startAFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(engine.startedIds, ['b']);
+      expect(provider.isQuickCooldownActive, isTrue);
+      expect(provider.quickRateLimitStreak, 1);
+
+      await provider.stopAll();
+      provider.dispose();
+    });
+
+    test('DNS 写入服务端成功但客户端断线时按归属核对清理，不影响其他设备记录，失败时可后续对账', () async {
+      final storage = _MemStorage();
+      final api = _AutoCfFakeApi()..failUpsertAfterServerWrite = true;
+      // 模拟同域名下另一设备的无关记录（绝不可被误删）
+      api.remoteDnsByHost['et-lostdns001.example.com'] = [
+        const CloudflareDnsRecord(
+          id: 'other-device-dns',
+          type: 'CNAME',
+          name: 'et-lostdns001.example.com',
+          content: 'other-tunnel.cfargotunnel.com',
+          proxied: true,
+        ),
+      ];
+
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: _ScriptedEngine(),
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        cloudflareApiFactory: (_) => api,
+        autoSubdomainLabelGenerator: () => 'et-lostdns001',
+      );
+      provider.deviceId = 'dev-a';
+      provider.settings
+        ..cloudflareAuthMode = 'api'
+        ..cloudflareApiToken = 'api-tok'
+        ..cloudflareAccountId = 'acc-1';
+      provider.cloudflareZones = const [
+        CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
+      ];
+
+      // 场景 1：客户端断线，但回滚阶段能够连上核对接口 -> 精准清理本次新建 CNAME，保留他设备记录
+      await expectLater(
+        provider.createAutoCloudflareCustomTunnel(
+          name: 'LostResp1',
+          targetPort: 8787,
+          zoneId: 'z-1',
+          zoneName: 'example.com',
+        ),
+        throwsA(isA<SocketException>()),
+      );
+      expect(api.deletedDnsRecordIds, ['dns-lost-1']);
+      expect(api.deletedTunnelIds, ['cf-tun-1']);
+      expect(
+        api.remoteDnsByHost['et-lostdns001.example.com']!
+            .map((r) => r.id)
+            .toList(),
+        ['other-device-dns'],
+      );
+      expect(provider.settings.pendingCloudCleanups, isEmpty);
+
+      // 场景 2：连核对接口也断开 -> 落盘 needs_verification，后续恢复网络后由 reconcilePendingCloudCleanups 清理
+      api.failListDnsOnVerify = true;
+      await expectLater(
+        provider.createAutoCloudflareCustomTunnel(
+          name: 'LostResp2',
+          targetPort: 8787,
+          zoneId: 'z-1',
+          zoneName: 'example.com',
+        ),
+        throwsA(isA<SocketException>()),
+      );
+      expect(provider.settings.pendingCloudCleanups.length, 1);
+      final pending = provider.settings.pendingCloudCleanups.first;
+      expect(pending.resourceType, 'dns');
+      expect(pending.status, 'needs_verification');
+      expect(pending.tunnelId, 'cf-tun-2');
+
+      // 恢复网络并执行对账清理
+      api.failListDnsOnVerify = false;
+      final cleaned = await provider.reconcilePendingCloudCleanups();
+      expect(cleaned, 1);
+      expect(provider.settings.pendingCloudCleanups, isEmpty);
+      expect(api.deletedDnsRecordIds, contains('dns-lost-2'));
+      // 其他设备的记录仍然安然无恙
+      expect(
+        api.remoteDnsByHost['et-lostdns001.example.com']!
+            .map((r) => r.id)
+            .toList(),
+        ['other-device-dns'],
+      );
+
+      provider.dispose();
+    });
+
+    test('一键升级本地写盘失败时恢复旧配置、回滚新建云端资源且不自动启动', () async {
+      final storage = _MemStorage();
+      final api = _AutoCfFakeApi();
+      final engine = _ScriptedEngine();
+      final provider = TunnelProvider(
+        storage: storage,
+        deps: _DepsStub(),
+        engine: engine,
+        portMonitor: _PortStub(),
+        docker: _DockerStub(),
+        cloudflareApiFactory: (_) => api,
+        autoSubdomainLabelGenerator: () => 'et-upgradefail',
+      );
+      provider.deviceId = 'dev-a';
+      provider.settings
+        ..cloudflareAuthMode = 'api'
+        ..cloudflareApiToken = 'api-tok'
+        ..cloudflareAccountId = 'acc-1';
+      provider.cloudflareZones = const [
+        CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
+      ];
+
+      await provider.addTunnel(TunnelModel(
+        id: 'orig-quick',
+        name: '原始临时隧道',
+        targetPort: 8787,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ));
+
+      storage.failNextSave = true;
+      await expectLater(
+        provider.upgradeTunnelToAutoCloudflareCustom(
+          'orig-quick',
+          zoneId: 'z-1',
+          zoneName: 'example.com',
+          autoStart: true,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      // 原记录完整恢复、未增加重复条目、未自动启动、且云端 Tunnel 与 DNS 均已回滚
+      expect(provider.tunnels.length, 1);
+      expect(provider.tunnels.first.id, 'orig-quick');
+      expect(provider.tunnels.first.mode, 'quick');
+      expect(engine.startCount, 0);
+      expect(api.deletedTunnelIds, ['cf-tun-1']);
+      expect(api.deletedDnsRecordIds, ['dns-1']);
+
+      provider.dispose();
+    });
+  });
+}
+
+class _ControlledDeps extends DependencyService {
+  final Future<String> Function() onResolveCloudflared;
+
+  _ControlledDeps({required this.onResolveCloudflared})
+      : super(Directory.systemTemp);
+
+  @override
+  Future<String> resolveCloudflared() => onResolveCloudflared();
+
+  @override
+  Future<String> resolveNgrok() async => 'cmd';
 }

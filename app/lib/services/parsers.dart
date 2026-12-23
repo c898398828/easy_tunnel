@@ -178,14 +178,33 @@ bool isCloudflareConnectionRegistered(String line) {
   return line.contains('Registered tunnel connection');
 }
 
-/// 判断是否为 Cloudflare Quick Tunnel 申请阶段 429 限流（不误伤运行中业务请求返回的 429）。
+/// 判断是否为 Cloudflare Quick Tunnel 申请阶段 429 限流（不误伤运行中业务请求返回的 429，
+/// 也不误伤随机子域名包含 429 如 `https://demo-429.trycloudflare.com` 的正常上线日志）。
 bool isCloudflareQuickRateLimit(String line) {
   final l = line.toLowerCase();
-  final has429 = l.contains('429') || l.contains('too many requests');
-  if (!has429) return false;
-  return l.contains('quick tunnel') ||
+  final hasQuickContext = l.contains('quick tunnel') ||
       l.contains('trycloudflare.com') ||
       l.contains('provisioning failed');
+  if (!hasQuickContext) return false;
+
+  // 先剥离 URL 与 trycloudflare 域名片段，避免把子域名里的 "429" 误判为 HTTP 429 状态码。
+  final stripped = l
+      .replaceAll(RegExp(r'https?://\S+'), ' ')
+      .replaceAll(RegExp(r'[a-z0-9-]+\.trycloudflare\.com'), ' ');
+
+  final has429Token = stripped.contains('too many requests') ||
+      RegExp(r'(?:^|[\s:,=(\[])429(?:$|[\s,)\].!])').hasMatch(stripped);
+  if (!has429Token) return false;
+
+  return stripped.contains('too many requests') ||
+      stripped.contains('status') ||
+      stripped.contains('failed') ||
+      stripped.contains('error') ||
+      stripped.contains('err') ||
+      stripped.contains('rate limit') ||
+      stripped.contains('requesting') ||
+      stripped.contains('unable to') ||
+      stripped.contains('provisioning');
 }
 
 /// 从限流日志中提取 `Retry-After` 秒数（如有）。

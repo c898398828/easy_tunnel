@@ -96,6 +96,28 @@ class CloudflareApiException implements Exception {
   String toString() => 'Cloudflare API 响应错误 (HTTP $statusCode): $message';
 }
 
+/// 当 Cloudflare Tunnel 已创建，但后续获取 Token 失败且自动回滚删除也失败时抛出，
+/// 便于上层记录待清理的云端孤儿资源。
+class CloudflareOrphanTunnelException implements Exception {
+  final String accountId;
+  final String tunnelId;
+  final String tunnelName;
+  final Object cause;
+  final Object cleanupError;
+
+  const CloudflareOrphanTunnelException({
+    required this.accountId,
+    required this.tunnelId,
+    required this.tunnelName,
+    required this.cause,
+    required this.cleanupError,
+  });
+
+  @override
+  String toString() =>
+      'Cloudflare Tunnel ($tunnelId) 已创建但获取 Token 失败（$cause），且自动回滚删除失败（$cleanupError）';
+}
+
 class CloudflareDnsConflictException implements Exception {
   final String hostname;
   final String targetContent;
@@ -283,10 +305,18 @@ class CloudflareApiService {
         throw Exception('Cloudflare 创建 Tunnel 成功但未能获取运行 Token');
       }
       return CloudflareCreatedTunnel(id: id, name: createdName, token: token);
-    } catch (_) {
+    } catch (e) {
       try {
         await deleteTunnel(accountId: accountId, tunnelId: id, cascade: true);
-      } catch (_) {}
+      } catch (cleanupErr) {
+        throw CloudflareOrphanTunnelException(
+          accountId: accountId,
+          tunnelId: id,
+          tunnelName: createdName,
+          cause: e,
+          cleanupError: cleanupErr,
+        );
+      }
       rethrow;
     }
   }
@@ -707,6 +737,31 @@ class CloudflareApiService {
     }
     await deleteDnsRecord(zoneId: zoneId, recordId: recordId);
     return true;
+  }
+
+  /// 当 DNS 写入结果未知（如 POST 超时/断流未拿到 recordId）时，按域名查询所有记录，
+  /// 仅删除明确属于 [expectedTunnelId] 的 CNAME 记录，绝不触碰其他记录。
+  /// 返回实际删除的记录条数。
+  Future<int> deleteDnsRecordsIfTargetsTunnelByHost({
+    required String zoneId,
+    required String hostname,
+    required String expectedTunnelId,
+  }) async {
+    final normalizedHost = hostname.trim().toLowerCase();
+    final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
+    final records = await listDnsRecords(
+      zoneId: zoneId,
+      hostname: normalizedHost,
+    );
+    var deleted = 0;
+    for (final r in records) {
+      if (r.type.trim().toUpperCase() != 'CNAME') continue;
+      if (r.name.trim().toLowerCase() != normalizedHost) continue;
+      if (r.content.trim().toLowerCase() != expectedTarget) continue;
+      await deleteDnsRecord(zoneId: zoneId, recordId: r.id);
+      deleted += 1;
+    }
+    return deleted;
   }
 
   /// 删除指定的 DNS 解析记录（404 视为已清理）

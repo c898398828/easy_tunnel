@@ -87,7 +87,7 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(
-          '账号同步成功！已加载 ${provider.cloudflareZones.length} 个主域名、${provider.cloudflareTunnels.length} 个现有 Tunnel（不会覆盖本地绑定）',
+          '账号同步成功！已加载当前账号 ${provider.activeAccountCloudflareZones.length} 个主域名、${provider.cloudflareTunnels.length} 个现有 Tunnel（不会覆盖本地绑定）',
           style: const TextStyle(fontSize: 12),
         ),
         behavior: SnackBarBehavior.floating,
@@ -352,7 +352,7 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                           color: AppColors.textMuted,
                         ),
                       ),
-                      if (provider.cloudflareZones.isNotEmpty) ...[
+                      if (provider.activeAccountCloudflareZones.isNotEmpty) ...[
                         const SizedBox(height: 10),
                         Container(
                           padding: const EdgeInsets.all(10),
@@ -381,7 +381,7 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '托管域名: ${provider.cloudflareZones.map((z) => z.name).join('、')}',
+                                '托管域名: ${provider.activeAccountCloudflareZones.map((z) => z.name).join('、')}',
                                 style: const TextStyle(
                                     fontSize: 11,
                                     fontFamily: 'Consolas',
