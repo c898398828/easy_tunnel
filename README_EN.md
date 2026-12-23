@@ -10,7 +10,7 @@
 *Dual-Engine Concurrent Tunneling (Cloudflare Tunnel + ngrok) · Docker Container Awareness · Port Conflict Resolution · Real-time Metrics Dashboard*
 
 <p align="center">
-  <a href="#-screenshots"><img src="https://img.shields.io/badge/Version-v1.1.1-brightgreen.svg?style=flat-square" alt="Version" /></a>
+  <a href="#-screenshots"><img src="https://img.shields.io/badge/Version-v1.2.0-brightgreen.svg?style=flat-square" alt="Version" /></a>
   <a href="#-supported-platforms"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-blue.svg?style=flat-square" alt="Platform" /></a>
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Framework-Flutter%203.24+-02569B.svg?style=flat-square&logo=flutter" alt="Flutter" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square" alt="License" /></a>
@@ -124,7 +124,7 @@ Easy Tunnel follows a **Flutter Windows native process hosting architecture**, a
 
 ### Option 1: Standalone Windows Installer (Recommended)
 
-1. Download `EasyTunnel-Setup-v1.1.1.exe` from [Releases](https://github.com/c898398828/easy_tunnel/releases);
+1. Download `EasyTunnel-Setup-v1.2.0.exe` from [Releases](https://github.com/c898398828/easy_tunnel/releases);
 2. Run the installer (installs to `%LOCALAPPDATA%\Programs\EasyTunnel`, **no admin rights needed**);
 3. Start the application via Desktop or Start Menu shortcuts;
 4. On first run, required binaries (`cloudflared` and `ngrok`) will be initialized automatically.
@@ -173,7 +173,7 @@ Once the Flutter release build completes:
 ```powershell
 cd easy_tunnel\installer
 .\build_installer.ps1
-# Output: easy_tunnel\dist\EasyTunnel-Setup-v1.1.1.exe
+# Output: easy_tunnel\dist\EasyTunnel-Setup-v1.2.0.exe
 ```
 
 ---

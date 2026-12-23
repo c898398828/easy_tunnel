@@ -7,6 +7,59 @@ import 'package:uuid/uuid.dart';
 
 import '../models/tunnel_model.dart';
 
+class PendingCloudCleanup {
+  final String id;
+  final String resourceType; // 'tunnel' | 'dns'
+  final String? accountId;
+  final String? tunnelId;
+  final String? zoneId;
+  final String? dnsRecordId;
+  final String? hostname;
+  final String? ownerDeviceId;
+  final String reason;
+  final String createdAt;
+
+  const PendingCloudCleanup({
+    required this.id,
+    required this.resourceType,
+    this.accountId,
+    this.tunnelId,
+    this.zoneId,
+    this.dnsRecordId,
+    this.hostname,
+    this.ownerDeviceId,
+    required this.reason,
+    required this.createdAt,
+  });
+
+  factory PendingCloudCleanup.fromJson(Map<String, dynamic> json) =>
+      PendingCloudCleanup(
+        id: (json['id'] as String?) ?? '',
+        resourceType: (json['resourceType'] as String?) ?? 'tunnel',
+        accountId: json['accountId'] as String?,
+        tunnelId: json['tunnelId'] as String?,
+        zoneId: json['zoneId'] as String?,
+        dnsRecordId: json['dnsRecordId'] as String?,
+        hostname: json['hostname'] as String?,
+        ownerDeviceId: json['ownerDeviceId'] as String?,
+        reason: (json['reason'] as String?) ?? '',
+        createdAt: (json['createdAt'] as String?) ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'resourceType': resourceType,
+        'accountId': accountId,
+        'tunnelId': tunnelId,
+        'zoneId': zoneId,
+        'dnsRecordId': dnsRecordId,
+        'hostname': hostname,
+        'ownerDeviceId': ownerDeviceId,
+        'reason': reason,
+        'createdAt': createdAt,
+      };
+}
+
 class AppSettings {
   String cloudflareAuthMode; // 'api' | 'manual'
   String cloudflareToken;
@@ -19,6 +72,10 @@ class AppSettings {
   bool closeToTray;
   int metricsPort;
   int inspectIntervalSeconds;
+  String? quickCooldownUntilIso;
+  int quickRateLimitStreak;
+  bool quickQueuePaused;
+  List<PendingCloudCleanup> pendingCloudCleanups;
 
   AppSettings({
     this.cloudflareAuthMode = 'api',
@@ -32,7 +89,11 @@ class AppSettings {
     this.closeToTray = true,
     this.metricsPort = 20241,
     this.inspectIntervalSeconds = 6,
-  });
+    this.quickCooldownUntilIso,
+    this.quickRateLimitStreak = 0,
+    this.quickQueuePaused = false,
+    List<PendingCloudCleanup>? pendingCloudCleanups,
+  }) : pendingCloudCleanups = pendingCloudCleanups ?? [];
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
     final cfToken = (json['cloudflareToken'] as String?) ?? '';
@@ -41,6 +102,16 @@ class AppSettings {
     final inferredMode = (rawMode == 'api' || rawMode == 'manual')
         ? rawMode!
         : (cfApiToken.isEmpty && cfToken.isNotEmpty ? 'manual' : 'api');
+
+    final cleanups = <PendingCloudCleanup>[];
+    final rawCleanups = json['pendingCloudCleanups'];
+    if (rawCleanups is List) {
+      for (final item in rawCleanups) {
+        if (item is Map<String, dynamic>) {
+          cleanups.add(PendingCloudCleanup.fromJson(item));
+        }
+      }
+    }
 
     return AppSettings(
       cloudflareAuthMode: inferredMode,
@@ -54,6 +125,10 @@ class AppSettings {
       closeToTray: (json['closeToTray'] as bool?) ?? true,
       metricsPort: (json['metricsPort'] as int?) ?? 20241,
       inspectIntervalSeconds: (json['inspectIntervalSeconds'] as int?) ?? 6,
+      quickCooldownUntilIso: json['quickCooldownUntilIso'] as String?,
+      quickRateLimitStreak: (json['quickRateLimitStreak'] as int?) ?? 0,
+      quickQueuePaused: (json['quickQueuePaused'] as bool?) ?? false,
+      pendingCloudCleanups: cleanups,
     );
   }
 
@@ -69,6 +144,14 @@ class AppSettings {
         'closeToTray': closeToTray,
         'metricsPort': metricsPort,
         'inspectIntervalSeconds': inspectIntervalSeconds,
+        if (quickCooldownUntilIso != null && quickCooldownUntilIso!.isNotEmpty)
+          'quickCooldownUntilIso': quickCooldownUntilIso,
+        if (quickRateLimitStreak > 0)
+          'quickRateLimitStreak': quickRateLimitStreak,
+        if (quickQueuePaused) 'quickQueuePaused': quickQueuePaused,
+        if (pendingCloudCleanups.isNotEmpty)
+          'pendingCloudCleanups':
+              pendingCloudCleanups.map((c) => c.toJson()).toList(),
       };
 }
 

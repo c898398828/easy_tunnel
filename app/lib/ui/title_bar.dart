@@ -49,7 +49,7 @@ class TitleBar extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             const Text(
-              'v1.1.1',
+              'v1.2.0',
               style: TextStyle(
                 fontSize: 10,
                 fontFamily: 'Consolas',

@@ -66,13 +66,171 @@ List<DockerContainer> parseDockerPs(String output) {
   return result;
 }
 
-/// 从任意一行子进程输出中提取分配到的公网 URL。
+/// 规范化公网域名 / 出口地址（去除协议前缀、路径与首尾空白并转小写）。
+String normalizePublicEndpoint(String raw) {
+  var value = raw.trim().toLowerCase();
+  if (value.isEmpty) return '';
+  if (value.startsWith('https://')) {
+    value = value.substring('https://'.length);
+  } else if (value.startsWith('http://')) {
+    value = value.substring('http://'.length);
+  }
+  final slash = value.indexOf('/');
+  if (slash >= 0) {
+    value = value.substring(0, slash);
+  }
+  return value.trim();
+}
+
+/// 判断一行日志是否为错误、告警或帮助/文档提示行，防止误将错误信息里的 URL 识别为已上线公网入口。
+bool looksLikeErrorOrHelpLine(String line) {
+  final l = line.toLowerCase();
+  return l.contains('err_ngrok_') ||
+      l.contains('lvl=eror') ||
+      l.contains('lvl=error') ||
+      l.contains('level=error') ||
+      RegExp(r'(?:^|\s)err(?:\s|:|$)').hasMatch(l) ||
+      l.contains('error:') ||
+      l.contains('error="') ||
+      l.contains('failed') ||
+      l.contains('already online') ||
+      l.contains('simultaneous ngrok') ||
+      l.contains('provisioning failed') ||
+      l.contains('too many requests') ||
+      l.contains('status 429') ||
+      l.contains('see https://') ||
+      l.contains('ngrok.com/docs') ||
+      l.contains('dashboard.ngrok.com') ||
+      l.contains('usage:');
+}
+
+/// 从任意一行子进程输出中提取分配到的公网 URL（忽略错误/帮助行中的链接）。
 String? extractPublicUrl(String line) {
-  final cf = RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com').firstMatch(line);
+  if (looksLikeErrorOrHelpLine(line)) return null;
+  final cf =
+      RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com').firstMatch(line);
   if (cf != null) return cf.group(0);
-  final ng = RegExp(r'https://[a-zA-Z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev)')
+  final ng = RegExp(r'https://[a-zA-Z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev|io)')
       .firstMatch(line);
   if (ng != null) return ng.group(0);
+  return null;
+}
+
+/// 按服务商协议严格提取公网入口 URL，避免把帮助链接或报错信息中的地址当成上线信号。
+String? extractProviderPublicUrl(
+  String provider,
+  String line, {
+  String? customDomain,
+}) {
+  if (looksLikeErrorOrHelpLine(line)) return null;
+
+  if (provider == 'cloudflare') {
+    final cf =
+        RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com').firstMatch(line);
+    return cf?.group(0);
+  }
+
+  if (provider == 'ngrok') {
+    final lower = line.toLowerCase();
+    final isStartupSignal = lower.contains('forwarding') ||
+        lower.contains('started tunnel') ||
+        RegExp(r'(?:^|\s)url=https://', caseSensitive: false).hasMatch(line);
+    if (!isStartupSignal) return null;
+
+    final ng =
+        RegExp(r'https://[a-zA-Z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev|io)')
+            .firstMatch(line);
+    if (ng != null) return ng.group(0);
+
+    final normalizedCustom =
+        customDomain != null ? normalizePublicEndpoint(customDomain) : '';
+    if (normalizedCustom.isNotEmpty) {
+      final escaped = RegExp.escape(normalizedCustom);
+      final customMatch =
+          RegExp('https://$escaped(?::\\d+)?', caseSensitive: false)
+              .firstMatch(line);
+      if (customMatch != null) return customMatch.group(0);
+    }
+
+    final urlAttr = RegExp(
+      r'(?:^|\s)(?:url=|forwarding\s+)(https://[a-zA-Z0-9.-]+(?::\d+)?)',
+      caseSensitive: false,
+    ).firstMatch(line);
+    if (urlAttr != null) {
+      final candidate = urlAttr.group(1)!;
+      final host = normalizePublicEndpoint(candidate);
+      if (host.isNotEmpty &&
+          host != 'localhost' &&
+          !host.startsWith('127.') &&
+          host != 'ngrok.com' &&
+          !host.endsWith('.ngrok.com')) {
+        return candidate;
+      }
+    }
+  }
+
+  return null;
+}
+
+/// 判断是否为 Cloudflare 隧道连接建立完成信号。
+bool isCloudflareConnectionRegistered(String line) {
+  if (looksLikeErrorOrHelpLine(line)) return false;
+  return line.contains('Registered tunnel connection');
+}
+
+/// 判断是否为 Cloudflare Quick Tunnel 申请阶段 429 限流（不误伤运行中业务请求返回的 429）。
+bool isCloudflareQuickRateLimit(String line) {
+  final l = line.toLowerCase();
+  final has429 = l.contains('429') || l.contains('too many requests');
+  if (!has429) return false;
+  return l.contains('quick tunnel') ||
+      l.contains('trycloudflare.com') ||
+      l.contains('provisioning failed');
+}
+
+/// 从限流日志中提取 `Retry-After` 秒数（如有）。
+int? extractRetryAfterSeconds(String line) {
+  final m = RegExp(r'retry[-_\s]?after\s*[:=]\s*(\d+)', caseSensitive: false)
+      .firstMatch(line);
+  if (m == null) return null;
+  final seconds = int.tryParse(m.group(1)!);
+  if (seconds == null || seconds <= 0) return null;
+  return seconds.clamp(1, 3600);
+}
+
+/// 判断是否为 ngrok 公网出口已被占用错误（ERR_NGROK_334）。
+bool isNgrokEndpointOnlineError(String line) {
+  final l = line.toLowerCase();
+  return l.contains('err_ngrok_334') ||
+      (l.contains('already online') &&
+          (l.contains('endpoint') || l.contains('ngrok')));
+}
+
+/// 判断是否为 ngrok 账号同时在线代理会话超限错误（ERR_NGROK_108）。
+bool isNgrokSessionLimitError(String line) {
+  final l = line.toLowerCase();
+  return l.contains('err_ngrok_108') ||
+      l.contains('simultaneous ngrok agent session') ||
+      (l.contains('agent session') && l.contains('limited to'));
+}
+
+/// 若 ERR_NGROK_108 日志中明确给出了并发会话上限数字则提取，否则返回 null（不硬编码猜测）。
+int? extractNgrokSessionLimit(String line) {
+  final patterns = [
+    RegExp(r'limited to\s+(\d+)\s+simultaneous', caseSensitive: false),
+    RegExp(r'limit(?:ed)? to\s+(\d+)\s+(?:concurrent\s+)?(?:ngrok\s+)?agent',
+        caseSensitive: false),
+    RegExp(r'maximum of\s+(\d+)\s+simultaneous', caseSensitive: false),
+    RegExp(r'(\d+)\s+simultaneous\s+ngrok\s+agent\s+session',
+        caseSensitive: false),
+  ];
+  for (final re in patterns) {
+    final m = re.firstMatch(line);
+    if (m != null) {
+      final parsed = int.tryParse(m.group(1)!);
+      if (parsed != null && parsed > 0) return parsed;
+    }
+  }
   return null;
 }
 
@@ -82,8 +240,44 @@ bool looksLikeAuthError(String line) {
   return l.contains('authentication failed') ||
       l.contains('invalid token') ||
       l.contains('invalid authtoken') ||
+      l.contains('err_ngrok_105') ||
+      l.contains('err_ngrok_107') ||
       l.contains('err_ngrok_401') ||
       l.contains('unauthorized');
+}
+
+/// 判断一行日志是否为参数/域名配置错误（不可自动重试）。
+bool looksLikeParamError(String line) {
+  final l = line.toLowerCase();
+  return l.contains('err_ngrok_302') ||
+      l.contains('err_ngrok_313') ||
+      l.contains('err_ngrok_314') ||
+      l.contains('err_ngrok_315') ||
+      l.contains('err_ngrok_320') ||
+      l.contains('invalid domain') ||
+      l.contains('invalid hostname') ||
+      l.contains('unknown flag') ||
+      l.contains('flag provided but not defined') ||
+      l.contains('domain is not reserved') ||
+      l.contains('not allowed to bind');
+}
+
+/// 判断一行日志是否为短暂网络抖动/连接中断错误（允许短退避重试）。
+bool looksLikeTransientNetworkError(String line) {
+  final l = line.toLowerCase();
+  return l.contains('i/o timeout') ||
+      l.contains('connection reset') ||
+      l.contains('connection refused') ||
+      l.contains('no such host') ||
+      l.contains('dial tcp') ||
+      l.contains('network is unreachable') ||
+      l.contains('failed to dial') ||
+      l.contains('tls handshake timeout') ||
+      l.contains('context deadline exceeded') ||
+      l.contains('temporary failure in name resolution') ||
+      l.contains('broken pipe') ||
+      l.contains('failed to connect to edge') ||
+      RegExp(r'\beof\b').hasMatch(l);
 }
 
 class TunnelStats {

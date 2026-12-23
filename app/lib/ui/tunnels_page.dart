@@ -153,6 +153,14 @@ class TunnelsPage extends StatelessWidget {
 
                 const SizedBox(height: 18),
 
+                // Cloudflare Quick Tunnel 排队 / 429 冷却状态栏
+                if (provider.quickQueuePaused ||
+                    provider.isQuickCooldownActive ||
+                    provider.quickQueuedIds.isNotEmpty) ...[
+                  _QuickQueueStatusBanner(provider: provider),
+                  const SizedBox(height: 12),
+                ],
+
                 // 隧道卡片列表
                 if (provider.tunnels.isEmpty)
                   Container(
@@ -197,6 +205,84 @@ class TunnelsPage extends StatelessWidget {
         // 底部实时控制台日志抽屉
         const LogDrawer(),
       ],
+    );
+  }
+}
+
+class _QuickQueueStatusBanner extends StatelessWidget {
+  final TunnelProvider provider;
+
+  const _QuickQueueStatusBanner({required this.provider});
+
+  @override
+  Widget build(BuildContext context) {
+    final isPaused = provider.quickQueuePaused;
+    final isCooling = provider.isQuickCooldownActive;
+    final remaining = provider.quickCooldownRemainingSeconds;
+    final queuedCount = provider.quickQueuedIds.length;
+
+    final Color accent = isPaused
+        ? AppColors.red
+        : (isCooling ? AppColors.amber : AppColors.sky);
+    final IconData icon = isPaused
+        ? Icons.pause_circle_outline_rounded
+        : (isCooling ? Icons.schedule_rounded : Icons.queue_rounded);
+
+    final String message;
+    if (isPaused) {
+      message =
+          'Cloudflare 临时隧道连续触发 429 限流（${provider.quickRateLimitStreak} 次），自动排队已暂停${isCooling ? "（剩余冷却 ${remaining}s）" : ""}。建议改用自有域名自动专属子域，或稍后手动恢复。';
+    } else if (isCooling) {
+      message =
+          'Cloudflare 临时隧道触发 429 限流冷却中：剩余 ${remaining}s${queuedCount > 0 ? " · 队列等待 $queuedCount 条" : ""}。冷却结束后将自动按序重试。';
+    } else {
+      message =
+          'Cloudflare 临时隧道串行申请中：队列等待 $queuedCount 条（逐条错峰申请以避免触发 429 限流）。';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(fontSize: 11, color: accent),
+            ),
+          ),
+          if (isPaused || isCooling) ...[
+            const SizedBox(width: 10),
+            InkWell(
+              onTap: () => provider.resumeQuickQueue(clearActiveCooldown: true),
+              borderRadius: BorderRadius.circular(6),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: accent.withValues(alpha: 0.45)),
+                ),
+                child: Text(
+                  isPaused ? '恢复排队' : '立即重试队列',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

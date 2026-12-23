@@ -87,6 +87,126 @@ void main() {
     test('无 URL 行返回 null', () {
       expect(extractPublicUrl('INF no address yet'), isNull);
     });
+
+    test('忽略错误与帮助行中的 URL，防止误上线', () {
+      expect(
+        extractPublicUrl(
+          'ERR_NGROK_334: The endpoint https://demo.ngrok-free.dev is already online. See https://ngrok.com/docs/errors/err_ngrok_334',
+        ),
+        isNull,
+      );
+      expect(
+        extractPublicUrl(
+          'ERR failed to request quick Tunnel on https://bad.trycloudflare.com status 429',
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('extractProviderPublicUrl', () {
+    test('严格匹配 cloudflare 与 ngrok 启动信号', () {
+      expect(
+        extractProviderPublicUrl(
+          'cloudflare',
+          '|  https://fast-fox-123.trycloudflare.com  |',
+        ),
+        'https://fast-fox-123.trycloudflare.com',
+      );
+      expect(
+        extractProviderPublicUrl(
+          'ngrok',
+          'lvl=info msg="started tunnel" url=https://abc-1.ngrok-free.dev',
+        ),
+        'https://abc-1.ngrok-free.dev',
+      );
+      expect(
+        extractProviderPublicUrl(
+          'ngrok',
+          'Forwarding https://api.mydomain.com -> http://127.0.0.1:8080',
+          customDomain: 'api.mydomain.com',
+        ),
+        'https://api.mydomain.com',
+      );
+      expect(
+        extractProviderPublicUrl(
+          'ngrok',
+          'lvl=eror msg="failed to start tunnel" err="ERR_NGROK_334: https://abc-1.ngrok-free.dev already online"',
+        ),
+        isNull,
+      );
+      expect(
+        extractProviderPublicUrl(
+          'ngrok',
+          'See https://dashboard.ngrok.com/tunnels/agents for details',
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('错误分类与限流解析', () {
+    test('仅识别 Quick Tunnel 申请阶段 429，不误判运行中业务 429', () {
+      expect(
+        isCloudflareQuickRateLimit(
+          'failed to request quick Tunnel: quick tunnel provisioning failed with status 429 Too Many Requests',
+        ),
+        isTrue,
+      );
+      expect(
+        isCloudflareQuickRateLimit(
+          'Requesting new quick Tunnel on trycloudflare.com... 429',
+        ),
+        isTrue,
+      );
+      expect(
+        isCloudflareQuickRateLimit('GET /api/login HTTP/1.1 429 Too Many Requests'),
+        isFalse,
+      );
+      expect(
+        extractRetryAfterSeconds('status 429 Retry-After: 120'),
+        120,
+      );
+      expect(
+        extractRetryAfterSeconds('status 429 retry_after=45'),
+        45,
+      );
+    });
+
+    test('识别 ngrok ERR_NGROK_334 与 ERR_NGROK_108 并动态提取并发上限', () {
+      expect(
+        isNgrokEndpointOnlineError(
+          'ERROR: failed to start tunnel: The endpoint https://a.ngrok-free.dev is already online (ERR_NGROK_334)',
+        ),
+        isTrue,
+      );
+      const err108WithLimit =
+          'ERR_NGROK_108: Your account is limited to 1 simultaneous ngrok agent sessions.';
+      expect(isNgrokSessionLimitError(err108WithLimit), isTrue);
+      expect(extractNgrokSessionLimit(err108WithLimit), 1);
+
+      const err108With3 =
+          'ERR_NGROK_108: Your account is limited to 3 simultaneous ngrok agent sessions.';
+      expect(extractNgrokSessionLimit(err108With3), 3);
+
+      const err108NoLimit =
+          'ERR_NGROK_108: simultaneous ngrok agent session limit reached.';
+      expect(isNgrokSessionLimitError(err108NoLimit), isTrue);
+      expect(extractNgrokSessionLimit(err108NoLimit), isNull);
+    });
+
+    test('识别参数错误与短暂网络抖动错误', () {
+      expect(looksLikeParamError('ERR_NGROK_320: domain is not reserved'), isTrue);
+      expect(looksLikeParamError('unknown flag: --bad'), isTrue);
+      expect(
+        looksLikeTransientNetworkError('dial tcp 1.2.3.4:443: i/o timeout'),
+        isTrue,
+      );
+      expect(
+        looksLikeTransientNetworkError('failed to connect to edge: EOF'),
+        isTrue,
+      );
+    });
   });
 
   group('looksLikeAuthError', () {

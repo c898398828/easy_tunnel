@@ -214,6 +214,7 @@ class _FakeCloudflareApi extends CloudflareApiService {
     required String tunnelId,
     String? existingRecordId,
     bool allowOverwrite = false,
+    bool createOnly = false,
   }) async {
     if (failOnUpsertDns) {
       throw Exception('simulated upsert dns failure');

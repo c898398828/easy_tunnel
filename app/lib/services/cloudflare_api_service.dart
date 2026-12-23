@@ -498,10 +498,30 @@ class CloudflareApiService {
     );
   }
 
+  /// 判断 Cloudflare API 异常是否为明确的 DNS 记录冲突/重复错误（而非权限、限流或超时）。
+  static bool isDnsDuplicateApiError(CloudflareApiException error) {
+    if (error.statusCode == 401 ||
+        error.statusCode == 403 ||
+        error.statusCode == 429 ||
+        error.statusCode >= 500) {
+      return false;
+    }
+    final msg = error.message.toLowerCase();
+    return error.statusCode == 409 ||
+        msg.contains('already exists') ||
+        msg.contains('record with that host') ||
+        msg.contains('duplicate') ||
+        msg.contains('81053') ||
+        msg.contains('81057') ||
+        msg.contains('81058');
+  }
+
   /// 自动在 Cloudflare 域名的 DNS 解析记录中添加或更新 CNAME 记录。
   ///
   /// 默认开启冲突保护（[allowOverwrite] == false）：若发现该域名已被指向其他目标的
   /// CNAME / A / AAAA 记录占用，抛出 [CloudflareDnsConflictException] 交由用户确认。
+  /// 当 [createOnly] == true（用于自动生成专属子域名）时，严格禁止覆盖、复用或删除任何已有记录，
+  /// 遇到预检查冲突或并发写入冲突均直接抛出 [CloudflareDnsConflictException]。
   /// 返回最终创建或更新的 DNS Record ID。
   Future<String> upsertDnsCnameRecord({
     required String zoneId,
@@ -509,9 +529,11 @@ class CloudflareApiService {
     required String tunnelId,
     String? existingRecordId,
     bool allowOverwrite = false,
+    bool createOnly = false,
   }) async {
     final normalizedHost = hostname.trim().toLowerCase();
     final cnameTarget = '$tunnelId.cfargotunnel.com';
+    final effectiveAllowOverwrite = createOnly ? false : allowOverwrite;
     final records =
         await listDnsRecords(zoneId: zoneId, hostname: normalizedHost);
 
@@ -520,7 +542,8 @@ class CloudflareApiService {
 
     for (final r in records) {
       final upperType = r.type.toUpperCase();
-      if (existingRecordId != null &&
+      if (!createOnly &&
+          existingRecordId != null &&
           existingRecordId.isNotEmpty &&
           r.id == existingRecordId) {
         reusableRecord = r;
@@ -529,7 +552,8 @@ class CloudflareApiService {
       if (!_cnameConflictingTypes.contains(upperType)) {
         continue;
       }
-      if (upperType == 'CNAME' &&
+      if (!createOnly &&
+          upperType == 'CNAME' &&
           r.content.trim().toLowerCase() == cnameTarget.toLowerCase()) {
         reusableRecord ??= r;
         continue;
@@ -537,7 +561,7 @@ class CloudflareApiService {
       conflicting.add(r);
     }
 
-    if (conflicting.isNotEmpty && !allowOverwrite) {
+    if (conflicting.isNotEmpty && !effectiveAllowOverwrite) {
       throw CloudflareDnsConflictException(
         hostname: normalizedHost,
         targetContent: cnameTarget,
@@ -548,7 +572,7 @@ class CloudflareApiService {
     // 确认覆盖时：若有可复用的 CNAME 冲突记录则更新它并清理其余冲突记录；
     // 若只有 A/AAAA 等非 CNAME 冲突，先删除再创建 CNAME；若创建失败则尽力恢复已删记录。
     final deletedSnapshots = <CloudflareDnsRecord>[];
-    if (conflicting.isNotEmpty && allowOverwrite) {
+    if (conflicting.isNotEmpty && effectiveAllowOverwrite) {
       if (reusableRecord == null) {
         for (final r in conflicting) {
           if (r.type.toUpperCase() == 'CNAME') {
@@ -590,7 +614,9 @@ class CloudflareApiService {
       }
     }
 
-    if (reusableRecord != null && reusableRecord.type.toUpperCase() == 'CNAME') {
+    if (!createOnly &&
+        reusableRecord != null &&
+        reusableRecord.type.toUpperCase() == 'CNAME') {
       try {
         final res = await _request(
           'PUT',
@@ -606,7 +632,7 @@ class CloudflareApiService {
       }
     }
 
-    if (reusableRecord != null) {
+    if (!createOnly && reusableRecord != null) {
       await deleteDnsRecord(zoneId: zoneId, recordId: reusableRecord.id);
       deletedSnapshots.add(reusableRecord);
     }
@@ -617,6 +643,23 @@ class CloudflareApiService {
       final createdId =
           (res['result'] as Map<String, dynamic>?)?['id'] as String?;
       return createdId ?? '';
+    } on CloudflareApiException catch (e) {
+      await restoreDeletedSnapshots();
+      if (createOnly && isDnsDuplicateApiError(e)) {
+        List<CloudflareDnsRecord> latest = const [];
+        try {
+          latest = await listDnsRecords(
+            zoneId: zoneId,
+            hostname: normalizedHost,
+          );
+        } catch (_) {}
+        throw CloudflareDnsConflictException(
+          hostname: normalizedHost,
+          targetContent: cnameTarget,
+          conflictingRecords: latest,
+        );
+      }
+      rethrow;
     } catch (_) {
       await restoreDeletedSnapshots();
       rethrow;

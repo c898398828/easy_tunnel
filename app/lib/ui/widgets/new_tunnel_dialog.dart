@@ -24,7 +24,7 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
   final _manualTokenCtrl = TextEditingController();
 
   String _provider = 'cloudflare';
-  String _mode = 'quick';
+  String _mode = 'quick'; // 'quick' | 'auto_custom' | 'custom'
   String _cfBindingMode = 'auto'; // 'auto' | 'existing'
   String? _selectedExistingTunnelId;
   String? _dockerSelection;
@@ -96,11 +96,50 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
     }
 
     final provider = context.read<TunnelProvider>();
+    final isCfAutoCustom =
+        _provider == 'cloudflare' && _mode == 'auto_custom';
     final canAutoCf = _provider == 'cloudflare' &&
         _mode == 'custom' &&
         provider.canManageCloudflareApi &&
         provider.cloudflareZones.isNotEmpty &&
         _selectedZone != null;
+
+    if (isCfAutoCustom) {
+      if (!provider.canManageCloudflareApi ||
+          provider.cloudflareZones.isEmpty ||
+          _selectedZone == null) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('请先在左侧 Cloudflare 配置中同步 API Token 与主域名',
+              style: TextStyle(fontSize: 12)),
+          behavior: SnackBarBehavior.floating,
+        ));
+        return;
+      }
+      setState(() => _isSaving = true);
+      try {
+        await provider.createAutoCloudflareCustomTunnel(
+          name: _nameCtrl.text.trim(),
+          targetPort: port,
+          dockerContainerName: _dockerSelection,
+          zoneId: _selectedZone!.id,
+          zoneName: _selectedZone!.name,
+        );
+        if (!mounted) return;
+        setState(() => _isSaving = false);
+        Navigator.pop(context);
+        return;
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _isSaving = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('自动生成专属域名失败（已回滚）: $e',
+              style: const TextStyle(fontSize: 12)),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+        ));
+        return;
+      }
+    }
 
     String? fullCustomDomain;
     if (_mode == 'custom') {
@@ -223,6 +262,13 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
       fullDomainPreview =
           sub.isEmpty ? _selectedZone!.name : '$sub.${_selectedZone!.name}';
     }
+
+    final ngrokOccupant = _provider == 'ngrok'
+        ? provider.findLocalNgrokOccupant(
+            mode: _mode == 'custom' ? 'custom' : 'quick',
+            customDomain: _mode == 'custom' ? _domainCtrl.text.trim() : null,
+          )
+        : null;
 
     final maxDialogHeight = MediaQuery.of(context).size.height * 0.85;
 
@@ -406,19 +452,28 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
                             icon: Icons.cloud_outlined,
                             iconColor: AppColors.amber,
                             label: 'Cloudflare',
-                            subtitle: '免费无限制、高并发',
+                            subtitle: '免费临时穿透 · 支持自有域名',
                             selected: _provider == 'cloudflare',
-                            onTap: () =>
-                                setState(() => _provider = 'cloudflare'),
+                            onTap: () => setState(() {
+                              _provider = 'cloudflare';
+                              if (_mode == 'auto_custom' && !hasCfApi) {
+                                _mode = 'quick';
+                              }
+                            }),
                           ),
                           const SizedBox(width: 10),
                           _ChoiceTile(
                             icon: Icons.view_in_ar,
                             iconColor: AppColors.indigo,
                             label: 'ngrok',
-                            subtitle: '极速稳定、易用',
+                            subtitle: '账号默认域名 / 指定域名',
                             selected: _provider == 'ngrok',
-                            onTap: () => setState(() => _provider = 'ngrok'),
+                            onTap: () => setState(() {
+                              _provider = 'ngrok';
+                              if (_mode == 'auto_custom') {
+                                _mode = 'quick';
+                              }
+                            }),
                           ),
                         ],
                       ),
@@ -426,29 +481,247 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
                       const SizedBox(height: 14),
 
                       const _FieldLabel('公网域名分配'),
-                      Row(
-                        children: [
-                          _ChoiceTile(
-                            icon: Icons.shuffle_rounded,
-                            label: '自动随机分配 (免配置)',
-                            subtitle: _provider == 'cloudflare'
-                                ? '即开即用 *.trycloudflare.com'
-                                : '即开即用 *.ngrok-free.app',
-                            selected: _mode == 'quick',
-                            onTap: () => setState(() => _mode = 'quick'),
-                          ),
-                          const SizedBox(width: 10),
-                          _ChoiceTile(
-                            icon: Icons.lock_outline_rounded,
-                            label: '专属自定义域名',
-                            subtitle: _provider == 'cloudflare'
-                                ? '绑定独立 Tunnel + 域名'
-                                : '绑定已有二级或静态域名',
-                            selected: _mode == 'custom',
-                            onTap: () => setState(() => _mode = 'custom'),
+                      if (_provider == 'cloudflare') ...[
+                        Row(
+                          children: [
+                            _ChoiceTile(
+                              icon: Icons.shuffle_rounded,
+                              label: '临时随机域名',
+                              subtitle: '免账号，可能限流、重启变化',
+                              selected: _mode == 'quick',
+                              onTap: () => setState(() => _mode = 'quick'),
+                            ),
+                            const SizedBox(width: 8),
+                            _ChoiceTile(
+                              icon: Icons.auto_awesome_rounded,
+                              iconColor: AppColors.green,
+                              label: '自动专属域名',
+                              subtitle: hasCfApi
+                                  ? '推荐：独立子域 + Tunnel'
+                                  : '需先配置 CF API',
+                              selected: _mode == 'auto_custom',
+                              onTap: () =>
+                                  setState(() => _mode = 'auto_custom'),
+                            ),
+                            const SizedBox(width: 8),
+                            _ChoiceTile(
+                              icon: Icons.lock_outline_rounded,
+                              label: '自定义域名',
+                              subtitle: '手动指定域名与 Tunnel',
+                              selected: _mode == 'custom',
+                              onTap: () => setState(() => _mode = 'custom'),
+                            ),
+                          ],
+                        ),
+                        if (_mode == 'quick' &&
+                            (provider.isQuickCooldownActive ||
+                                provider.quickQueuePaused)) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: AppColors.amber.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                  color:
+                                      AppColors.amber.withValues(alpha: 0.35)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.schedule_rounded,
+                                    size: 13, color: AppColors.amber),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    provider.quickQueuePaused
+                                        ? 'Cloudflare 临时出口连续 429 限流已暂停排队，建议改用「自动专属域名」。'
+                                        : 'Cloudflare 临时出口正在 429 冷却中（剩余 ${provider.quickCooldownRemainingSeconds}s），建议改用「自动专属域名」。',
+                                    style: const TextStyle(
+                                        fontSize: 10.5, color: AppColors.amber),
+                                  ),
+                                ),
+                                if (hasCfApi) ...[
+                                  const SizedBox(width: 6),
+                                  InkWell(
+                                    onTap: () => setState(
+                                        () => _mode = 'auto_custom'),
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 7, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.amber
+                                            .withValues(alpha: 0.2),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: const Text(
+                                        '切换',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.amber,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ],
-                      ),
+                        if (_mode == 'auto_custom') ...[
+                          const SizedBox(height: 12),
+                          if (hasCfApi) ...[
+                            DropdownButtonFormField<CloudflareZone>(
+                              initialValue: _selectedZone,
+                              isExpanded: true,
+                              dropdownColor: const Color(0xFF161920),
+                              style: const TextStyle(
+                                  fontSize: 12, color: Colors.white),
+                              decoration: _inputDecoration('选择主域名'),
+                              icon: const Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 16,
+                                  color: AppColors.textMuted),
+                              items: provider.cloudflareZones
+                                  .map((z) => DropdownMenuItem(
+                                        value: z,
+                                        child: Text(z.name,
+                                            style: const TextStyle(
+                                                fontSize: 12,
+                                                fontFamily: 'Consolas',
+                                                color: Colors.white)),
+                                      ))
+                                  .toList(),
+                              onChanged: (z) =>
+                                  setState(() => _selectedZone = z),
+                            ),
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: AppColors.green.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                    color:
+                                        AppColors.green.withValues(alpha: 0.3)),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.auto_awesome_rounded,
+                                      size: 13, color: AppColors.green),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '保存时自动生成 et-<10位随机>.${_selectedZone?.name ?? ""}，独立 Tunnel 隔离、不受 trycloudflare 429 限流，且绝不覆盖已有 DNS 记录。',
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        color: AppColors.green,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ] else ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: AppColors.amber.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                    color:
+                                        AppColors.amber.withValues(alpha: 0.3)),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.info_outline_rounded,
+                                      size: 14, color: AppColors.amber),
+                                  const SizedBox(width: 6),
+                                  const Expanded(
+                                    child: Text(
+                                      '自动生成专属域名需要先在 Cloudflare 引擎配置中填写 API Token 并同步域名。',
+                                      style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: AppColors.amber),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  InkWell(
+                                    onTap: () {
+                                      showDialog(
+                                        context: context,
+                                        builder: (_) =>
+                                            const EngineConfigDialog(
+                                                engine: EngineType.cloudflare),
+                                      );
+                                    },
+                                    child: const Text(
+                                      '去配置',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.sky,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ] else ...[
+                        Row(
+                          children: [
+                            _ChoiceTile(
+                              icon: Icons.public_rounded,
+                              label: '账号默认域名',
+                              subtitle: '重启复用同一网址，适合单服务测试',
+                              selected: _mode == 'quick',
+                              onTap: () => setState(() => _mode = 'quick'),
+                            ),
+                            const SizedBox(width: 10),
+                            _ChoiceTile(
+                              icon: Icons.lock_outline_rounded,
+                              label: '指定公网域名',
+                              subtitle: '绑定账号独立域名，支持多服务并发',
+                              selected: _mode == 'custom',
+                              onTap: () => setState(() => _mode = 'custom'),
+                            ),
+                          ],
+                        ),
+                      ],
+
+                      if (ngrokOccupant != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: AppColors.amber.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: AppColors.amber.withValues(alpha: 0.35)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.warning_amber_rounded,
+                                  size: 13, color: AppColors.amber),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '本机隧道「${ngrokOccupant.name}」正在占用该 ngrok 出口，启动时将发生冲突。建议先停止该隧道、改用独立域名或切换到 Cloudflare。',
+                                  style: const TextStyle(
+                                      fontSize: 10.5, color: AppColors.amber),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
 
                       if (_mode == 'custom') ...[
                         const SizedBox(height: 12),
@@ -607,6 +880,7 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
                           // 手动输入模式
                           TextField(
                             controller: _domainCtrl,
+                            onChanged: (_) => setState(() {}),
                             style: const TextStyle(
                               fontSize: 12,
                               fontFamily: 'Consolas',

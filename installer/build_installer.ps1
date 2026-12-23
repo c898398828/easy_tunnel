@@ -9,7 +9,7 @@ $zipPath = "$scriptDir\app_package.zip"
 $iconPath = "$projectDir\app\assets\tray_icon.ico"
 $logoPath = "$projectDir\app\assets\logo.png"
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$appVersion = "1.1.1"
+$appVersion = "1.2.0"
 $outExe = "$distDir\EasyTunnel-Setup-v$appVersion.exe"
 
 Write-Host "==========================================================" -ForegroundColor Cyan

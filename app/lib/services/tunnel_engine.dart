@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,6 +13,8 @@ class TunnelInvocation {
 }
 
 class TunnelEngine {
+  final Expando<Future<void>> _outputDrainFutures = Expando<Future<void>>();
+
   static TunnelInvocation buildInvocation(
     TunnelModel tunnel, {
     required String cloudflaredPath,
@@ -108,19 +111,62 @@ class TunnelEngine {
     void handle(String line) {
       if (line.trim().isEmpty) return;
       onLine(line);
-      final url = extractPublicUrl(line);
+      final url = extractProviderPublicUrl(
+        tunnel.provider,
+        line,
+        customDomain: tunnel.customDomain,
+      );
       if (url != null) onUrl(url);
     }
 
+    final stdoutDone = Completer<void>();
+    final stderrDone = Completer<void>();
+
     process.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
-        .listen(handle);
+        .listen(
+          handle,
+          onError: (_) {
+            if (!stdoutDone.isCompleted) stdoutDone.complete();
+          },
+          onDone: () {
+            if (!stdoutDone.isCompleted) stdoutDone.complete();
+          },
+          cancelOnError: false,
+        );
     process.stderr
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
-        .listen(handle);
+        .listen(
+          handle,
+          onError: (_) {
+            if (!stderrDone.isCompleted) stderrDone.complete();
+          },
+          onDone: () {
+            if (!stderrDone.isCompleted) stderrDone.complete();
+          },
+          cancelOnError: false,
+        );
+
+    _outputDrainFutures[process] = Future.wait<void>([
+      stdoutDone.future,
+      stderrDone.future,
+    ]).then((_) {});
+
     return process;
+  }
+
+  /// 等待子进程 stdout/stderr 尾部日志排空（带短超时兜底），避免进程 exit 先于最后一行 stderr 到达。
+  Future<void> waitForOutputDrain(
+    Process process, {
+    Duration timeout = const Duration(milliseconds: 500),
+  }) async {
+    final drain = _outputDrainFutures[process];
+    if (drain == null) return;
+    try {
+      await drain.timeout(timeout);
+    } catch (_) {}
   }
 
   /// 终止指定 PID 的进程树。
