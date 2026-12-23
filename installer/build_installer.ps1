@@ -7,11 +7,13 @@ $releaseDir = "$projectDir\app\build\windows\x64\runner\Release"
 $distDir = "$projectDir\dist"
 $zipPath = "$scriptDir\app_package.zip"
 $iconPath = "$projectDir\app\assets\tray_icon.ico"
+$logoPath = "$projectDir\app\assets\logo.png"
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$outExe = "$distDir\EasyTunnel-Setup-v1.1.0.exe"
+$appVersion = "1.1.1"
+$outExe = "$distDir\EasyTunnel-Setup-v$appVersion.exe"
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  Easy Tunnel Setup Installer Builder v1.1.0" -ForegroundColor Cyan
+Write-Host "  Easy Tunnel Setup Installer Builder v$appVersion" -ForegroundColor Cyan
 Write-Host "=========================================================="
 
 if (-not (Test-Path "$releaseDir\easy_tunnel.exe")) {
@@ -44,27 +46,51 @@ try {
     Pop-Location
 }
 
-Write-Host "[1/3] Packing core release binaries into archive..." -ForegroundColor Yellow
+Write-Host "[1/3] Packing allowlisted release binaries into archive..." -ForegroundColor Yellow
 if (Test-Path $zipPath) { Remove-Item -Path $zipPath -Force }
 $stageDir = Join-Path $scriptDir "_stage_release"
 if (Test-Path $stageDir) { Remove-Item -Path $stageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
-Copy-Item -Path "$releaseDir\*" -Destination $stageDir -Recurse -Force
+$stageDataDir = Join-Path $stageDir "data"
+New-Item -ItemType Directory -Path $stageDataDir -Force | Out-Null
 
-# Never ship local runtime configs, credentials, or temp artifacts inside the installer
-$excludedRelPaths = @(
-    "data\config.json",
-    "data\usage_history.json",
-    "data\device.json",
-    "extracted_icon.png"
+# Strict allowlist: never ship runtime configs, credentials, device IDs, logs, or cached local binaries
+$requiredFiles = @(
+    "easy_tunnel.exe",
+    "flutter_windows.dll",
+    "data\app.so",
+    "data\icudtl.dat"
 )
-foreach ($rel in $excludedRelPaths) {
-    $target = Join-Path $stageDir $rel
-    if (Test-Path $target) {
-        Remove-Item -Path $target -Force
+foreach ($rel in $requiredFiles) {
+    $src = Join-Path $releaseDir $rel
+    if (-not (Test-Path $src)) {
+        Write-Error "Required release artifact missing: $src"
+        exit 1
     }
 }
-Get-ChildItem -Path (Join-Path $stageDir "data") -Filter "*.tmp" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+$flutterAssetsSrc = Join-Path $releaseDir "data\flutter_assets"
+if (-not (Test-Path $flutterAssetsSrc)) {
+    Write-Error "Required release directory missing: $flutterAssetsSrc"
+    exit 1
+}
+
+Copy-Item -Path (Join-Path $releaseDir "easy_tunnel.exe") -Destination $stageDir -Force
+Get-ChildItem -Path $releaseDir -Filter "*.dll" -File | ForEach-Object {
+    Copy-Item -Path $_.FullName -Destination $stageDir -Force
+}
+Copy-Item -Path (Join-Path $releaseDir "data\app.so") -Destination $stageDataDir -Force
+Copy-Item -Path (Join-Path $releaseDir "data\icudtl.dat") -Destination $stageDataDir -Force
+Copy-Item -Path $flutterAssetsSrc -Destination $stageDataDir -Recurse -Force
+
+# Sanity guard: ensure no sensitive runtime state entered staging
+$forbiddenPatterns = @("config.json", "usage_history.json", "device.json", "*.tmp", "extracted_icon.png")
+foreach ($pattern in $forbiddenPatterns) {
+    $leaked = Get-ChildItem -Path $stageDir -Recurse -Filter $pattern -ErrorAction SilentlyContinue
+    if ($leaked) {
+        Write-Error "Forbidden runtime artifact found in staging directory: $($leaked.FullName -join ', ')"
+        exit 1
+    }
+}
 
 Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
 Remove-Item -Path $stageDir -Recurse -Force
@@ -82,6 +108,7 @@ $args = @(
     "/codepage:65001",
     "/win32icon:$iconPath",
     "/resource:$zipPath,app_package.zip",
+    "/resource:$logoPath,app_logo.png",
     "/r:System.dll",
     "/r:System.Windows.Forms.dll",
     "/r:System.Drawing.dll",

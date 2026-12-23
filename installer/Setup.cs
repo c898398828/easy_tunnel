@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -14,64 +15,229 @@ namespace EasyTunnelInstaller
 {
     static class Program
     {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("shcore.dll")]
+        private static extern int SetProcessDpiAwareness(int value);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        private static void EnableHighDpi()
+        {
+            try
+            {
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4)))
+                {
+                    return;
+                }
+            }
+            catch { }
+
+            try
+            {
+                // PROCESS_PER_MONITOR_DPI_AWARE = 2
+                if (SetProcessDpiAwareness(2) == 0)
+                {
+                    return;
+                }
+            }
+            catch { }
+
+            try
+            {
+                SetProcessDPIAware();
+            }
+            catch { }
+        }
+
         [STAThread]
         static void Main()
         {
+            EnableHighDpi();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new ModernInstallerForm());
         }
     }
 
+    internal static class UiStyle
+    {
+        public static readonly Color WindowBg = Color.FromArgb(20, 20, 22);
+        public static readonly Color HeaderBg = Color.FromArgb(24, 24, 27);
+        public static readonly Color FooterBg = Color.FromArgb(24, 24, 27);
+        public static readonly Color CardBg = Color.FromArgb(28, 28, 32);
+        public static readonly Color InputBg = Color.FromArgb(18, 18, 20);
+
+        public static readonly Color Border = Color.FromArgb(42, 42, 48);
+        public static readonly Color BorderLight = Color.FromArgb(56, 56, 64);
+        public static readonly Color Divider = Color.FromArgb(36, 36, 42);
+
+        public static readonly Color TextMain = Color.FromArgb(243, 244, 246);
+        public static readonly Color TextSub = Color.FromArgb(161, 161, 170);
+        public static readonly Color TextMuted = Color.FromArgb(113, 113, 122);
+
+        public static readonly Color Primary = Color.FromArgb(59, 130, 246);
+        public static readonly Color PrimaryHover = Color.FromArgb(37, 99, 235);
+        public static readonly Color PrimaryPressed = Color.FromArgb(29, 78, 216);
+
+        public static readonly Color Emerald = Color.FromArgb(16, 185, 129);
+        public static readonly Color EmeraldBright = Color.FromArgb(52, 211, 153);
+        public static readonly Color Danger = Color.FromArgb(239, 68, 68);
+
+        public static GraphicsPath CreateRoundedRect(Rectangle rect, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            if (radius <= 0)
+            {
+                path.AddRectangle(rect);
+                return path;
+            }
+
+            int d = Math.Min(radius * 2, Math.Min(rect.Width, rect.Height));
+            if (d <= 0)
+            {
+                path.AddRectangle(rect);
+                return path;
+            }
+
+            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
     public class ModernInstallerForm : Form
     {
         private const string AppName = "Easy Tunnel";
-        private const string AppVersion = "1.1.0";
+        private const string AppVersion = "1.1.1";
         private const string RegistryKeyName = "EasyTunnel";
+
+        private readonly float dpiScale;
+        private bool usesDwmRoundedCorners = false;
 
         private string defaultInstallDir;
         private bool isUpdating = false;
+        private bool isInstalling = false;
+        private bool isCompleted = false;
 
-        private Label lblStatus;
-        private ModernProgressBar progressBar;
-        private ModernButton btnAction;
-        private TextBox txtPath;
-        private ModernCheckBox chkDesktop;
-        private ModernCheckBox chkLaunch;
+        private Image appLogo;
         private Icon appIcon;
 
+        private RoundedPanel cardPanel;
+        private RoundedPanel pathContainer;
+        private TextBox txtPath;
+        private ModernButton btnBrowse;
+        private ModernCheckBox chkDesktop;
+        private ModernCheckBox chkLaunch;
+        private StatusBannerPanel statusBanner;
+        private ModernButton btnCancel;
+        private ModernButton btnAction;
+
         [DllImport("user32.dll")]
-        public static extern bool ReleaseCapture();
+        private static extern bool ReleaseCapture();
+
         [DllImport("user32.dll")]
-        public static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
+        private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         private const int WM_NCLBUTTONDOWN = 0xA1;
         private const int HTCAPTION = 0x2;
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWA_BORDER_COLOR = 34;
+
+        private int S(int px)
+        {
+            return (int)Math.Round(px * dpiScale);
+        }
+
+        private float Sf(float px)
+        {
+            return px * dpiScale;
+        }
 
         public ModernInstallerForm()
         {
+            dpiScale = GetSystemDpiScale();
+
+            this.AutoScaleMode = AutoScaleMode.None;
             this.FormBorderStyle = FormBorderStyle.None;
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.Size = new Size(580, 410);
-            this.BackColor = Color.FromArgb(18, 18, 18);
+            this.Size = new Size(S(560), S(434));
+            this.BackColor = UiStyle.WindowBg;
+            this.Text = AppName + " 安装向导";
             this.DoubleBuffered = true;
 
             defaultInstallDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Programs", "EasyTunnel");
 
-            // 载入应用图标
+            LoadBrandingAssets();
+            InitializeModernUI();
+            CheckExistingInstallation(defaultInstallDir);
+        }
+
+        private static float GetSystemDpiScale()
+        {
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    return Math.Max(1.0f, g.DpiX / 96.0f);
+                }
+            }
+            catch
+            {
+                return 1.0f;
+            }
+        }
+
+        private void LoadBrandingAssets()
+        {
             try
             {
                 appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (appIcon != null)
+                {
+                    this.Icon = appIcon;
+                }
             }
             catch
             {
                 appIcon = SystemIcons.Application;
             }
 
-            InitializeModernUI();
-            CheckExistingInstallation();
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream stream = asm.GetManifestResourceStream("app_logo.png"))
+                {
+                    if (stream != null)
+                    {
+                        using (Image img = Image.FromStream(stream))
+                        {
+                            appLogo = new Bitmap(img);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (appLogo == null && appIcon != null)
+            {
+                try
+                {
+                    appLogo = appIcon.ToBitmap();
+                }
+                catch { }
+            }
         }
 
         protected override CreateParams CreateParams
@@ -79,8 +245,46 @@ namespace EasyTunnelInstaller
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW 原生阴影
+                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
                 return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyDwmWindowStyle();
+        }
+
+        private void ApplyDwmWindowStyle()
+        {
+            try
+            {
+                int preference = 2; // DWMWCP_ROUND
+                int hr = DwmSetWindowAttribute(this.Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
+                if (hr == 0)
+                {
+                    usesDwmRoundedCorners = true;
+                    // COLORREF is 0x00BBGGRR for #2E2E36
+                    int borderColor = 0x00362E2E;
+                    DwmSetWindowAttribute(this.Handle, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+                }
+            }
+            catch
+            {
+                usesDwmRoundedCorners = false;
+            }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            // 防止启动时自动全选路径框文本导致出现老式蓝色选中背景
+            this.ActiveControl = null;
+            if (txtPath != null)
+            {
+                txtPath.SelectionLength = 0;
+                txtPath.SelectionStart = txtPath.Text.Length;
             }
         }
 
@@ -89,223 +293,357 @@ namespace EasyTunnelInstaller
             base.OnPaint(e);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            // 绘制 1px 外围暗黑微边框
-            using (Pen borderPen = new Pen(Color.FromArgb(38, 38, 38), 1))
-            {
-                g.DrawRectangle(borderPen, 0, 0, this.Width - 1, this.Height - 1);
-            }
+            int headerH = S(84);
+            int footerH = S(64);
+            int footerY = this.Height - footerH;
 
             // 顶部标题栏背景
-            using (SolidBrush bgBrush = new SolidBrush(Color.FromArgb(24, 24, 24)))
+            using (SolidBrush headerBrush = new SolidBrush(UiStyle.HeaderBg))
             {
-                g.FillRectangle(bgBrush, 1, 1, this.Width - 2, 70);
+                g.FillRectangle(headerBrush, 0, 0, this.Width, headerH);
             }
 
-            using (Pen sepPen = new Pen(Color.FromArgb(32, 32, 32), 1))
+            // 顶部分割线
+            using (Pen divPen = new Pen(UiStyle.Divider, 1))
             {
-                g.DrawLine(sepPen, 1, 71, this.Width - 2, 71);
+                g.DrawLine(divPen, 0, headerH, this.Width, headerH);
             }
 
-            // 绘制高清 Logo 图标
-            if (appIcon != null)
+            // 底部操作栏背景与分割线
+            using (SolidBrush footerBrush = new SolidBrush(UiStyle.FooterBg))
             {
-                g.DrawIcon(appIcon, new Rectangle(20, 16, 38, 38));
+                g.FillRectangle(footerBrush, 0, footerY, this.Width, footerH);
+            }
+            using (Pen divPen = new Pen(UiStyle.Divider, 1))
+            {
+                g.DrawLine(divPen, 0, footerY, this.Width, footerY);
             }
 
-            // 测量标题文字宽度并动态定位版本胶囊，绝对杜绝重叠！
-            using (Font titleFont = new Font("Segoe UI", 12.5f, FontStyle.Bold))
-            using (SolidBrush textBrush = new SolidBrush(Color.FromArgb(245, 245, 245)))
+            // 绘制圆角高清 Logo
+            Rectangle logoRect = new Rectangle(S(24), S(21), S(42), S(42));
+            if (appLogo != null)
             {
-                g.DrawString(AppName, titleFont, textBrush, new PointF(66, 14));
-                SizeF titleSize = g.MeasureString(AppName, titleFont);
-
-                // 版本药丸小胶囊标签紧贴文字之后
-                float badgeX = 66 + titleSize.Width + 4;
-                using (GraphicsPath path = GetRoundedRect(new Rectangle((int)badgeX, 17, 46, 17), 3))
-                using (SolidBrush badgeBg = new SolidBrush(Color.FromArgb(34, 34, 34)))
-                using (Pen badgeBorder = new Pen(Color.FromArgb(50, 50, 50), 1))
-                using (Font badgeFont = new Font("Segoe UI", 8f, FontStyle.Bold))
-                using (SolidBrush badgeText = new SolidBrush(Color.FromArgb(16, 185, 129)))
+                using (GraphicsPath logoClip = UiStyle.CreateRoundedRect(logoRect, S(10)))
                 {
-                    g.FillPath(badgeBg, path);
-                    g.DrawPath(badgeBorder, path);
-                    g.DrawString("v" + AppVersion, badgeFont, badgeText, badgeX + 5, 18);
+                    GraphicsState state = g.Save();
+                    g.SetClip(logoClip);
+                    g.DrawImage(appLogo, logoRect);
+                    g.Restore(state);
+
+                    using (Pen logoBorder = new Pen(Color.FromArgb(65, 255, 255, 255), 1))
+                    {
+                        g.DrawPath(logoBorder, logoClip);
+                    }
                 }
             }
 
-            // 副标题说明
-            using (Font subFont = new Font("Segoe UI", 8.5f, FontStyle.Regular))
-            using (SolidBrush subBrush = new SolidBrush(Color.FromArgb(135, 135, 135)))
+            // 标题与自适应版本胶囊
+            int textX = S(78);
+            int titleY = S(20);
+            using (Font titleFont = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold))
+            using (Font badgeFont = new Font("Segoe UI", 8f, FontStyle.Bold))
+            using (Font subFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular))
             {
-                g.DrawString("专为 Windows 开发机打造的现代化内网穿透与端口管理工具", subFont, subBrush, new PointF(67, 39));
+                TextFormatFlags measureFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+                Size titleSize = TextRenderer.MeasureText(g, AppName, titleFont, new Size(int.MaxValue, int.MaxValue), measureFlags);
+                TextRenderer.DrawText(g, AppName, titleFont, new Point(textX, titleY), UiStyle.TextMain, measureFlags);
+
+                string versionText = "v" + AppVersion;
+                Size badgeTextSize = TextRenderer.MeasureText(g, versionText, badgeFont, new Size(int.MaxValue, int.MaxValue), measureFlags);
+                int badgePadX = S(8);
+                int badgeW = badgeTextSize.Width + badgePadX * 2;
+                int badgeH = Math.Max(S(20), badgeTextSize.Height + S(5));
+                int badgeX = textX + titleSize.Width + S(10);
+                int badgeY = titleY + (titleSize.Height - badgeH) / 2;
+
+                Rectangle badgeRect = new Rectangle(badgeX, badgeY, badgeW, badgeH);
+                using (GraphicsPath badgePath = UiStyle.CreateRoundedRect(badgeRect, S(6)))
+                using (SolidBrush badgeBg = new SolidBrush(Color.FromArgb(20, 46, 38)))
+                using (Pen badgeBorder = new Pen(Color.FromArgb(32, 82, 66), 1))
+                {
+                    g.FillPath(badgeBg, badgePath);
+                    g.DrawPath(badgeBorder, badgePath);
+                }
+
+                TextRenderer.DrawText(
+                    g,
+                    versionText,
+                    badgeFont,
+                    badgeRect,
+                    UiStyle.EmeraldBright,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+                // 副标题
+                TextRenderer.DrawText(
+                    g,
+                    "Windows 现代化内网穿透与本地端口管理管家",
+                    subFont,
+                    new Point(textX, titleY + titleSize.Height + S(5)),
+                    UiStyle.TextSub,
+                    measureFlags);
+            }
+
+            // 底部左侧辅助信息
+            using (Font footFont = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Regular))
+            {
+                Rectangle footRect = new Rectangle(S(24), footerY, S(280), footerH);
+                TextRenderer.DrawText(
+                    g,
+                    "用户级安装 · 无需管理员权限 · 随时可卸载",
+                    footFont,
+                    footRect,
+                    UiStyle.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+
+            // Windows 10 无 DWM 原生圆角时绘制 1px 精致外框
+            if (!usesDwmRoundedCorners)
+            {
+                using (Pen borderPen = new Pen(UiStyle.BorderLight, 1))
+                {
+                    g.DrawRectangle(borderPen, 0, 0, this.Width - 1, this.Height - 1);
+                }
             }
         }
 
         private void InitializeModernUI()
         {
-            // 窗体支持按住顶部拖动
+            int headerH = S(84);
+            int footerH = S(64);
+            int marginX = S(24);
+            int cardWidth = this.Width - marginX * 2;
+
+            // 顶栏拖动支持
             this.MouseDown += (s, e) =>
             {
-                if (e.Button == MouseButtons.Left && e.Y <= 71)
+                if (e.Button == MouseButtons.Left && e.Y <= headerH)
                 {
                     ReleaseCapture();
                     SendMessage(this.Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
                 }
             };
 
-            // 右上角极简关闭按钮
-            Label btnClose = new Label();
-            btnClose.Text = "✕";
-            btnClose.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
-            btnClose.ForeColor = Color.FromArgb(130, 130, 130);
-            btnClose.BackColor = Color.Transparent;
-            btnClose.Size = new Size(36, 28);
-            btnClose.Location = new Point(this.Width - 36, 1);
-            btnClose.TextAlign = ContentAlignment.MiddleCenter;
-            btnClose.Cursor = Cursors.Hand;
-            btnClose.MouseEnter += (s, e) => { btnClose.BackColor = Color.FromArgb(239, 68, 68); btnClose.ForeColor = Color.White; };
-            btnClose.MouseLeave += (s, e) => { btnClose.BackColor = Color.Transparent; btnClose.ForeColor = Color.FromArgb(130, 130, 130); };
-            btnClose.Click += (s, e) => Application.Exit();
+            // 右上角矢量窗口按钮
+            int winBtnW = S(32);
+            int winBtnH = S(28);
+            int winBtnY = S(12);
+
+            ModernWindowButton btnClose = new ModernWindowButton(WindowButtonKind.Close, dpiScale);
+            btnClose.Size = new Size(winBtnW, winBtnH);
+            btnClose.Location = new Point(this.Width - S(12) - winBtnW, winBtnY);
+            btnClose.Click += (s, e) =>
+            {
+                if (!isInstalling)
+                {
+                    Application.Exit();
+                }
+            };
             this.Controls.Add(btnClose);
 
-            // 右上角最小化按钮
-            Label btnMin = new Label();
-            btnMin.Text = "─";
-            btnMin.Font = new Font("Segoe UI", 8f, FontStyle.Regular);
-            btnMin.ForeColor = Color.FromArgb(130, 130, 130);
-            btnMin.BackColor = Color.Transparent;
-            btnMin.Size = new Size(36, 28);
-            btnMin.Location = new Point(this.Width - 72, 1);
-            btnMin.TextAlign = ContentAlignment.MiddleCenter;
-            btnMin.Cursor = Cursors.Hand;
-            btnMin.MouseEnter += (s, e) => { btnMin.BackColor = Color.FromArgb(36, 36, 36); btnMin.ForeColor = Color.White; };
-            btnMin.MouseLeave += (s, e) => { btnMin.BackColor = Color.Transparent; btnMin.ForeColor = Color.FromArgb(130, 130, 130); };
+            ModernWindowButton btnMin = new ModernWindowButton(WindowButtonKind.Minimize, dpiScale);
+            btnMin.Size = new Size(winBtnW, winBtnH);
+            btnMin.Location = new Point(btnClose.Left - S(4) - winBtnW, winBtnY);
             btnMin.Click += (s, e) => this.WindowState = FormWindowState.Minimized;
             this.Controls.Add(btnMin);
 
-            // 主卡片背景面板
-            Panel cardPanel = new Panel();
-            cardPanel.BackColor = Color.FromArgb(24, 24, 24);
-            cardPanel.Location = new Point(20, 88);
-            cardPanel.Size = new Size(540, 240);
-            cardPanel.Paint += (s, e) =>
-            {
-                using (Pen p = new Pen(Color.FromArgb(36, 36, 36), 1))
-                {
-                    e.Graphics.DrawRectangle(p, 0, 0, cardPanel.Width - 1, cardPanel.Height - 1);
-                }
-            };
+            // 主配置卡片
+            cardPanel = new RoundedPanel();
+            cardPanel.BackColor = UiStyle.WindowBg;
+            cardPanel.FillColor = UiStyle.CardBg;
+            cardPanel.BorderColor = UiStyle.Border;
+            cardPanel.CornerRadius = S(10);
+            cardPanel.Location = new Point(marginX, headerH + S(20));
+            cardPanel.Size = new Size(cardWidth, S(246));
 
-            // 1. 安装路径标题
+            int padX = S(20);
+            int innerW = cardWidth - padX * 2;
+
+            // 1. 安装路径标题行
             Label lblPath = new Label();
-            lblPath.Text = "安装目标路径";
-            lblPath.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-            lblPath.ForeColor = Color.FromArgb(225, 225, 225);
-            lblPath.Location = new Point(16, 14);
+            lblPath.Text = "安装位置";
+            lblPath.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+            lblPath.ForeColor = UiStyle.TextMain;
+            lblPath.BackColor = UiStyle.CardBg;
             lblPath.AutoSize = true;
+            lblPath.Location = new Point(padX, S(18));
             cardPanel.Controls.Add(lblPath);
 
-            // 现代集成式路径选择框容器
-            Panel pathContainer = new Panel();
-            pathContainer.Location = new Point(16, 36);
-            pathContainer.Size = new Size(508, 32);
-            pathContainer.BackColor = Color.FromArgb(14, 14, 14);
-            pathContainer.Paint += (s, e) =>
-            {
-                using (Pen p = new Pen(Color.FromArgb(42, 42, 42), 1))
-                {
-                    e.Graphics.DrawRectangle(p, 0, 0, pathContainer.Width - 1, pathContainer.Height - 1);
-                }
-            };
+            Label lblPathHint = new Label();
+            lblPathHint.Text = "默认用户目录 · 约需 85 MB";
+            lblPathHint.Font = new Font("Microsoft YaHei UI", 8f, FontStyle.Regular);
+            lblPathHint.ForeColor = UiStyle.TextMuted;
+            lblPathHint.BackColor = UiStyle.CardBg;
+            lblPathHint.TextAlign = ContentAlignment.MiddleRight;
+            lblPathHint.Size = new Size(S(210), S(20));
+            lblPathHint.Location = new Point(padX + innerW - S(210), S(18));
+            cardPanel.Controls.Add(lblPathHint);
+
+            // 路径输入框容器
+            int pathBoxH = S(38);
+            pathContainer = new RoundedPanel();
+            pathContainer.BackColor = UiStyle.CardBg;
+            pathContainer.FillColor = UiStyle.InputBg;
+            pathContainer.BorderColor = UiStyle.BorderLight;
+            pathContainer.CornerRadius = S(8);
+            pathContainer.Location = new Point(padX, S(44));
+            pathContainer.Size = new Size(innerW, pathBoxH);
+
+            int browseW = S(72);
+            int browseH = S(28);
+            int browseRightPad = S(5);
 
             txtPath = new TextBox();
             txtPath.Text = defaultInstallDir;
-            txtPath.Font = new Font("Consolas", 9f);
-            txtPath.BackColor = Color.FromArgb(14, 14, 14);
-            txtPath.ForeColor = Color.FromArgb(235, 235, 235);
+            txtPath.Font = new Font("Consolas", 9.2f, FontStyle.Regular);
+            txtPath.BackColor = UiStyle.InputBg;
+            txtPath.ForeColor = UiStyle.TextMain;
             txtPath.BorderStyle = BorderStyle.None;
-            txtPath.Location = new Point(10, 8);
-            txtPath.Size = new Size(420, 18);
+            txtPath.TabStop = false;
+            int txtH = txtPath.PreferredHeight;
+            txtPath.Location = new Point(S(12), Math.Max(S(4), (pathBoxH - txtH) / 2));
+            txtPath.Size = new Size(innerW - browseW - S(26), txtH);
+            txtPath.GotFocus += (s, e) =>
+            {
+                pathContainer.BorderColor = UiStyle.Primary;
+                pathContainer.Invalidate();
+            };
+            txtPath.LostFocus += (s, e) =>
+            {
+                pathContainer.BorderColor = UiStyle.BorderLight;
+                pathContainer.Invalidate();
+                CheckExistingInstallation(txtPath.Text.Trim());
+            };
             pathContainer.Controls.Add(txtPath);
 
-            ModernButton btnBrowse = new ModernButton();
-            btnBrowse.Text = "更改...";
-            btnBrowse.Font = new Font("Segoe UI", 8.5f);
-            btnBrowse.Size = new Size(64, 24);
-            btnBrowse.Location = new Point(508 - 64 - 4, 4);
-            btnBrowse.NormalColor = Color.FromArgb(30, 30, 30);
-            btnBrowse.HoverColor = Color.FromArgb(44, 44, 44);
-            btnBrowse.TextColor = Color.FromArgb(210, 210, 210);
-            btnBrowse.CornerRadius = 3;
+            btnBrowse = new ModernButton(dpiScale);
+            btnBrowse.BackColor = UiStyle.InputBg;
+            btnBrowse.Text = "浏览...";
+            btnBrowse.Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
+            btnBrowse.Size = new Size(browseW, browseH);
+            btnBrowse.Location = new Point(innerW - browseW - browseRightPad, (pathBoxH - browseH) / 2);
+            btnBrowse.NormalColor = Color.FromArgb(36, 36, 42);
+            btnBrowse.HoverColor = Color.FromArgb(48, 48, 56);
+            btnBrowse.PressedColor = Color.FromArgb(30, 30, 36);
+            btnBrowse.BorderColor = Color.FromArgb(58, 58, 68);
+            btnBrowse.TextColor = UiStyle.TextMain;
+            btnBrowse.CornerRadius = S(6);
             btnBrowse.Click += (s, e) =>
             {
                 using (FolderBrowserDialog fbd = new FolderBrowserDialog())
                 {
+                    fbd.Description = "选择 Easy Tunnel 安装目录";
                     fbd.SelectedPath = txtPath.Text;
                     if (fbd.ShowDialog() == DialogResult.OK)
                     {
-                        txtPath.Text = Path.Combine(fbd.SelectedPath, "EasyTunnel");
+                        string chosen = fbd.SelectedPath;
+                        if (!chosen.EndsWith("EasyTunnel", StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosen = Path.Combine(chosen, "EasyTunnel");
+                        }
+                        txtPath.Text = chosen;
+                        txtPath.SelectionLength = 0;
+                        CheckExistingInstallation(chosen);
                     }
                 }
             };
             pathContainer.Controls.Add(btnBrowse);
             cardPanel.Controls.Add(pathContainer);
 
-            // 2. 现代选项复选框
-            chkDesktop = new ModernCheckBox();
+            // 2. 安装选项复选框
+            chkDesktop = new ModernCheckBox(dpiScale);
             chkDesktop.Text = "在桌面创建 Easy Tunnel 快捷方式";
             chkDesktop.Checked = true;
-            chkDesktop.Location = new Point(16, 80);
+            chkDesktop.BackColor = UiStyle.CardBg;
+            chkDesktop.Location = new Point(padX, S(98));
+            chkDesktop.Size = new Size(innerW, S(26));
             cardPanel.Controls.Add(chkDesktop);
 
-            chkLaunch = new ModernCheckBox();
-            chkLaunch.Text = "安装完成后自动启动应用";
+            chkLaunch = new ModernCheckBox(dpiScale);
+            chkLaunch.Text = "安装完成后自动启动 Easy Tunnel";
             chkLaunch.Checked = true;
-            chkLaunch.Location = new Point(16, 110);
+            chkLaunch.BackColor = UiStyle.CardBg;
+            chkLaunch.Location = new Point(padX, S(130));
+            chkLaunch.Size = new Size(innerW, S(26));
             cardPanel.Controls.Add(chkLaunch);
 
-            // 3. 状态提示说明
-            lblStatus = new Label();
-            lblStatus.Text = "就绪。点击下方按钮开始安装。升级安装将自动保留所有隧道配置与 Token 凭据。";
-            lblStatus.Font = new Font("Segoe UI", 8.5f);
-            lblStatus.ForeColor = Color.FromArgb(120, 120, 120);
-            lblStatus.Location = new Point(16, 146);
-            lblStatus.Size = new Size(508, 40);
-            cardPanel.Controls.Add(lblStatus);
-
-            // 4. 极细平滑进度条
-            progressBar = new ModernProgressBar();
-            progressBar.Location = new Point(16, 214);
-            progressBar.Size = new Size(508, 4);
-            progressBar.Visible = false;
-            cardPanel.Controls.Add(progressBar);
+            // 3. 柔和状态提示与进度融合 Banner
+            statusBanner = new StatusBannerPanel(dpiScale);
+            statusBanner.BackColor = UiStyle.CardBg;
+            statusBanner.Location = new Point(padX, S(170));
+            statusBanner.Size = new Size(innerW, S(58));
+            statusBanner.SetInfo(
+                BannerKind.Info,
+                "准备就绪，点击下方按钮开始安装",
+                "安装与升级均自动保留现有隧道配置及 Token 凭据。");
+            cardPanel.Controls.Add(statusBanner);
 
             this.Controls.Add(cardPanel);
 
-            // 底部操作按钮 (高质感科技蓝现代按钮)
-            btnAction = new ModernButton();
+            // 底部按钮区
+            int btnH = S(36);
+            int btnY = this.Height - footerH + (footerH - btnH) / 2;
+
+            btnAction = new ModernButton(dpiScale);
+            btnAction.BackColor = UiStyle.FooterBg;
             btnAction.Text = "立即安装";
-            btnAction.Size = new Size(120, 36);
-            btnAction.Location = new Point(this.Width - 20 - 120, 348);
-            btnAction.NormalColor = Color.FromArgb(59, 130, 246);
-            btnAction.HoverColor = Color.FromArgb(37, 99, 235);
+            btnAction.Size = new Size(S(116), btnH);
+            btnAction.Location = new Point(this.Width - marginX - S(116), btnY);
+            btnAction.NormalColor = UiStyle.Primary;
+            btnAction.HoverColor = UiStyle.PrimaryHover;
+            btnAction.PressedColor = UiStyle.PrimaryPressed;
+            btnAction.BorderColor = Color.Transparent;
             btnAction.TextColor = Color.White;
-            btnAction.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            btnAction.CornerRadius = S(7);
+            btnAction.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
             btnAction.Click += BtnAction_Click;
             this.Controls.Add(btnAction);
+
+            btnCancel = new ModernButton(dpiScale);
+            btnCancel.BackColor = UiStyle.FooterBg;
+            btnCancel.Text = "取消";
+            btnCancel.Size = new Size(S(82), btnH);
+            btnCancel.Location = new Point(btnAction.Left - S(10) - S(82), btnY);
+            btnCancel.NormalColor = Color.FromArgb(34, 34, 40);
+            btnCancel.HoverColor = Color.FromArgb(46, 46, 54);
+            btnCancel.PressedColor = Color.FromArgb(28, 28, 34);
+            btnCancel.BorderColor = UiStyle.BorderLight;
+            btnCancel.TextColor = Color.FromArgb(212, 212, 216);
+            btnCancel.CornerRadius = S(7);
+            btnCancel.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular);
+            btnCancel.Click += (s, e) => Application.Exit();
+            this.Controls.Add(btnCancel);
         }
 
-        private void CheckExistingInstallation()
+        private void CheckExistingInstallation(string targetDir)
         {
+            if (isInstalling || isCompleted)
+            {
+                return;
+            }
+
             try
             {
-                if (File.Exists(Path.Combine(defaultInstallDir, "easy_tunnel.exe")))
+                if (!string.IsNullOrEmpty(targetDir) && File.Exists(Path.Combine(targetDir, "easy_tunnel.exe")))
                 {
                     isUpdating = true;
                     btnAction.Text = "更新安装";
-                    lblStatus.Text = "检测到已安装 Easy Tunnel，将执行无损覆盖更新。所有已有隧道配置与 Token 凭据均安全保留。";
-                    lblStatus.ForeColor = Color.FromArgb(52, 211, 153);
+                    statusBanner.SetInfo(
+                        BannerKind.Update,
+                        "检测到已安装 Easy Tunnel，将执行无损覆盖更新",
+                        "所有已有隧道配置与 Token 凭据均会完整保留。");
+                }
+                else
+                {
+                    isUpdating = false;
+                    btnAction.Text = "立即安装";
+                    statusBanner.SetInfo(
+                        BannerKind.Info,
+                        "准备就绪，将安装至当前用户目录",
+                        "后续版本支持直接无损覆盖升级，安全保留配置与凭据。");
                 }
             }
             catch { }
@@ -313,62 +651,86 @@ namespace EasyTunnelInstaller
 
         private void BtnAction_Click(object sender, EventArgs e)
         {
-            btnAction.Enabled = false;
-            txtPath.Enabled = false;
-            chkDesktop.Enabled = false;
-            chkLaunch.Enabled = false;
-            progressBar.Visible = true;
+            if (isCompleted)
+            {
+                if (chkLaunch.Checked)
+                {
+                    LaunchApp(txtPath.Text.Trim());
+                }
+                Application.Exit();
+                return;
+            }
 
             string targetDir = txtPath.Text.Trim();
+            if (string.IsNullOrEmpty(targetDir))
+            {
+                statusBanner.SetInfo(BannerKind.Error, "请输入有效的安装路径", "安装目录不能为空，请点击“浏览...”重新选择。");
+                return;
+            }
+
+            isInstalling = true;
+            btnAction.Enabled = false;
+            btnCancel.Enabled = false;
+            btnBrowse.Enabled = false;
+            txtPath.ReadOnly = true;
+            txtPath.ForeColor = UiStyle.TextMuted;
+            chkDesktop.Enabled = false;
+            chkLaunch.Enabled = false;
+
             bool createDesktop = chkDesktop.Checked;
-            bool launchAfter = chkLaunch.Checked;
+            statusBanner.SetProgress("正在准备安装环境...", 5);
 
             Thread worker = new Thread(() =>
             {
                 try
                 {
-                    UpdateStatus("正在退出后台运行的实例...");
+                    UpdateProgress("正在安全退出后台运行的 Easy Tunnel 实例...", 10);
                     KillRunningProcess();
 
-                    UpdateStatus("正在准备目标目录...");
+                    UpdateProgress("正在准备安装目录...", 18);
                     if (!Directory.Exists(targetDir))
                     {
                         Directory.CreateDirectory(targetDir);
                     }
 
-                    UpdateStatus("正在解压核心应用组件...");
+                    UpdateProgress("正在解压核心应用组件...", 22);
                     ExtractEmbeddedPackage(targetDir);
 
-                    UpdateStatus("正在注册系统入口与快捷方式...");
+                    UpdateProgress("正在创建快捷方式与卸载注册项...", 95);
                     CreateShortcuts(targetDir, createDesktop);
                     RegisterUninstall(targetDir);
 
                     this.Invoke(new Action(() =>
                     {
-                        progressBar.Value = 100;
-                        lblStatus.Text = isUpdating ? "更新安装成功！" : "安装完成！";
-                        lblStatus.ForeColor = Color.FromArgb(52, 211, 153);
+                        isInstalling = false;
+                        isCompleted = true;
+                        statusBanner.SetInfo(
+                            BannerKind.Success,
+                            isUpdating ? "更新安装成功！" : "安装完成！",
+                            chkLaunch.Checked
+                                ? "点击下方“完成”按钮即可自动启动 Easy Tunnel。"
+                                : "已准备就绪，可随时从开始菜单或桌面启动。");
+                        btnCancel.Visible = false;
                         btnAction.Text = "完成";
+                        btnAction.NormalColor = UiStyle.Emerald;
+                        btnAction.HoverColor = Color.FromArgb(5, 150, 105);
+                        btnAction.PressedColor = Color.FromArgb(4, 120, 87);
                         btnAction.Enabled = true;
-                        btnAction.Click -= BtnAction_Click;
-                        btnAction.Click += (s, args) =>
-                        {
-                            if (launchAfter)
-                            {
-                                LaunchApp(targetDir);
-                            }
-                            Application.Exit();
-                        };
                     }));
                 }
                 catch (Exception ex)
                 {
                     this.Invoke(new Action(() =>
                     {
-                        progressBar.Visible = false;
-                        lblStatus.Text = "安装失败: " + ex.Message;
-                        lblStatus.ForeColor = Color.FromArgb(239, 68, 68);
+                        isInstalling = false;
+                        statusBanner.SetInfo(BannerKind.Error, "安装过程中发生错误", ex.Message);
                         btnAction.Enabled = true;
+                        btnCancel.Enabled = true;
+                        btnBrowse.Enabled = true;
+                        txtPath.ReadOnly = false;
+                        txtPath.ForeColor = UiStyle.TextMain;
+                        chkDesktop.Enabled = true;
+                        chkLaunch.Enabled = true;
                     }));
                 }
             });
@@ -376,14 +738,14 @@ namespace EasyTunnelInstaller
             worker.Start();
         }
 
-        private void UpdateStatus(string text)
+        private void UpdateProgress(string text, int percent)
         {
             if (this.InvokeRequired)
             {
-                this.Invoke(new Action<string>(UpdateStatus), text);
+                this.Invoke(new Action<string, int>(UpdateProgress), text, percent);
                 return;
             }
-            lblStatus.Text = text;
+            statusBanner.SetProgress(text, percent);
         }
 
         private void KillRunningProcess()
@@ -391,7 +753,7 @@ namespace EasyTunnelInstaller
             try
             {
                 Process[] procs = Process.GetProcessesByName("easy_tunnel");
-                foreach (var p in procs)
+                foreach (Process p in procs)
                 {
                     try
                     {
@@ -406,13 +768,14 @@ namespace EasyTunnelInstaller
 
         private void ExtractEmbeddedPackage(string targetDir)
         {
-            var assembly = Assembly.GetExecutingAssembly();
+            Assembly assembly = Assembly.GetExecutingAssembly();
             using (Stream stream = assembly.GetManifestResourceStream("app_package.zip"))
             {
                 if (stream == null)
                 {
                     throw new Exception("安装程序内未检测到嵌入的核心资源包。");
                 }
+
                 string tempZip = Path.Combine(Path.GetTempPath(), "EasyTunnel_pkg_" + Guid.NewGuid().ToString("N") + ".zip");
                 try
                 {
@@ -423,16 +786,22 @@ namespace EasyTunnelInstaller
 
                     using (ZipArchive archive = ZipFile.OpenRead(tempZip))
                     {
-                        int count = archive.Entries.Count;
+                        int count = Math.Max(1, archive.Entries.Count);
                         int idx = 0;
+                        string fullTarget = Path.GetFullPath(targetDir);
+                        if (!fullTarget.EndsWith(Path.DirectorySeparatorChar.ToString()))
+                        {
+                            fullTarget += Path.DirectorySeparatorChar;
+                        }
+
                         foreach (ZipArchiveEntry entry in archive.Entries)
                         {
                             idx++;
-                            int progress = (int)((double)idx / count * 95);
-                            this.Invoke(new Action(() => { progressBar.Value = progress; }));
+                            int progress = 22 + (int)((double)idx / count * 70);
+                            UpdateProgress("正在解压核心组件 (" + idx + "/" + count + ")...", progress);
 
                             string destinationPath = Path.GetFullPath(Path.Combine(targetDir, entry.FullName));
-                            if (!destinationPath.StartsWith(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase))
+                            if (!destinationPath.StartsWith(fullTarget, StringComparison.OrdinalIgnoreCase))
                             {
                                 continue;
                             }
@@ -516,7 +885,7 @@ namespace EasyTunnelInstaller
                         key.SetValue("UninstallString", "\"" + uninstallerPath + "\"");
                         key.SetValue("NoModify", 1, RegistryValueKind.DWord);
                         key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                        key.SetValue("EstimatedSize", 35000, RegistryValueKind.DWord);
+                        key.SetValue("EstimatedSize", 85000, RegistryValueKind.DWord);
                     }
                 }
             }
@@ -543,7 +912,7 @@ namespace EasyTunnelInstaller
                 "reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v \"EasyTunnel\" /f >nul 2>&1",
                 "echo.",
                 "echo Easy Tunnel 已成功卸载。",
-                "echo (提示: 您的自定义隧道与凭据配置保留在 %APPDATA%\\EasyTunnel 目录下)",
+                "echo (提示: 您的自定义隧道与凭据配置保留在原数据目录中，未被删除)",
                 "echo.",
                 "pause"
             };
@@ -563,110 +932,441 @@ namespace EasyTunnelInstaller
             catch { }
         }
 
-        private static GraphicsPath GetRoundedRect(Rectangle rect, int radius)
+        protected override void Dispose(bool disposing)
         {
-            GraphicsPath path = new GraphicsPath();
-            int diameter = radius * 2;
-            path.AddArc(rect.X, rect.Y, diameter, diameter, 180, 90);
-            path.AddArc(rect.Right - diameter, rect.Y, diameter, diameter, 270, 90);
-            path.AddArc(rect.Right - diameter, rect.Bottom - diameter, diameter, diameter, 0, 90);
-            path.AddArc(rect.X, rect.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
+            if (disposing)
+            {
+                if (appLogo != null)
+                {
+                    appLogo.Dispose();
+                    appLogo = null;
+                }
+            }
+            base.Dispose(disposing);
         }
     }
 
-    public class ModernButton : Control
+    internal enum WindowButtonKind
     {
-        private Color _normalColor = Color.FromArgb(59, 130, 246);
-        public Color NormalColor
-        {
-            get { return _normalColor; }
-            set { _normalColor = value; Invalidate(); }
-        }
+        Minimize,
+        Close
+    }
 
-        private Color _hoverColor = Color.FromArgb(37, 99, 235);
-        public Color HoverColor
-        {
-            get { return _hoverColor; }
-            set { _hoverColor = value; Invalidate(); }
-        }
-
-        private Color _textColor = Color.White;
-        public Color TextColor
-        {
-            get { return _textColor; }
-            set { _textColor = value; Invalidate(); }
-        }
-
-        private int _cornerRadius = 4;
-        public int CornerRadius
-        {
-            get { return _cornerRadius; }
-            set { _cornerRadius = value; Invalidate(); }
-        }
-
+    internal class ModernWindowButton : Control
+    {
+        private readonly WindowButtonKind kind;
+        private readonly float scale;
         private bool isHovered = false;
+        private bool isPressed = false;
 
-        public ModernButton()
+        public ModernWindowButton(WindowButtonKind kind, float scale)
         {
+            this.kind = kind;
+            this.scale = scale;
             SetStyle(ControlStyles.Selectable, false);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            this.BackColor = UiStyle.HeaderBg;
             this.Cursor = Cursors.Hand;
-            this.DoubleBuffered = true;
         }
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); isHovered = true; Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); isHovered = false; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); isHovered = false; isPressed = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); isPressed = true; Invalidate(); }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); isPressed = false; Invalidate(); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            Color bg = this.Enabled ? (isHovered ? HoverColor : NormalColor) : Color.FromArgb(44, 44, 44);
-
-            int r = _cornerRadius;
-            using (GraphicsPath path = new GraphicsPath())
+            using (SolidBrush parentBg = new SolidBrush(UiStyle.HeaderBg))
             {
-                path.AddArc(0, 0, r * 2, r * 2, 180, 90);
-                path.AddArc(this.Width - r * 2 - 1, 0, r * 2, r * 2, 270, 90);
-                path.AddArc(this.Width - r * 2 - 1, this.Height - r * 2 - 1, r * 2, r * 2, 0, 90);
-                path.AddArc(0, this.Height - r * 2 - 1, r * 2, r * 2, 90, 90);
-                path.CloseFigure();
+                g.FillRectangle(parentBg, this.ClientRectangle);
+            }
 
-                using (SolidBrush b = new SolidBrush(bg))
+            if (isHovered || isPressed)
+            {
+                Color hoverBg = kind == WindowButtonKind.Close
+                    ? (isPressed ? Color.FromArgb(185, 28, 28) : Color.FromArgb(220, 38, 38))
+                    : (isPressed ? Color.FromArgb(52, 52, 60) : Color.FromArgb(40, 40, 48));
+
+                Rectangle bgRect = new Rectangle(0, 0, this.Width - 1, this.Height - 1);
+                using (GraphicsPath path = UiStyle.CreateRoundedRect(bgRect, (int)Math.Round(6 * scale)))
+                using (SolidBrush b = new SolidBrush(hoverBg))
                 {
                     g.FillPath(b, path);
                 }
             }
 
-            TextRenderer.DrawText(g, this.Text, this.Font, this.ClientRectangle,
-                this.Enabled ? TextColor : Color.FromArgb(120, 120, 120),
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            Color fg = isHovered ? Color.White : Color.FromArgb(156, 163, 175);
+            float cx = this.Width / 2.0f;
+            float cy = this.Height / 2.0f;
+            float penW = Math.Max(1.25f, 1.35f * scale);
+
+            using (Pen pen = new Pen(fg, penW))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+
+                if (kind == WindowButtonKind.Minimize)
+                {
+                    float half = 4.5f * scale;
+                    g.DrawLine(pen, cx - half, cy, cx + half, cy);
+                }
+                else
+                {
+                    float half = 4.2f * scale;
+                    g.DrawLine(pen, cx - half, cy - half, cx + half, cy + half);
+                    g.DrawLine(pen, cx + half, cy - half, cx - half, cy + half);
+                }
+            }
+        }
+    }
+
+    internal class RoundedPanel : Panel
+    {
+        public Color FillColor { get; set; }
+        public Color BorderColor { get; set; }
+        public int CornerRadius { get; set; }
+
+        public RoundedPanel()
+        {
+            FillColor = UiStyle.CardBg;
+            BorderColor = UiStyle.Border;
+            CornerRadius = 8;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            using (SolidBrush clear = new SolidBrush(this.BackColor))
+            {
+                g.FillRectangle(clear, this.ClientRectangle);
+            }
+
+            Rectangle rect = new Rectangle(0, 0, this.Width - 1, this.Height - 1);
+            using (GraphicsPath path = UiStyle.CreateRoundedRect(rect, CornerRadius))
+            using (SolidBrush fill = new SolidBrush(FillColor))
+            {
+                g.FillPath(fill, path);
+                if (BorderColor != Color.Transparent && BorderColor.A > 0)
+                {
+                    using (Pen pen = new Pen(BorderColor, 1))
+                    {
+                        g.DrawPath(pen, path);
+                    }
+                }
+            }
+        }
+    }
+
+    internal enum BannerKind
+    {
+        Info,
+        Update,
+        Progress,
+        Success,
+        Error
+    }
+
+    internal class StatusBannerPanel : Control
+    {
+        private readonly float scale;
+        private BannerKind kind = BannerKind.Info;
+        private string title = "";
+        private string subtitle = "";
+        private int progress = 0;
+
+        public StatusBannerPanel(float scale)
+        {
+            this.scale = scale;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        private int S(int px) { return (int)Math.Round(px * scale); }
+
+        public void SetInfo(BannerKind kind, string title, string subtitle)
+        {
+            this.kind = kind;
+            this.title = title ?? "";
+            this.subtitle = subtitle ?? "";
+            Invalidate();
+        }
+
+        public void SetProgress(string statusText, int percent)
+        {
+            this.kind = BannerKind.Progress;
+            this.title = statusText ?? "";
+            this.progress = Math.Min(100, Math.Max(0, percent));
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            using (SolidBrush clear = new SolidBrush(this.BackColor))
+            {
+                g.FillRectangle(clear, this.ClientRectangle);
+            }
+
+            Color bg;
+            Color border;
+            Color accent;
+            Color titleColor;
+            Color subColor;
+
+            switch (kind)
+            {
+                case BannerKind.Update:
+                case BannerKind.Success:
+                    bg = Color.FromArgb(18, 36, 30);
+                    border = Color.FromArgb(30, 68, 56);
+                    accent = UiStyle.EmeraldBright;
+                    titleColor = Color.FromArgb(209, 250, 229);
+                    subColor = Color.FromArgb(134, 219, 184);
+                    break;
+                case BannerKind.Error:
+                    bg = Color.FromArgb(40, 22, 24);
+                    border = Color.FromArgb(84, 38, 42);
+                    accent = Color.FromArgb(248, 113, 113);
+                    titleColor = Color.FromArgb(254, 202, 202);
+                    subColor = Color.FromArgb(228, 148, 148);
+                    break;
+                case BannerKind.Progress:
+                    bg = Color.FromArgb(22, 26, 34);
+                    border = Color.FromArgb(40, 52, 72);
+                    accent = UiStyle.Primary;
+                    titleColor = UiStyle.TextMain;
+                    subColor = UiStyle.TextSub;
+                    break;
+                default:
+                    bg = Color.FromArgb(22, 26, 34);
+                    border = Color.FromArgb(38, 48, 66);
+                    accent = Color.FromArgb(96, 165, 250);
+                    titleColor = Color.FromArgb(224, 236, 255);
+                    subColor = Color.FromArgb(148, 168, 198);
+                    break;
+            }
+
+            Rectangle rect = new Rectangle(0, 0, this.Width - 1, this.Height - 1);
+            using (GraphicsPath path = UiStyle.CreateRoundedRect(rect, S(8)))
+            using (SolidBrush fill = new SolidBrush(bg))
+            using (Pen pen = new Pen(border, 1))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(pen, path);
+            }
+
+            int padX = S(14);
+            if (kind == BannerKind.Progress)
+            {
+                using (Font statusFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular))
+                using (Font pctFont = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+                {
+                    Rectangle textRect = new Rectangle(padX, S(10), this.Width - padX * 2 - S(48), S(20));
+                    TextRenderer.DrawText(
+                        g,
+                        title,
+                        statusFont,
+                        textRect,
+                        titleColor,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+                    Rectangle pctRect = new Rectangle(this.Width - padX - S(44), S(10), S(44), S(20));
+                    TextRenderer.DrawText(
+                        g,
+                        progress + "%",
+                        pctFont,
+                        pctRect,
+                        UiStyle.EmeraldBright,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+
+                int barH = S(6);
+                Rectangle trackRect = new Rectangle(padX, this.Height - S(16), this.Width - padX * 2, barH);
+                using (GraphicsPath trackPath = UiStyle.CreateRoundedRect(trackRect, barH / 2))
+                using (SolidBrush trackBrush = new SolidBrush(Color.FromArgb(36, 44, 58)))
+                {
+                    g.FillPath(trackBrush, trackPath);
+                }
+
+                if (progress > 0)
+                {
+                    int fillW = Math.Max(barH, (int)Math.Round(trackRect.Width * (progress / 100.0)));
+                    Rectangle fillRect = new Rectangle(trackRect.X, trackRect.Y, Math.Min(trackRect.Width, fillW), barH);
+                    using (GraphicsPath fillPath = UiStyle.CreateRoundedRect(fillRect, barH / 2))
+                    using (LinearGradientBrush barBrush = new LinearGradientBrush(
+                        trackRect,
+                        UiStyle.Primary,
+                        UiStyle.EmeraldBright,
+                        LinearGradientMode.Horizontal))
+                    {
+                        g.FillPath(barBrush, fillPath);
+                    }
+                }
+                return;
+            }
+
+            // 左侧状态点
+            int dotSize = S(8);
+            Rectangle dotRect = new Rectangle(padX, S(15), dotSize, dotSize);
+            using (SolidBrush halo = new SolidBrush(Color.FromArgb(45, accent)))
+            {
+                g.FillEllipse(halo, dotRect.X - S(3), dotRect.Y - S(3), dotSize + S(6), dotSize + S(6));
+            }
+            using (SolidBrush dotBrush = new SolidBrush(accent))
+            {
+                g.FillEllipse(dotBrush, dotRect);
+            }
+
+            int contentX = padX + dotSize + S(12);
+            int contentW = this.Width - contentX - padX;
+            using (Font titleFont = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold))
+            using (Font subFont = new Font("Microsoft YaHei UI", 8.1f, FontStyle.Regular))
+            {
+                Rectangle tRect = new Rectangle(contentX, S(10), contentW, S(19));
+                TextRenderer.DrawText(
+                    g,
+                    title,
+                    titleFont,
+                    tRect,
+                    titleColor,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+                Rectangle sRect = new Rectangle(contentX, S(31), contentW, S(18));
+                TextRenderer.DrawText(
+                    g,
+                    subtitle,
+                    subFont,
+                    sRect,
+                    subColor,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            }
+        }
+    }
+
+    public class ModernButton : Control
+    {
+        private readonly float scale;
+        private Color _normalColor = UiStyle.Primary;
+        private Color _hoverColor = UiStyle.PrimaryHover;
+        private Color _pressedColor = UiStyle.PrimaryPressed;
+        private Color _borderColor = Color.Transparent;
+        private Color _textColor = Color.White;
+        private int _cornerRadius = 6;
+        private bool isHovered = false;
+        private bool isPressed = false;
+
+        public Color NormalColor { get { return _normalColor; } set { _normalColor = value; Invalidate(); } }
+        public Color HoverColor { get { return _hoverColor; } set { _hoverColor = value; Invalidate(); } }
+        public Color PressedColor { get { return _pressedColor; } set { _pressedColor = value; Invalidate(); } }
+        public Color BorderColor { get { return _borderColor; } set { _borderColor = value; Invalidate(); } }
+        public Color TextColor { get { return _textColor; } set { _textColor = value; Invalidate(); } }
+        public int CornerRadius { get { return _cornerRadius; } set { _cornerRadius = value; Invalidate(); } }
+
+        public ModernButton(float scale)
+        {
+            this.scale = scale;
+            SetStyle(ControlStyles.Selectable, false);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            this.Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); isHovered = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); isHovered = false; isPressed = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) { isPressed = true; Invalidate(); } }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); isPressed = false; Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            using (SolidBrush clear = new SolidBrush(this.BackColor))
+            {
+                g.FillRectangle(clear, this.ClientRectangle);
+            }
+
+            Color bg;
+            if (!this.Enabled)
+            {
+                bg = Color.FromArgb(40, 40, 46);
+            }
+            else if (isPressed)
+            {
+                bg = _pressedColor;
+            }
+            else if (isHovered)
+            {
+                bg = _hoverColor;
+            }
+            else
+            {
+                bg = _normalColor;
+            }
+
+            Rectangle rect = new Rectangle(0, 0, this.Width - 1, this.Height - 1);
+            using (GraphicsPath path = UiStyle.CreateRoundedRect(rect, _cornerRadius))
+            using (SolidBrush fill = new SolidBrush(bg))
+            {
+                g.FillPath(fill, path);
+                if (_borderColor != Color.Transparent && _borderColor.A > 0)
+                {
+                    using (Pen pen = new Pen(this.Enabled ? _borderColor : Color.FromArgb(52, 52, 58), 1))
+                    {
+                        g.DrawPath(pen, path);
+                    }
+                }
+            }
+
+            TextRenderer.DrawText(
+                g,
+                this.Text,
+                this.Font,
+                this.ClientRectangle,
+                this.Enabled ? _textColor : Color.FromArgb(115, 115, 125),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
     }
 
     public class ModernCheckBox : Control
     {
+        private readonly float scale;
         private bool _checked = false;
+        private bool isHovered = false;
+
         public bool Checked
         {
             get { return _checked; }
             set { _checked = value; Invalidate(); }
         }
 
-        public ModernCheckBox()
+        public ModernCheckBox(float scale)
         {
-            this.Size = new Size(280, 22);
+            this.scale = scale;
+            SetStyle(ControlStyles.Selectable, false);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             this.Cursor = Cursors.Hand;
-            this.DoubleBuffered = true;
         }
+
+        private int S(int px) { return (int)Math.Round(px * scale); }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); isHovered = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); isHovered = false; Invalidate(); }
 
         protected override void OnClick(EventArgs e)
         {
-            Checked = !Checked;
-            base.OnClick(e);
+            if (this.Enabled)
+            {
+                Checked = !Checked;
+                base.OnClick(e);
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -674,81 +1374,70 @@ namespace EasyTunnelInstaller
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            Rectangle boxRect = new Rectangle(0, 3, 15, 15);
-
-            if (_checked)
+            using (SolidBrush clear = new SolidBrush(this.BackColor))
             {
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(59, 130, 246)))
-                using (GraphicsPath p = new GraphicsPath())
-                {
-                    int r = 3;
-                    p.AddArc(boxRect.X, boxRect.Y, r * 2, r * 2, 180, 90);
-                    p.AddArc(boxRect.Right - r * 2, boxRect.Y, r * 2, r * 2, 270, 90);
-                    p.AddArc(boxRect.Right - r * 2, boxRect.Bottom - r * 2, r * 2, r * 2, 0, 90);
-                    p.AddArc(boxRect.X, boxRect.Bottom - r * 2, r * 2, r * 2, 90, 90);
-                    p.CloseFigure();
-                    g.FillPath(bg, p);
-                }
-
-                using (Pen checkPen = new Pen(Color.White, 1.8f))
-                {
-                    g.DrawLines(checkPen, new Point[] {
-                        new Point(boxRect.X + 3, boxRect.Y + 7),
-                        new Point(boxRect.X + 6, boxRect.Y + 11),
-                        new Point(boxRect.X + 12, boxRect.Y + 4)
-                    });
-                }
-            }
-            else
-            {
-                using (Pen border = new Pen(Color.FromArgb(60, 60, 60), 1.2f))
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(16, 16, 16)))
-                {
-                    g.FillRectangle(bg, boxRect);
-                    g.DrawRectangle(border, boxRect);
-                }
+                g.FillRectangle(clear, this.ClientRectangle);
             }
 
-            using (Font f = new Font("Segoe UI", 8.8f))
-            using (SolidBrush textBrush = new SolidBrush(Color.FromArgb(220, 220, 220)))
+            int boxSize = S(16);
+            int boxY = (this.Height - boxSize) / 2;
+            Rectangle boxRect = new Rectangle(0, boxY, boxSize, boxSize);
+            int radius = S(4);
+
+            using (GraphicsPath boxPath = UiStyle.CreateRoundedRect(boxRect, radius))
             {
-                g.DrawString(this.Text, f, textBrush, new PointF(22, 2));
-            }
-        }
-    }
-
-    public class ModernProgressBar : Control
-    {
-        private int _value = 0;
-        public int Value
-        {
-            get { return _value; }
-            set { _value = Math.Min(100, Math.Max(0, value)); Invalidate(); }
-        }
-
-        public ModernProgressBar()
-        {
-            this.Size = new Size(300, 4);
-            this.DoubleBuffered = true;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(32, 32, 32)))
-            {
-                g.FillRectangle(bg, 0, 0, this.Width, this.Height);
-            }
-
-            if (_value > 0)
-            {
-                int w = (int)((double)_value / 100 * this.Width);
-                using (SolidBrush fg = new SolidBrush(Color.FromArgb(16, 185, 129)))
+                if (_checked)
                 {
-                    g.FillRectangle(fg, 0, 0, w, this.Height);
+                    Color fillCol = !this.Enabled
+                        ? Color.FromArgb(52, 74, 112)
+                        : (isHovered ? UiStyle.PrimaryHover : UiStyle.Primary);
+
+                    using (SolidBrush bg = new SolidBrush(fillCol))
+                    {
+                        g.FillPath(bg, boxPath);
+                    }
+
+                    using (Pen checkPen = new Pen(Color.White, Math.Max(1.6f, 1.8f * scale)))
+                    {
+                        checkPen.StartCap = LineCap.Round;
+                        checkPen.EndCap = LineCap.Round;
+                        checkPen.LineJoin = LineJoin.Round;
+
+                        PointF[] pts = new PointF[]
+                        {
+                            new PointF(boxRect.X + boxSize * 0.23f, boxRect.Y + boxSize * 0.52f),
+                            new PointF(boxRect.X + boxSize * 0.43f, boxRect.Y + boxSize * 0.72f),
+                            new PointF(boxRect.X + boxSize * 0.78f, boxRect.Y + boxSize * 0.30f)
+                        };
+                        g.DrawLines(checkPen, pts);
+                    }
                 }
+                else
+                {
+                    Color borderCol = isHovered ? UiStyle.TextSub : UiStyle.BorderLight;
+                    using (SolidBrush bg = new SolidBrush(UiStyle.InputBg))
+                    using (Pen border = new Pen(borderCol, 1))
+                    {
+                        g.FillPath(bg, boxPath);
+                        g.DrawPath(border, boxPath);
+                    }
+                }
+            }
+
+            using (Font f = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular))
+            {
+                Rectangle textRect = new Rectangle(boxSize + S(10), 0, this.Width - boxSize - S(10), this.Height);
+                Color textCol = this.Enabled
+                    ? (isHovered ? Color.White : Color.FromArgb(228, 228, 231))
+                    : UiStyle.TextMuted;
+
+                TextRenderer.DrawText(
+                    g,
+                    this.Text,
+                    f,
+                    textRect,
+                    textCol,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
         }
     }

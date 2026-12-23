@@ -256,10 +256,21 @@ class TunnelProvider extends ChangeNotifier {
       final zones = await api.listZones();
       cloudflareZones = zones;
 
-      String accountId = settings.cloudflareAccountId.trim();
-      if (accountId.isEmpty && zones.isNotEmpty) {
-        accountId = zones.first.accountId;
-        settings.cloudflareAccountId = accountId;
+      final tokenChanged =
+          effectiveToken != settings.cloudflareApiToken.trim();
+      String accountId =
+          tokenChanged ? '' : settings.cloudflareAccountId.trim();
+      if (zones.isNotEmpty) {
+        final accountStillValid = accountId.isNotEmpty &&
+            zones.any((z) => z.accountId == accountId);
+        if (!accountStillValid) {
+          accountId = zones.first.accountId;
+          settings.cloudflareAccountId = accountId;
+        }
+      } else if (tokenChanged) {
+        settings.cloudflareAccountId = '';
+        cloudflareTunnels = [];
+        hasSyncedCloudflareTunnels = false;
       }
 
       // 2. 获取 Tunnel 列表用于展示、选择与有效性校验，但不覆盖已保存的绑定。
@@ -320,6 +331,8 @@ class TunnelProvider extends ChangeNotifier {
     final api = _cfApiFactory(token);
     String? createdTunnelId;
     String? createdDnsRecordId;
+    var boundExistingRoute = false;
+    var dnsUpserted = false;
     TunnelModel? addedModel;
 
     try {
@@ -384,6 +397,7 @@ class TunnelProvider extends ChangeNotifier {
           localPort: targetPort,
           replaceAll: false,
         );
+        boundExistingRoute = true;
       }
 
       final dnsId = await api.upsertDnsCnameRecord(
@@ -393,6 +407,7 @@ class TunnelProvider extends ChangeNotifier {
         allowOverwrite: allowOverwriteDns,
       );
       createdDnsRecordId = dnsId;
+      dnsUpserted = true;
 
       final model = TunnelModel(
         id: recordId,
@@ -408,6 +423,8 @@ class TunnelProvider extends ChangeNotifier {
         zoneId: zoneId,
         dnsRecordId: dnsId.isEmpty ? null : dnsId,
         managedByApp: managed,
+        bindingMode: managed ? 'dedicated' : 'existing',
+        ownerDeviceId: managed ? deviceId : null,
       );
 
       tunnels.add(model);
@@ -437,9 +454,11 @@ class TunnelProvider extends ChangeNotifier {
             createdDnsRecordId.isNotEmpty &&
             !allowOverwriteDns) {
           try {
-            await api.deleteDnsRecord(
+            await api.deleteDnsRecordIfTargetsTunnel(
               zoneId: zoneId,
               recordId: createdDnsRecordId,
+              expectedTunnelId: createdTunnelId,
+              expectedHostname: normalizedHost,
             );
           } catch (_) {}
         }
@@ -448,6 +467,14 @@ class TunnelProvider extends ChangeNotifier {
             accountId: accountId,
             tunnelId: createdTunnelId,
             cascade: true,
+          );
+        } catch (_) {}
+      } else if (boundExistingRoute && !dnsUpserted && useExisting) {
+        try {
+          await api.removeTunnelRoute(
+            accountId: accountId,
+            tunnelId: trimmedExistingId,
+            hostname: normalizedHost,
           );
         } catch (_) {}
       }
@@ -515,31 +542,54 @@ class TunnelProvider extends ChangeNotifier {
           }
         }
 
+        // 始终采用读-改-写（replaceAll: false），避免其他记录复用此 Tunnel 时被误清空规则。
         await api.bindTunnelRoute(
           accountId: settings.cloudflareAccountId.trim(),
           tunnelId: next.cloudflareTunnelId!,
           hostname: newDomain,
           localPort: next.targetPort,
-          replaceAll: next.managedByApp,
+          replaceAll: false,
           previousHostname: domainChanged ? oldDomain : null,
         );
 
         if (domainChanged) {
-          final newDnsId = await api.upsertDnsCnameRecord(
-            zoneId: targetZoneId,
-            hostname: newDomain,
-            tunnelId: next.cloudflareTunnelId!,
-            allowOverwrite: allowOverwriteDns,
-          );
+          late final String newDnsId;
+          try {
+            newDnsId = await api.upsertDnsCnameRecord(
+              zoneId: targetZoneId,
+              hostname: newDomain,
+              tunnelId: next.cloudflareTunnelId!,
+              allowOverwrite: allowOverwriteDns,
+            );
+          } catch (_) {
+            // DNS 写入失败时尽力回滚刚刚变更的 Ingress，避免远端与本地脱节。
+            if (oldDomain.isNotEmpty) {
+              try {
+                await api.bindTunnelRoute(
+                  accountId: settings.cloudflareAccountId.trim(),
+                  tunnelId: next.cloudflareTunnelId!,
+                  hostname: oldDomain,
+                  localPort: existing.targetPort,
+                  replaceAll: false,
+                  previousHostname: newDomain,
+                );
+              } catch (_) {}
+            }
+            rethrow;
+          }
           if (existing.managedByApp &&
               existing.zoneId != null &&
               existing.zoneId!.isNotEmpty &&
               existing.dnsRecordId != null &&
-              existing.dnsRecordId!.isNotEmpty) {
+              existing.dnsRecordId!.isNotEmpty &&
+              existing.cloudflareTunnelId != null &&
+              existing.cloudflareTunnelId!.isNotEmpty) {
             try {
-              await api.deleteDnsRecord(
+              await api.deleteDnsRecordIfTargetsTunnel(
                 zoneId: existing.zoneId!,
                 recordId: existing.dnsRecordId!,
+                expectedTunnelId: existing.cloudflareTunnelId!,
+                expectedHostname: oldDomain.isEmpty ? null : oldDomain,
               );
             } catch (_) {}
           }
@@ -564,6 +614,17 @@ class TunnelProvider extends ChangeNotifier {
     await _persist();
     notifyListeners();
     unawaited(_inspectOne(next));
+
+    // 对依赖本地命令行参数的运行中隧道，端口/域名/Token 变更后自动重启使其立即生效。
+    final tokenChanged = (existing.token ?? '') != (next.token ?? '');
+    final needsProcessRestart = existing.status == TunnelStatus.running &&
+        (tokenChanged ||
+            (next.mode == 'quick' && portChanged) ||
+            (next.provider == 'ngrok' && (portChanged || domainChanged)));
+    if (needsProcessRestart) {
+      await stopTunnel(next.id);
+      await startTunnel(next.id);
+    }
   }
 
   /// 将旧版共享 Tunnel 穿透记录迁移为专属独立 Cloudflare Tunnel。
@@ -603,6 +664,7 @@ class TunnelProvider extends ChangeNotifier {
 
     final api = _cfApiFactory(settings.cloudflareApiToken.trim());
     String? createdTunnelId;
+    var dnsSwitched = false;
 
     try {
       // 1. 迁移前先做 DNS 冲突检查（旧域名通常指向旧共享 Tunnel，需用户显式确认切换）
@@ -620,11 +682,8 @@ class TunnelProvider extends ChangeNotifier {
         }
       }
 
+      // 2. 先保持旧隧道运行，完成新独立 Tunnel 创建、Ingress 配置与 DNS 切换，避免服务提前中断。
       final wasRunning = t.status == TunnelStatus.running;
-      if (t.status != TunnelStatus.stopped) {
-        await stopTunnel(id);
-      }
-
       final cfName = buildManagedTunnelName(t.id);
       final created = await api.createTunnel(
         accountId: settings.cloudflareAccountId.trim(),
@@ -646,6 +705,7 @@ class TunnelProvider extends ChangeNotifier {
         tunnelId: created.id,
         allowOverwrite: allowOverwriteDns,
       );
+      dnsSwitched = true;
 
       t.cloudflareTunnelId = created.id;
       t.cloudflareTunnelName = created.name;
@@ -653,6 +713,8 @@ class TunnelProvider extends ChangeNotifier {
       t.zoneId = targetZoneId;
       t.dnsRecordId = dnsId.isEmpty ? null : dnsId;
       t.managedByApp = true;
+      t.bindingMode = 'dedicated';
+      t.ownerDeviceId = deviceId;
 
       if (!cloudflareTunnels.any((ct) => ct.id == created.id)) {
         cloudflareTunnels = [
@@ -668,11 +730,17 @@ class TunnelProvider extends ChangeNotifier {
       await _persist();
       notifyListeners();
 
-      if (wasRunning) {
-        unawaited(startTunnel(id));
+      // 3. 新配置持久化后再平滑切换本地进程。
+      if (wasRunning || t.status != TunnelStatus.stopped) {
+        await stopTunnel(id);
+        if (wasRunning) {
+          unawaited(startTunnel(id));
+        }
       }
     } catch (_) {
-      if (createdTunnelId != null) {
+      // 若 DNS 尚未切换，安全回滚删除新建 Tunnel；
+      // 若 DNS 已切换成功但仅本地保存失败，绝不删除已被 DNS 指向的新 Tunnel，避免造成公网黑洞。
+      if (createdTunnelId != null && !dnsSwitched) {
         cloudflareTunnels.removeWhere((ct) => ct.id == createdTunnelId);
         try {
           await api.deleteTunnel(
@@ -795,21 +863,27 @@ class TunnelProvider extends ChangeNotifier {
       }
       final api = _cfApiFactory(settings.cloudflareApiToken.trim());
       try {
-        if (t.zoneId != null &&
-            t.zoneId!.isNotEmpty &&
-            t.dnsRecordId != null &&
-            t.dnsRecordId!.isNotEmpty) {
-          await api.deleteDnsRecord(
-            zoneId: t.zoneId!,
-            recordId: t.dnsRecordId!,
-          );
-        }
+        // 先删 Tunnel 再校验并删除 DNS：避免删完 DNS 后 Tunnel 删除失败造成状态撕裂，
+        // 且删除 DNS 前二次校验记录仍指向当前 Tunnel，绝不误删已被其他设备覆盖的新解析。
         await api.deleteTunnel(
           accountId: settings.cloudflareAccountId.trim(),
           tunnelId: t.cloudflareTunnelId!,
           cascade: true,
         );
         cloudflareTunnels.removeWhere((ct) => ct.id == t.cloudflareTunnelId);
+        if (t.zoneId != null &&
+            t.zoneId!.isNotEmpty &&
+            t.dnsRecordId != null &&
+            t.dnsRecordId!.isNotEmpty) {
+          try {
+            await api.deleteDnsRecordIfTargetsTunnel(
+              zoneId: t.zoneId!,
+              recordId: t.dnsRecordId!,
+              expectedTunnelId: t.cloudflareTunnelId!,
+              expectedHostname: t.customDomain,
+            );
+          } catch (_) {}
+        }
       } finally {
         api.close();
       }
@@ -885,7 +959,11 @@ class TunnelProvider extends ChangeNotifier {
     return null;
   }
 
-  Future<TunnelStats?> _fetchNgrokStats(String baseUrl) async {
+  Future<TunnelStats?> _fetchNgrokStats(
+    String baseUrl, {
+    String? expectedPublicUrl,
+    int? expectedPort,
+  }) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 1);
     try {
       final tunnelsReq =
@@ -908,7 +986,12 @@ class TunnelProvider extends ChangeNotifier {
         }
       } catch (_) {}
 
-      return parseNgrokMetrics(tunnelsJson, requestsJson);
+      return parseNgrokMetrics(
+        tunnelsJson,
+        requestsJson,
+        expectedPublicUrl,
+        expectedPort,
+      );
     } catch (_) {
     } finally {
       client.close();
@@ -937,13 +1020,30 @@ class TunnelProvider extends ChangeNotifier {
           }
         }
       } else if (t.provider == 'ngrok') {
+        final claimedByOthers = <String>{
+          for (final other in tunnels)
+            if (other.id != t.id &&
+                other.provider == 'ngrok' &&
+                other.status == TunnelStatus.running &&
+                other.metricsUrl != null &&
+                other.metricsUrl!.isNotEmpty)
+              other.metricsUrl!,
+        };
         final endpoints = <String>[
-          if (t.metricsUrl != null) t.metricsUrl!,
-          'http://127.0.0.1:4040',
-          'http://127.0.0.1:4041',
+          if (t.metricsUrl != null && t.metricsUrl!.isNotEmpty) t.metricsUrl!,
+          for (final fallback in const [
+            'http://127.0.0.1:4040',
+            'http://127.0.0.1:4041',
+          ])
+            if (fallback != t.metricsUrl && !claimedByOthers.contains(fallback))
+              fallback,
         ];
         for (final base in endpoints) {
-          stats = await _fetchNgrokStats(base);
+          stats = await _fetchNgrokStats(
+            base,
+            expectedPublicUrl: t.publicUrl,
+            expectedPort: t.targetPort,
+          );
           if (stats != null) {
             t.metricsUrl = base;
             break;
@@ -1079,6 +1179,10 @@ class TunnelProvider extends ChangeNotifier {
   }
 
   Future<void> startTunnel(String id, {bool isRetry = false}) {
+    final inFlight = _inFlightStarts[id];
+    if (inFlight != null) {
+      return inFlight;
+    }
     final current = tunnelById(id);
     if (current == null ||
         current.status == TunnelStatus.running ||
@@ -1101,15 +1205,7 @@ class TunnelProvider extends ChangeNotifier {
         t.status == TunnelStatus.starting) {
       return;
     }
-    if (!isRetry) {
-      _manualStop.remove(id);
-      _retryCount[id] = 0;
-      await portMonitor.killOrphanTunnels(
-        port: t.targetPort,
-        managedBinDir: _managedBinDir,
-        excludePids: _activePids,
-      );
-    }
+    // 在任何 await 之前立即切换为 starting，防止双击或并发调用拉起重复子进程。
     t.status = TunnelStatus.starting;
     t.publicUrl = null;
     t.lastError = null;
@@ -1121,7 +1217,28 @@ class TunnelProvider extends ChangeNotifier {
     _lastSeenCounts.remove(t.id);
     _lastSeenSuccess.remove(t.id);
     _metricsLive.remove(t.id);
+    if (!isRetry) {
+      _manualStop.remove(id);
+      _retryCount[id] = 0;
+    }
     notifyListeners();
+
+    if (!isRetry) {
+      await portMonitor.killOrphanTunnels(
+        port: t.targetPort,
+        managedBinDir: _managedBinDir,
+        excludePids: _activePids,
+      );
+      if (_manualStop.contains(id) || tunnelById(id) == null) {
+        final current = tunnelById(id);
+        if (current != null) {
+          current.status = TunnelStatus.stopped;
+          current.processPid = null;
+        }
+        notifyListeners();
+        return;
+      }
+    }
 
     var resolvedToken = '';
     int? metricsPort;
@@ -1314,7 +1431,15 @@ class TunnelProvider extends ChangeNotifier {
     final t = tunnelById(id);
     final pid = t?.processPid;
     if (pid != null) {
-      await engine.stop(pid);
+      final stopped = await engine.stop(pid);
+      if (!stopped) {
+        if (t != null) {
+          t.status = TunnelStatus.error;
+          t.lastError = '无法终止隧道进程 (PID $pid)，请检查权限或手动结束';
+        }
+        notifyListeners();
+        return;
+      }
     }
     _processes.remove(id);
     _allocatedMetricsPorts.remove(id);

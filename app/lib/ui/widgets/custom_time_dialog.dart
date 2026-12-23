@@ -34,6 +34,30 @@ class _CustomTimeDialogState extends State<CustomTimeDialog> {
   late final TextEditingController _endCtrl;
   late DateTime _start;
   late DateTime _end;
+  String? _errorText;
+
+  /// 解析 `yyyy-MM-dd HH:mm` 格式的时间字符串，校验日期各字段有效。
+  static DateTime? parseDateInput(String raw) {
+    final m = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2})$')
+        .firstMatch(raw.trim());
+    if (m == null) return null;
+    final y = int.tryParse(m.group(1)!);
+    final mo = int.tryParse(m.group(2)!);
+    final d = int.tryParse(m.group(3)!);
+    final h = int.tryParse(m.group(4)!);
+    final mi = int.tryParse(m.group(5)!);
+    if (y == null || mo == null || d == null || h == null || mi == null) {
+      return null;
+    }
+    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59) {
+      return null;
+    }
+    final dt = DateTime(y, mo, d, h, mi);
+    if (dt.year != y || dt.month != mo || dt.day != d || dt.hour != h || dt.minute != mi) {
+      return null;
+    }
+    return dt;
+  }
 
   @override
   void initState() {
@@ -184,6 +208,14 @@ class _CustomTimeDialogState extends State<CustomTimeDialog> {
               ],
             ),
 
+            if (_errorText != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _errorText!,
+                style: const TextStyle(fontSize: 10.5, color: AppColors.red),
+              ),
+            ],
+
             const SizedBox(height: 12),
 
             // 应用按钮
@@ -191,6 +223,18 @@ class _CustomTimeDialogState extends State<CustomTimeDialog> {
               alignment: Alignment.centerRight,
               child: InkWell(
                 onTap: () {
+                  final parsedStart = parseDateInput(_startCtrl.text);
+                  final parsedEnd = parseDateInput(_endCtrl.text);
+                  if (parsedStart == null || parsedEnd == null) {
+                    setState(() => _errorText = '时间格式无效，请使用 yyyy-MM-dd HH:mm');
+                    return;
+                  }
+                  if (!parsedEnd.isAfter(parsedStart)) {
+                    setState(() => _errorText = '结束时间必须晚于开始时间');
+                    return;
+                  }
+                  _start = parsedStart;
+                  _end = parsedEnd;
                   widget.onSelected(TimeRangeOption.custom, _start, _end);
                   Navigator.pop(context);
                 },

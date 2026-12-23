@@ -56,35 +56,38 @@ class _ActivityChartState extends State<ActivityChart> {
                   return Stack(
                     clipBehavior: Clip.none,
                     children: [
-                      // 黄色平均虚线
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        top: 56,
-                        child: Row(
-                          children: [
-                            const Text(
-                              '平均',
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.amber,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: CustomPaint(
-                                painter: _DashedLinePainter(
-                                  color: AppColors.amber.withValues(alpha: 0.75),
-                                  dashWidth: 4,
-                                  dashSpace: 3,
+                      // 黄色平均虚线（仅在存在真实数据时按真实平均值比例定位）
+                      if (config.maxCount > 0)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: ((config.avgRatio * 96.0) - 6.0)
+                              .clamp(2.0, 92.0),
+                          child: Row(
+                            children: [
+                              Text(
+                                '平均 ${config.avgValue >= 10 ? config.avgValue.toStringAsFixed(0) : config.avgValue.toStringAsFixed(1)}',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.amber,
                                 ),
-                                child: const SizedBox(height: 1),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: CustomPaint(
+                                  painter: _DashedLinePainter(
+                                    color:
+                                        AppColors.amber.withValues(alpha: 0.75),
+                                    dashWidth: 4,
+                                    dashSpace: 3,
+                                  ),
+                                  child: const SizedBox(height: 1),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
 
                       // 等高背景槽与动态真实生长柱
                       Positioned.fill(
@@ -94,14 +97,21 @@ class _ActivityChartState extends State<ActivityChart> {
                             final fillRatio = config.fills[i] ?? 0.0;
                             final hasData = fillRatio > 0.0;
                             final isHovered = _hoveredIndex == i;
+                            final totalReqs = config.counts[i] ?? 0;
+                            final successReqs =
+                                (config.successes[i] ?? 0).clamp(0, totalReqs);
+                            final errorReqs =
+                                (totalReqs - successReqs).clamp(0, totalReqs);
 
                             return Expanded(
                               child: MouseRegion(
                                 cursor: SystemMouseCursors.click,
-                                onEnter: (_) => setState(() => _hoveredIndex = i),
+                                onEnter: (_) =>
+                                    setState(() => _hoveredIndex = i),
                                 child: Container(
                                   color: Colors.transparent,
-                                  padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 1.5),
                                   child: Align(
                                     alignment: Alignment.bottomCenter,
                                     child: Container(
@@ -110,38 +120,66 @@ class _ActivityChartState extends State<ActivityChart> {
                                         color: isHovered
                                             ? const Color(0xFF333333)
                                             : AppColors.slotGray,
-                                        borderRadius: const BorderRadius.vertical(
-                                            top: Radius.circular(1.5)),
+                                        borderRadius:
+                                            const BorderRadius.vertical(
+                                                top: Radius.circular(1.5)),
                                       ),
                                       child: Align(
                                         alignment: Alignment.bottomCenter,
                                         child: AnimatedFractionallySizedBox(
-                                          duration: const Duration(milliseconds: 260),
+                                          duration:
+                                              const Duration(milliseconds: 260),
                                           curve: Curves.easeOutCubic,
-                                          heightFactor: hasData ? fillRatio : 0.0,
+                                          heightFactor:
+                                              hasData ? fillRatio : 0.0,
                                           child: hasData
                                               ? Column(
                                                   children: [
-                                                    Expanded(
-                                                      flex: 80,
-                                                      child: Container(
-                                                        decoration: BoxDecoration(
-                                                          color: isHovered
-                                                              ? AppColors.greenBright
-                                                              : AppColors.green,
-                                                          borderRadius: const BorderRadius.vertical(
-                                                              top: Radius.circular(1.5)),
+                                                    if (successReqs > 0)
+                                                      Expanded(
+                                                        flex: successReqs,
+                                                        child: Container(
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: isHovered
+                                                                ? AppColors
+                                                                    .greenBright
+                                                                : AppColors
+                                                                    .green,
+                                                            borderRadius:
+                                                                const BorderRadius
+                                                                    .vertical(
+                                                                    top: Radius
+                                                                        .circular(
+                                                                            1.5)),
+                                                          ),
                                                         ),
                                                       ),
-                                                    ),
-                                                    Expanded(
-                                                      flex: 20,
-                                                      child: Container(
-                                                        color: isHovered
-                                                            ? AppColors.blueLight
-                                                            : AppColors.blue,
+                                                    if (errorReqs > 0)
+                                                      Expanded(
+                                                        flex: errorReqs,
+                                                        child: Container(
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: isHovered
+                                                                ? AppColors
+                                                                    .amber
+                                                                : AppColors.red
+                                                                    .withValues(
+                                                                        alpha:
+                                                                            0.85),
+                                                            borderRadius: successReqs ==
+                                                                    0
+                                                                ? const BorderRadius
+                                                                    .vertical(
+                                                                    top: Radius
+                                                                        .circular(
+                                                                            1.5))
+                                                                : BorderRadius
+                                                                    .zero,
+                                                          ),
+                                                        ),
                                                       ),
-                                                    ),
                                                   ],
                                                 )
                                               : null,
@@ -422,6 +460,11 @@ class _ActivityChartState extends State<ActivityChart> {
       labels = ticks;
     }
 
+    final totalSum = counts.values.fold<int>(0, (acc, v) => acc + v);
+    final avgValue = slotCount > 0 ? totalSum / slotCount : 0.0;
+    final avgRatio =
+        maxCount > 0 ? (avgValue / maxCount).clamp(0.0, 1.0) : 0.0;
+
     return _ChartConfig(
       totalSlots: slotCount,
       fills: fills,
@@ -429,6 +472,9 @@ class _ActivityChartState extends State<ActivityChart> {
       successes: successes,
       labels: labels,
       slotTitles: slotTitles,
+      maxCount: maxCount,
+      avgValue: avgValue,
+      avgRatio: avgRatio,
     );
   }
 }
@@ -440,6 +486,9 @@ class _ChartConfig {
   final Map<int, int> successes;
   final List<String> labels;
   final List<String> slotTitles;
+  final int maxCount;
+  final double avgValue;
+  final double avgRatio;
 
   _ChartConfig({
     required this.totalSlots,
@@ -448,6 +497,9 @@ class _ChartConfig {
     required this.successes,
     required this.labels,
     required this.slotTitles,
+    required this.maxCount,
+    required this.avgValue,
+    required this.avgRatio,
   });
 }
 

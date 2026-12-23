@@ -204,26 +204,57 @@ class CloudflareApiService {
     }
   }
 
-  /// 获取当前账号下所有激活的托管主域名 (Zones)
+  /// 获取当前账号下所有激活的托管主域名 (Zones)，自动翻页拉取全部结果
   Future<List<CloudflareZone>> listZones() async {
-    final res = await _request('GET', '/zones?status=active&per_page=50');
-    final list = (res['result'] as List?) ?? [];
-    return list
-        .map((e) => CloudflareZone.fromJson(e as Map<String, dynamic>))
-        .toList();
+    const perPage = 50;
+    const maxPages = 50;
+    final zones = <CloudflareZone>[];
+    for (var page = 1; page <= maxPages; page++) {
+      final res = await _request(
+          'GET', '/zones?status=active&per_page=$perPage&page=$page');
+      final list = (res['result'] as List?) ?? [];
+      zones.addAll(
+        list.map((e) => CloudflareZone.fromJson(e as Map<String, dynamic>)),
+      );
+      final resultInfo = res['result_info'] as Map<String, dynamic>?;
+      final totalPages = (resultInfo?['total_pages'] as num?)?.toInt();
+      if (totalPages != null) {
+        if (page >= totalPages) break;
+      } else if (list.length < perPage) {
+        break;
+      }
+    }
+    return zones;
   }
 
-  /// 获取指定账户下的 Tunnel 列表
+  /// 获取指定账户下的 Tunnel 列表，自动翻页拉取全部结果
   Future<List<CloudflareTunnelSummary>> listTunnels(String accountId) async {
-    final res = await _request(
-        'GET', '/accounts/$accountId/cfd_tunnel?is_deleted=false&per_page=50');
-    final list = (res['result'] as List?) ?? [];
-    return list
-        .map((e) => CloudflareTunnelSummary.fromJson(e as Map<String, dynamic>))
-        .toList();
+    const perPage = 50;
+    const maxPages = 50;
+    final tunnels = <CloudflareTunnelSummary>[];
+    for (var page = 1; page <= maxPages; page++) {
+      final res = await _request(
+        'GET',
+        '/accounts/$accountId/cfd_tunnel?is_deleted=false&per_page=$perPage&page=$page',
+      );
+      final list = (res['result'] as List?) ?? [];
+      tunnels.addAll(
+        list.map(
+            (e) => CloudflareTunnelSummary.fromJson(e as Map<String, dynamic>)),
+      );
+      final resultInfo = res['result_info'] as Map<String, dynamic>?;
+      final totalPages = (resultInfo?['total_pages'] as num?)?.toInt();
+      if (totalPages != null) {
+        if (page >= totalPages) break;
+      } else if (list.length < perPage) {
+        break;
+      }
+    }
+    return tunnels;
   }
 
-  /// 创建一条由 Cloudflare 远端托管配置（config_src=cloudflare）的独立 Tunnel
+  /// 创建一条由 Cloudflare 远端托管配置（config_src=cloudflare）的独立 Tunnel。
+  /// 若创建后获取运行 Token 失败，自动回滚删除刚创建的远端 Tunnel，避免残留孤儿资源。
   Future<CloudflareCreatedTunnel> createTunnel({
     required String accountId,
     required String name,
@@ -243,14 +274,21 @@ class CloudflareApiService {
     if (id.isEmpty) {
       throw Exception('Cloudflare 创建 Tunnel 未返回有效 ID');
     }
-    var token = (result['token'] as String?) ?? '';
-    if (token.isEmpty) {
-      token = await getTunnelToken(accountId, id);
+    try {
+      var token = (result['token'] as String?) ?? '';
+      if (token.isEmpty) {
+        token = await getTunnelToken(accountId, id);
+      }
+      if (token.isEmpty) {
+        throw Exception('Cloudflare 创建 Tunnel 成功但未能获取运行 Token');
+      }
+      return CloudflareCreatedTunnel(id: id, name: createdName, token: token);
+    } catch (_) {
+      try {
+        await deleteTunnel(accountId: accountId, tunnelId: id, cascade: true);
+      } catch (_) {}
+      rethrow;
     }
-    if (token.isEmpty) {
-      throw Exception('Cloudflare 创建 Tunnel 成功但未能获取运行 Token');
-    }
-    return CloudflareCreatedTunnel(id: id, name: createdName, token: token);
   }
 
   /// 删除指定的 Cloudflare Tunnel（cascade=true 会一并清理残留连接）
@@ -321,9 +359,9 @@ class CloudflareApiService {
 
   /// 自动在 Cloudflare Tunnel 中配置或更新 Ingress 路由映射
   ///
-  /// - [replaceAll] 为 true 时适用于本软件独享的单条 Tunnel，直接写入专属路由 + 兜底 404。
+  /// - [replaceAll] 为 true 时仅适用于刚创建的全新空白 Tunnel，直接写入专属路由 + 兜底 404。
   /// - [replaceAll] 为 false 时会先严格读取现有配置；若读取异常（非 404）直接抛出，
-  ///   绝不清空或覆盖其他已有路由。
+  ///   保留不属于当前记录的所有其他路由、原有规则的 `originRequest` 以及自定义 catch-all 规则。
   Future<void> bindTunnelRoute({
     required String accountId,
     required String tunnelId,
@@ -336,6 +374,8 @@ class CloudflareApiService {
     final normalizedPrev = previousHostname?.trim().toLowerCase();
     Map<String, dynamic> configBody = {};
     final List<dynamic> ingressList = [];
+    final List<dynamic> preservedCatchAlls = [];
+    Map<String, dynamic>? preservedRuleExtra;
 
     if (!replaceAll) {
       Map<String, dynamic>? existingConfig;
@@ -354,36 +394,46 @@ class CloudflareApiService {
       if (existingConfig != null) {
         configBody = Map<String, dynamic>.from(existingConfig);
         if (existingConfig['ingress'] is List) {
-          ingressList.addAll(existingConfig['ingress'] as List);
+          for (final item in existingConfig['ingress'] as List) {
+            if (item is Map) {
+              final itemHost =
+                  (item['hostname'] as String?)?.trim().toLowerCase();
+              final hasHostname = itemHost != null && itemHost.isNotEmpty;
+              if (!hasHostname) {
+                preservedCatchAlls.add(Map<String, dynamic>.from(item));
+                continue;
+              }
+              final matchesTarget = itemHost == normalizedHost ||
+                  (normalizedPrev != null &&
+                      normalizedPrev.isNotEmpty &&
+                      itemHost == normalizedPrev);
+              if (matchesTarget) {
+                preservedRuleExtra ??= Map<String, dynamic>.from(item)
+                  ..remove('hostname')
+                  ..remove('service');
+                continue;
+              }
+            }
+            ingressList.add(item);
+          }
         }
       }
-
-      // 移除已有相同 hostname（以及改名前的旧 hostname）和末尾 catch-all 规则
-      ingressList.removeWhere((item) {
-        if (item is Map) {
-          final itemHost = (item['hostname'] as String?)?.trim().toLowerCase();
-          if (itemHost == normalizedHost) return true;
-          if (normalizedPrev != null &&
-              normalizedPrev.isNotEmpty &&
-              itemHost == normalizedPrev) {
-            return true;
-          }
-          final hasHostname = itemHost != null && itemHost.isNotEmpty;
-          if (!hasHostname && item['service'] == 'http_status:404') {
-            return true;
-          }
-        }
-        return false;
-      });
     }
 
-    ingressList.add({
+    final newRule = <String, dynamic>{
+      ...?preservedRuleExtra,
       'hostname': normalizedHost,
       'service': 'http://localhost:$localPort',
-    });
-    ingressList.add({
-      'service': 'http_status:404',
-    });
+    };
+    ingressList.add(newRule);
+
+    if (preservedCatchAlls.isNotEmpty) {
+      ingressList.addAll(preservedCatchAlls);
+    } else {
+      ingressList.add({
+        'service': 'http_status:404',
+      });
+    }
 
     configBody['ingress'] = ingressList;
 
@@ -496,7 +546,8 @@ class CloudflareApiService {
     }
 
     // 确认覆盖时：若有可复用的 CNAME 冲突记录则更新它并清理其余冲突记录；
-    // 若只有 A/AAAA 等非 CNAME 冲突，先删除再创建 CNAME。
+    // 若只有 A/AAAA 等非 CNAME 冲突，先删除再创建 CNAME；若创建失败则尽力恢复已删记录。
+    final deletedSnapshots = <CloudflareDnsRecord>[];
     if (conflicting.isNotEmpty && allowOverwrite) {
       if (reusableRecord == null) {
         for (final r in conflicting) {
@@ -509,6 +560,7 @@ class CloudflareApiService {
       for (final r in conflicting) {
         if (reusableRecord != null && r.id == reusableRecord.id) continue;
         await deleteDnsRecord(zoneId: zoneId, recordId: r.id);
+        deletedSnapshots.add(r);
       }
     }
 
@@ -520,23 +572,98 @@ class CloudflareApiService {
       'ttl': 1, // 1 = Auto TTL
     };
 
+    Future<void> restoreDeletedSnapshots() async {
+      for (final snap in deletedSnapshots) {
+        try {
+          await _request(
+            'POST',
+            '/zones/$zoneId/dns_records',
+            body: {
+              'type': snap.type,
+              'name': snap.name,
+              'content': snap.content,
+              'proxied': snap.proxied,
+              'ttl': 1,
+            },
+          );
+        } catch (_) {}
+      }
+    }
+
     if (reusableRecord != null && reusableRecord.type.toUpperCase() == 'CNAME') {
-      final res = await _request(
-        'PUT',
-        '/zones/$zoneId/dns_records/${reusableRecord.id}',
-        body: payload,
-      );
-      final updatedId = (res['result'] as Map<String, dynamic>?)?['id'] as String?;
-      return updatedId ?? reusableRecord.id;
+      try {
+        final res = await _request(
+          'PUT',
+          '/zones/$zoneId/dns_records/${reusableRecord.id}',
+          body: payload,
+        );
+        final updatedId =
+            (res['result'] as Map<String, dynamic>?)?['id'] as String?;
+        return updatedId ?? reusableRecord.id;
+      } catch (_) {
+        await restoreDeletedSnapshots();
+        rethrow;
+      }
     }
 
     if (reusableRecord != null) {
       await deleteDnsRecord(zoneId: zoneId, recordId: reusableRecord.id);
+      deletedSnapshots.add(reusableRecord);
     }
 
-    final res = await _request('POST', '/zones/$zoneId/dns_records', body: payload);
-    final createdId = (res['result'] as Map<String, dynamic>?)?['id'] as String?;
-    return createdId ?? '';
+    try {
+      final res =
+          await _request('POST', '/zones/$zoneId/dns_records', body: payload);
+      final createdId =
+          (res['result'] as Map<String, dynamic>?)?['id'] as String?;
+      return createdId ?? '';
+    } catch (_) {
+      await restoreDeletedSnapshots();
+      rethrow;
+    }
+  }
+
+  /// 查询单条 DNS 解析记录详情（404 返回 null）
+  Future<CloudflareDnsRecord?> getDnsRecord({
+    required String zoneId,
+    required String recordId,
+  }) async {
+    try {
+      final res = await _request('GET', '/zones/$zoneId/dns_records/$recordId');
+      final result = res['result'] as Map<String, dynamic>?;
+      if (result == null) return null;
+      return CloudflareDnsRecord.fromJson(result);
+    } on CloudflareApiException catch (e) {
+      if (e.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  /// 仅当 DNS 记录当前仍然是指向 [expectedTunnelId] 的 CNAME 时才执行删除。
+  ///
+  /// 防止多设备覆盖同名域名（Cloudflare PUT 复用相同 recordId）后，
+  /// 旧设备删除记录时误删新设备正在使用的 DNS。
+  /// 返回 true 表示已确认归属并执行删除，false 表示记录不存在或已归属其他目标而安全跳过。
+  Future<bool> deleteDnsRecordIfTargetsTunnel({
+    required String zoneId,
+    required String recordId,
+    required String expectedTunnelId,
+    String? expectedHostname,
+  }) async {
+    final record = await getDnsRecord(zoneId: zoneId, recordId: recordId);
+    if (record == null) return false;
+    final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
+    final sameType = record.type.trim().toUpperCase() == 'CNAME';
+    final sameTarget = record.content.trim().toLowerCase() == expectedTarget;
+    final sameHost = expectedHostname == null ||
+        expectedHostname.trim().isEmpty ||
+        record.name.trim().toLowerCase() ==
+            expectedHostname.trim().toLowerCase();
+    if (!sameType || !sameTarget || !sameHost) {
+      return false;
+    }
+    await deleteDnsRecord(zoneId: zoneId, recordId: recordId);
+    return true;
   }
 
   /// 删除指定的 DNS 解析记录（404 视为已清理）

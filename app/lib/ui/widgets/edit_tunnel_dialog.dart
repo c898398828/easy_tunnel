@@ -63,19 +63,19 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
 
     final provider = context.read<TunnelProvider>();
     final tokenText = _tokenCtrl.text.trim();
+    final canEditManualToken = !widget.tunnel.hasDedicatedCloudflareTunnel &&
+        widget.tunnel.provider == 'cloudflare' &&
+        widget.tunnel.mode == 'custom';
     final updated = widget.tunnel.copyWith(
       name: name,
       targetPort: port,
       customDomain: widget.tunnel.mode == 'custom' ? domain : null,
-      token: (!widget.tunnel.managedByApp &&
-              widget.tunnel.provider == 'cloudflare' &&
-              widget.tunnel.mode == 'custom')
+      token: canEditManualToken
           ? (tokenText.isEmpty ? null : tokenText)
           : null,
-      clearToken: !widget.tunnel.managedByApp &&
-          widget.tunnel.provider == 'cloudflare' &&
-          widget.tunnel.mode == 'custom' &&
-          tokenText.isEmpty,
+      clearToken: canEditManualToken && tokenText.isEmpty,
+      bindingMode:
+          canEditManualToken && tokenText.isNotEmpty ? 'manual' : null,
     );
 
     setState(() => _saving = true);
@@ -225,7 +225,7 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
                       decoration: _inputDecoration('app.example.com'),
                     ),
                   ],
-                  if (!t.managedByApp &&
+                  if (!t.hasDedicatedCloudflareTunnel &&
                       t.provider == 'cloudflare' &&
                       t.mode == 'custom') ...[
                     const SizedBox(height: 12),
@@ -248,7 +248,7 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
                   if (syncsCf) ...[
                     const SizedBox(height: 10),
                     Text(
-                      '保存时将自动同步更新 Cloudflare Tunnel (${t.cloudflareTunnelName ?? t.cloudflareTunnelId}) 的远端 Ingress 与 DNS 记录。',
+                      '保存时将增量同步更新 Cloudflare Tunnel (${t.cloudflareTunnelName ?? t.cloudflareTunnelId}) 的远端 Ingress 与 DNS 记录（不会清空其他既有规则）。',
                       style: const TextStyle(
                           fontSize: 10.5, color: AppColors.sky, height: 1.4),
                     ),

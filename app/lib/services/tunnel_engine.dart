@@ -123,9 +123,22 @@ class TunnelEngine {
     return process;
   }
 
-  Future<void> stop(int pid) async {
+  /// 终止指定 PID 的进程树。
+  /// 返回 true 表示进程已成功终止或本就不存在；返回 false 表示终止命令失败。
+  Future<bool> stop(int pid) async {
     try {
-      await Process.run('taskkill', ['/F', '/T', '/PID', '$pid']);
-    } catch (_) {}
+      final res =
+          await Process.run('taskkill', ['/F', '/T', '/PID', '$pid']);
+      if (res.exitCode == 0 || res.exitCode == 128) return true;
+      final out = '${res.stdout}\n${res.stderr}'.toLowerCase();
+      if (out.contains('not found') ||
+          out.contains('no running instance') ||
+          out.contains('没有找到')) {
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
   }
 }

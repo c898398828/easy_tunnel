@@ -14,6 +14,8 @@ class TunnelModel {
   String? zoneId;
   String? dnsRecordId;
   bool managedByApp;
+  String? bindingMode; // 'dedicated' | 'existing' | 'manual' | 'legacy'
+  String? ownerDeviceId;
   TunnelStatus status;
   String? publicUrl;
   int? processPid;
@@ -41,10 +43,27 @@ class TunnelModel {
       cloudflareTunnelId != null &&
       cloudflareTunnelId!.isNotEmpty;
 
+  bool get isManualStandaloneCloudflare =>
+      provider == 'cloudflare' &&
+      mode == 'custom' &&
+      (cloudflareTunnelId == null || cloudflareTunnelId!.isEmpty) &&
+      (bindingMode == 'manual' || (token != null && token!.isNotEmpty));
+
   bool get isLegacySharedCloudflare =>
       provider == 'cloudflare' &&
       mode == 'custom' &&
-      (cloudflareTunnelId == null || cloudflareTunnelId!.isEmpty);
+      (cloudflareTunnelId == null || cloudflareTunnelId!.isEmpty) &&
+      !isManualStandaloneCloudflare;
+
+  String get effectiveBindingMode {
+    if (bindingMode != null && bindingMode!.isNotEmpty) return bindingMode!;
+    if (hasDedicatedCloudflareTunnel) {
+      return managedByApp ? 'dedicated' : 'existing';
+    }
+    if (isManualStandaloneCloudflare) return 'manual';
+    if (isLegacySharedCloudflare) return 'legacy';
+    return mode;
+  }
 
   TunnelModel({
     required this.id,
@@ -60,6 +79,8 @@ class TunnelModel {
     this.zoneId,
     this.dnsRecordId,
     this.managedByApp = false,
+    this.bindingMode,
+    this.ownerDeviceId,
     this.status = TunnelStatus.stopped,
     this.publicUrl,
     this.processPid,
@@ -94,6 +115,10 @@ class TunnelModel {
     String? dnsRecordId,
     bool clearDnsRecordId = false,
     bool? managedByApp,
+    String? bindingMode,
+    bool clearBindingMode = false,
+    String? ownerDeviceId,
+    bool clearOwnerDeviceId = false,
   }) {
     return TunnelModel(
       id: id,
@@ -116,6 +141,9 @@ class TunnelModel {
       zoneId: clearZoneId ? null : (zoneId ?? this.zoneId),
       dnsRecordId: clearDnsRecordId ? null : (dnsRecordId ?? this.dnsRecordId),
       managedByApp: managedByApp ?? this.managedByApp,
+      bindingMode: clearBindingMode ? null : (bindingMode ?? this.bindingMode),
+      ownerDeviceId:
+          clearOwnerDeviceId ? null : (ownerDeviceId ?? this.ownerDeviceId),
       status: status,
       publicUrl: publicUrl,
       processPid: processPid,
@@ -146,6 +174,8 @@ class TunnelModel {
       zoneId: json['zoneId'] as String?,
       dnsRecordId: json['dnsRecordId'] as String?,
       managedByApp: (json['managedByApp'] as bool?) ?? false,
+      bindingMode: json['bindingMode'] as String?,
+      ownerDeviceId: json['ownerDeviceId'] as String?,
       status: TunnelStatus.values.firstWhere(
         (s) => s.name == json['status'],
         orElse: () => TunnelStatus.stopped,
@@ -167,6 +197,8 @@ class TunnelModel {
         'zoneId': zoneId,
         'dnsRecordId': dnsRecordId,
         'managedByApp': managedByApp,
+        'bindingMode': bindingMode,
+        'ownerDeviceId': ownerDeviceId,
         'status': status.name,
       };
 }

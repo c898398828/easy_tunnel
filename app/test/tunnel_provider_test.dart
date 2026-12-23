@@ -237,6 +237,51 @@ void main() {
     await p.stopAll();
     p.dispose();
   });
+
+  test('并发调用 startTunnel 只拉起单个子进程（防双击竞态）', () async {
+    final deps = _BlockingDeps();
+    final engine = _CapturingEngine();
+    final p = TunnelProvider(
+      storage: storage,
+      deps: deps,
+      engine: engine,
+      portMonitor: PortMonitorServiceStub(),
+      docker: DockerServiceStub(),
+    );
+    await p.addTunnel(TunnelModel(id: 'dup', name: 'web', targetPort: 8080));
+
+    final f1 = p.startTunnel('dup');
+    final f2 = p.startTunnel('dup');
+    deps.completer.complete();
+    await Future.wait([f1, f2]);
+
+    expect(engine.startCount, 1);
+    await p.stopAll();
+    p.dispose();
+  });
+
+  test('stopTunnel 在进程终止失败时置为 error 而非误报 stopped', () async {
+    final engine = _FailingStopEngine();
+    final p = TunnelProvider(
+      storage: storage,
+      deps: _FakeDeps(),
+      engine: engine,
+      portMonitor: PortMonitorServiceStub(),
+      docker: DockerServiceStub(),
+    );
+    await p.addTunnel(TunnelModel(id: 'stuck', name: 'web', targetPort: 8080));
+    await p.startTunnel('stuck');
+    expect(p.tunnelById('stuck')!.processPid, isNotNull);
+
+    await p.stopTunnel('stuck');
+    final t = p.tunnelById('stuck')!;
+    expect(t.status, TunnelStatus.error);
+    expect(t.lastError, contains('无法终止隧道进程'));
+
+    engine.allowStop = true;
+    await p.stopAll();
+    p.dispose();
+  });
 }
 
 class PortMonitorServiceStub extends PortMonitorService {
@@ -319,4 +364,14 @@ class _FastRetryProvider extends TunnelProvider {
 
   @override
   Duration retryDelay(int attempt) => Duration.zero;
+}
+
+class _FailingStopEngine extends _CapturingEngine {
+  bool allowStop = false;
+
+  @override
+  Future<bool> stop(int pid) async {
+    if (!allowStop) return false;
+    return super.stop(pid);
+  }
 }

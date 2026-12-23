@@ -180,6 +180,9 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
     }
 
     final manualToken = _manualTokenCtrl.text.trim();
+    final isManualCfStandalone = _provider == 'cloudflare' &&
+        _mode == 'custom' &&
+        manualToken.isNotEmpty;
     final tunnel = TunnelModel(
       id: provider.newId(),
       name: _nameCtrl.text.trim(),
@@ -188,11 +191,8 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
       provider: _provider,
       mode: _mode,
       customDomain: fullCustomDomain,
-      token: (_provider == 'cloudflare' &&
-              _mode == 'custom' &&
-              manualToken.isNotEmpty)
-          ? manualToken
-          : null,
+      token: isManualCfStandalone ? manualToken : null,
+      bindingMode: isManualCfStandalone ? 'manual' : null,
     );
 
     await provider.addTunnel(tunnel);

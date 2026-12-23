@@ -88,4 +88,59 @@ void main() {
     expect(cleared.cloudflareTunnelId, isNull);
     expect(cleared.dnsRecordId, isNull);
   });
+
+  test('bindingMode、ownerDeviceId 与手动独立 Token 模式判定', () {
+    final dedicated = TunnelModel(
+      id: 'd1',
+      name: 'Dedicated',
+      targetPort: 3000,
+      provider: 'cloudflare',
+      mode: 'custom',
+      customDomain: 'd1.example.com',
+      cloudflareTunnelId: 'tun-d1',
+      managedByApp: true,
+      bindingMode: 'dedicated',
+      ownerDeviceId: 'dev-aaa',
+    );
+    final restored = TunnelModel.fromJson(dedicated.toJson());
+    expect(restored.bindingMode, 'dedicated');
+    expect(restored.ownerDeviceId, 'dev-aaa');
+    expect(restored.effectiveBindingMode, 'dedicated');
+    expect(restored.isManualStandaloneCloudflare, isFalse);
+    expect(restored.isLegacySharedCloudflare, isFalse);
+
+    final cleared = restored.copyWith(
+      clearBindingMode: true,
+      clearOwnerDeviceId: true,
+    );
+    expect(cleared.bindingMode, isNull);
+    expect(cleared.ownerDeviceId, isNull);
+    expect(cleared.effectiveBindingMode, 'dedicated');
+
+    final existing = TunnelModel(
+      id: 'e1',
+      name: 'Existing',
+      targetPort: 3001,
+      provider: 'cloudflare',
+      mode: 'custom',
+      customDomain: 'e1.example.com',
+      cloudflareTunnelId: 'tun-ext',
+      managedByApp: false,
+    );
+    expect(existing.effectiveBindingMode, 'existing');
+    expect(existing.isLegacySharedCloudflare, isFalse);
+
+    final manual = TunnelModel(
+      id: 'm1',
+      name: 'Manual',
+      targetPort: 3002,
+      provider: 'cloudflare',
+      mode: 'custom',
+      customDomain: 'm1.example.com',
+      token: 'manual-per-record-token',
+    );
+    expect(manual.isManualStandaloneCloudflare, isTrue);
+    expect(manual.isLegacySharedCloudflare, isFalse);
+    expect(manual.effectiveBindingMode, 'manual');
+  });
 }

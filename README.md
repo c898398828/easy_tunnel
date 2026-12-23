@@ -10,7 +10,7 @@
 *支持 Cloudflare Tunnel 与 ngrok 双引擎并发托管 · Docker 容器智能感知 · 本地端口防误杀释放 · 实时数据观测大屏*
 
 <p align="center">
-  <a href="#-实机预览"><img src="https://img.shields.io/badge/Version-v1.1.0-brightgreen.svg?style=flat-square" alt="Version" /></a>
+  <a href="#-实机预览"><img src="https://img.shields.io/badge/Version-v1.1.1-brightgreen.svg?style=flat-square" alt="Version" /></a>
   <a href="#-运行平台"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-blue.svg?style=flat-square" alt="Platform" /></a>
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Framework-Flutter%203.24+-02569B.svg?style=flat-square&logo=flutter" alt="Flutter" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square" alt="License" /></a>
@@ -66,7 +66,7 @@
   自动侦测宿主机运行中的 Docker 容器与映射端口，新建隧道时在下拉列表中一键带入容器名称与端口，免去繁琐的手动输入。
 - 🌐 **双模域名灵活分配**
   - **极速免配模式**：一键分配随机公网二级域名（`*.trycloudflare.com`），即开即用；
-  - **私有专属域名模式**：支持 Cloudflare API Token 自动拉取托管域名，绑定私有固定域名（如 `api.yourdomain.com`）。
+  - **私有专属域名模式**：支持 Cloudflare API Token 自动拉取托管域名，每条自定义域名穿透默认创建独立 Tunnel（支持多设备并发与单条独立启停），内置 DNS 冲突检测与云端归属校验；
 - 📊 **动态数据概览看板**
   - 半圆形高精度隧道在线率仪表盘；
   - 支持 `近10分钟`、`近1小时`、`近1自然日`、`近一周`、`近一个月` 以及自定义时间维度的请求/延迟趋势柱状图；
@@ -124,7 +124,7 @@ Easy Tunnel 采用 **Flutter Windows 原生单进程托管架构**，无需复�
 
 ### 方式一：下载 Windows 独立安装包（推荐）
 
-1. 从 [Releases 页面](https://github.com/c898398828/easy_tunnel/releases) 下载最新的 `EasyTunnel-Setup-v1.1.0.exe`；
+1. 从 [Releases 页面](https://github.com/c898398828/easy_tunnel/releases) 下载最新的 `EasyTunnel-Setup-v1.1.1.exe`；
 2. 双击运行安装向导（默认安装至用户目录 `%LOCALAPPDATA%\Programs\EasyTunnel`，**无需管理员 UAC 权限**）；
 3. 安装完成后自动在开始菜单和桌面生成快捷方式，打开即可使用；
 4. 首次启动软件会自动检测并准备 `cloudflared` 与 `ngrok` 依赖环境。
@@ -173,7 +173,7 @@ flutter build windows --release
 ```powershell
 cd easy_tunnel\installer
 .\build_installer.ps1
-# 输出安装包: easy_tunnel\dist\EasyTunnel-Setup-v1.1.0.exe
+# 输出安装包: easy_tunnel\dist\EasyTunnel-Setup-v1.1.1.exe
 ```
 
 ---

@@ -175,6 +175,36 @@ class TunnelCard extends StatelessWidget {
             ),
           ],
 
+          // 跨设备便携目录配置归属提醒（避免复制便携目录后双机并发使用同一 Token）
+          if (tunnel.managedByApp &&
+              tunnel.ownerDeviceId != null &&
+              tunnel.ownerDeviceId!.isNotEmpty &&
+              provider.deviceId.isNotEmpty &&
+              tunnel.ownerDeviceId != provider.deviceId) ...[
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.amber.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: AppColors.amber.withValues(alpha: 0.3)),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.devices_other_rounded,
+                      size: 13, color: AppColors.amber),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '该独立 Tunnel 由另一台设备创建（可能来自复制的便携目录）。若两台设备同时启动此记录将共用同一连接，请确认原设备已停用或重新新建。',
+                      style: TextStyle(fontSize: 10.5, color: AppColors.amber),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
           // 旧版共享 Tunnel 迁移提示
           if (tunnel.isLegacySharedCloudflare) ...[
             Padding(
@@ -477,7 +507,15 @@ class _UrlBar extends StatelessWidget {
           ),
           const SizedBox(width: 5),
           InkWell(
-            onTap: () => Process.run('cmd', ['/c', 'start', '', url]),
+            onTap: () {
+              final uri = Uri.tryParse(url.trim());
+              if (uri == null ||
+                  (uri.scheme != 'http' && uri.scheme != 'https') ||
+                  uri.host.isEmpty) {
+                return;
+              }
+              Process.run('explorer.exe', [uri.toString()]);
+            },
             borderRadius: BorderRadius.circular(4),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -633,7 +671,8 @@ class _MoreMenu extends StatelessWidget {
           final canDeleteCloud =
               isManagedDedicated && provider.canManageCloudflareApi;
 
-          bool deleteCloud = canDeleteCloud;
+          // 默认取消勾选，避免误删仍在被其他设备或域名使用的云端资源。
+          bool deleteCloud = false;
           final confirmed = await showDialog<bool>(
             context: context,
             builder: (ctx) => StatefulBuilder(

@@ -117,20 +117,60 @@ TunnelStats? parseCloudflarePrometheusMetrics(String body) {
   );
 }
 
-/// 解析 ngrok /api/tunnels 和 /api/requests/http 输出
-TunnelStats? parseNgrokMetrics(Map<String, dynamic> tunnelsJson, [Map<String, dynamic>? requestsJson]) {
+/// 解析 ngrok /api/tunnels 和 /api/requests/http 输出。
+///
+/// 当提供 [expectedPublicUrl] 或 [expectedPort] 时，仅匹配对应的隧道条目，
+/// 避免多条 ngrok 隧道并发运行时错误串读其他进程的 4040/4041 统计。
+TunnelStats? parseNgrokMetrics(
+  Map<String, dynamic> tunnelsJson, [
+  Map<String, dynamic>? requestsJson,
+  String? expectedPublicUrl,
+  int? expectedPort,
+]) {
   final tunnels = tunnelsJson['tunnels'] as List?;
   if (tunnels == null || tunnels.isEmpty) return null;
 
+  final normalizedExpectedUrl = expectedPublicUrl?.trim().toLowerCase();
+  final hasFilter = (normalizedExpectedUrl != null &&
+          normalizedExpectedUrl.isNotEmpty) ||
+      expectedPort != null;
+
+  bool matchesTunnel(Map<String, dynamic> t) {
+    if (!hasFilter) return true;
+    final pub = (t['public_url'] as String?)?.trim().toLowerCase() ?? '';
+    if (normalizedExpectedUrl != null && normalizedExpectedUrl.isNotEmpty) {
+      if (pub == normalizedExpectedUrl) return true;
+      // 如果明确知道当前隧道公网 URL，但该节点完全是另一个公网 URL，直接排除
+      if (pub.isNotEmpty && pub != normalizedExpectedUrl) return false;
+    }
+    if (expectedPort != null) {
+      final config = t['config'] as Map<String, dynamic>?;
+      final addr = (config?['addr'] as String?)?.trim() ?? '';
+      final portMatch = RegExp(r':(\d+)$').firstMatch(addr);
+      if (portMatch != null && int.tryParse(portMatch.group(1)!) == expectedPort) {
+        return true;
+      }
+      if (addr == '$expectedPort') return true;
+    }
+    return false;
+  }
+
+  final matchedNames = <String>{};
+  var matchedCount = 0;
   var total = 0;
   for (final t in tunnels) {
     if (t is Map<String, dynamic>) {
+      if (!matchesTunnel(t)) continue;
+      matchedCount++;
+      final name = t['name'] as String?;
+      if (name != null && name.isNotEmpty) matchedNames.add(name);
       final metrics = t['metrics'] as Map<String, dynamic>?;
       final http = metrics?['http'] as Map<String, dynamic>?;
       final count = (http?['count'] as num?)?.toInt() ?? 0;
       total += count;
     }
   }
+  if (hasFilter && matchedCount == 0) return null;
 
   var successes = total;
   var errors = 0;
@@ -146,6 +186,14 @@ TunnelStats? parseNgrokMetrics(Map<String, dynamic> tunnelsJson, [Map<String, dy
 
       for (final r in requests) {
         if (r is Map<String, dynamic>) {
+          if (hasFilter && matchedNames.isNotEmpty) {
+            final tunnelName = r['tunnel_name'] as String?;
+            if (tunnelName != null &&
+                tunnelName.isNotEmpty &&
+                !matchedNames.contains(tunnelName)) {
+              continue;
+            }
+          }
           final resp = r['response'] as Map<String, dynamic>?;
           final code = resp?['status_code'] as int? ?? 0;
           if (code > 0) {

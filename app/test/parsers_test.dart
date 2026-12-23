@@ -154,6 +154,68 @@ cloudflared_tunnel_total_requests 100
       expect(stats.errorCount, 17);
       expect(stats.successCount, 33);
     });
+
+    test('按 expectedPublicUrl 与 expectedPort 过滤，避免多条 ngrok 统计串读', () {
+      final tunnels = {
+        'tunnels': [
+          {
+            'name': 'tun-a',
+            'public_url': 'https://a.ngrok-free.app',
+            'config': {'addr': 'http://localhost:3000'},
+            'metrics': {
+              'http': {'count': 10}
+            }
+          },
+          {
+            'name': 'tun-b',
+            'public_url': 'https://b.ngrok-free.app',
+            'config': {'addr': 'http://localhost:4000'},
+            'metrics': {
+              'http': {'count': 90}
+            }
+          },
+        ]
+      };
+      final reqs = {
+        'requests': [
+          {
+            'tunnel_name': 'tun-a',
+            'response': {'status_code': 200},
+            'duration': 10000000,
+          },
+          {
+            'tunnel_name': 'tun-b',
+            'response': {'status_code': 500},
+            'duration': 90000000,
+          },
+        ]
+      };
+
+      final statsA = parseNgrokMetrics(
+        tunnels,
+        reqs,
+        'https://a.ngrok-free.app',
+        3000,
+      );
+      expect(statsA, isNotNull);
+      expect(statsA!.totalRequests, 10);
+      expect(statsA.errorCount, 0);
+      expect(statsA.successCount, 10);
+      expect(statsA.avgLatencyMs, closeTo(10.0, 0.1));
+
+      final statsByPort = parseNgrokMetrics(tunnels, reqs, null, 4000);
+      expect(statsByPort, isNotNull);
+      expect(statsByPort!.totalRequests, 90);
+      expect(statsByPort.errorCount, 90);
+
+      final unmatched = parseNgrokMetrics(
+        tunnels,
+        reqs,
+        'https://c.ngrok-free.app',
+        5000,
+      );
+      expect(unmatched, isNull);
+    });
   });
 
   group('extractMetricsAddress', () {

@@ -289,4 +289,226 @@ void main() {
     await api.deleteDnsRecord(zoneId: 'z1', recordId: 'missing');
     expect(recorded.single.method, 'DELETE');
   });
+
+  test('listZones 与 listTunnels 自动翻页拉取全部结果', () async {
+    handler = (req, body) async {
+      final page = int.tryParse(req.uri.queryParameters['page'] ?? '1') ?? 1;
+      if (req.uri.path == '/zones') {
+        await writeJson(req, {
+          'success': true,
+          'result': [
+            {
+              'id': 'z-$page',
+              'name': 'domain$page.com',
+              'account': {'id': 'acc1'},
+            },
+          ],
+          'result_info': {'page': page, 'total_pages': 2},
+        });
+        return;
+      }
+      if (req.uri.path == '/accounts/acc1/cfd_tunnel') {
+        await writeJson(req, {
+          'success': true,
+          'result': [
+            {'id': 'tun-$page', 'name': 'tunnel-$page', 'status': 'healthy'},
+          ],
+          'result_info': {'page': page, 'total_pages': 2},
+        });
+        return;
+      }
+      await writeJson(req, {'success': false}, statusCode: 404);
+    };
+
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    final zones = await api.listZones();
+    final tunnels = await api.listTunnels('acc1');
+
+    expect(zones.map((z) => z.id), ['z-1', 'z-2']);
+    expect(tunnels.map((t) => t.id), ['tun-1', 'tun-2']);
+  });
+
+  test('createTunnel 获取 Token 失败时自动回滚删除新建 Tunnel', () async {
+    handler = (req, body) async {
+      if (req.method == 'POST' && req.uri.path == '/accounts/acc1/cfd_tunnel') {
+        await writeJson(req, {
+          'success': true,
+          'result': {'id': 'tun-orphan', 'name': 'easy-tunnel-x'},
+        });
+        return;
+      }
+      if (req.method == 'GET' &&
+          req.uri.path == '/accounts/acc1/cfd_tunnel/tun-orphan/token') {
+        await writeJson(req, {'success': false, 'errors': []}, statusCode: 500);
+        return;
+      }
+      if (req.method == 'DELETE' &&
+          req.uri.path == '/accounts/acc1/cfd_tunnel/tun-orphan') {
+        await writeJson(req, {'success': true, 'result': {}});
+        return;
+      }
+      await writeJson(req, {'success': false}, statusCode: 404);
+    };
+
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    await expectLater(
+      () => api.createTunnel(accountId: 'acc1', name: 'easy-tunnel-x'),
+      throwsA(isA<CloudflareApiException>()),
+    );
+    expect(
+      recorded.any((r) =>
+          r.method == 'DELETE' &&
+          r.uri.path == '/accounts/acc1/cfd_tunnel/tun-orphan' &&
+          r.uri.queryParameters['cascade'] == 'true'),
+      isTrue,
+    );
+  });
+
+  test('bindTunnelRoute 在 replaceAll=false 保留 originRequest 与自定义 catch-all',
+      () async {
+    Map<String, dynamic>? putPayload;
+    handler = (req, body) async {
+      if (req.method == 'GET') {
+        await writeJson(req, {
+          'success': true,
+          'result': {
+            'config': {
+              'ingress': [
+                {
+                  'hostname': 'app.example.com',
+                  'service': 'http://localhost:3000',
+                  'originRequest': {'noTLSVerify': true},
+                },
+                {'service': 'http_status:503'},
+              ],
+            },
+          },
+        });
+        return;
+      }
+      if (req.method == 'PUT') {
+        putPayload = body;
+        await writeJson(req, {'success': true, 'result': {}});
+      }
+    };
+
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    await api.bindTunnelRoute(
+      accountId: 'acc1',
+      tunnelId: 'tun-1',
+      hostname: 'app.example.com',
+      localPort: 4000,
+      replaceAll: false,
+    );
+
+    final ingress = (putPayload!['config'] as Map)['ingress'] as List;
+    expect(ingress.length, 2);
+    expect(ingress[0]['service'], 'http://localhost:4000');
+    expect((ingress[0]['originRequest'] as Map)['noTLSVerify'], isTrue);
+    expect(ingress[1]['service'], 'http_status:503');
+  });
+
+  test('upsertDnsCnameRecord 删除冲突 A 记录后创建 CNAME 失败时自动恢复原 A 记录',
+      () async {
+    var postAttempts = 0;
+    Map<String, dynamic>? restoredPayload;
+    handler = (req, body) async {
+      if (req.method == 'GET' && req.uri.path == '/zones/z1/dns_records') {
+        await writeJson(req, {
+          'success': true,
+          'result': [
+            {
+              'id': 'rec-a',
+              'type': 'A',
+              'name': 'api.example.com',
+              'content': '1.2.3.4',
+              'proxied': false,
+            },
+          ],
+        });
+        return;
+      }
+      if (req.method == 'DELETE' &&
+          req.uri.path == '/zones/z1/dns_records/rec-a') {
+        await writeJson(req, {'success': true, 'result': {'id': 'rec-a'}});
+        return;
+      }
+      if (req.method == 'POST' && req.uri.path == '/zones/z1/dns_records') {
+        postAttempts += 1;
+        if (postAttempts == 1) {
+          await writeJson(req, {'success': false, 'errors': []}, statusCode: 500);
+          return;
+        }
+        restoredPayload = body;
+        await writeJson(req, {'success': true, 'result': {'id': 'rec-a-restored'}});
+        return;
+      }
+    };
+
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+    await expectLater(
+      () => api.upsertDnsCnameRecord(
+        zoneId: 'z1',
+        hostname: 'api.example.com',
+        tunnelId: 'tun-mine',
+        allowOverwrite: true,
+      ),
+      throwsA(isA<CloudflareApiException>()),
+    );
+    expect(postAttempts, 2);
+    expect(restoredPayload?['type'], 'A');
+    expect(restoredPayload?['content'], '1.2.3.4');
+    expect(restoredPayload?['proxied'], isFalse);
+  });
+
+  test('deleteDnsRecordIfTargetsTunnel 仅在记录仍归属当前 Tunnel 时删除', () async {
+    var recordContent = 'other-device-tun.cfargotunnel.com';
+    var deleteCalls = 0;
+    handler = (req, body) async {
+      if (req.method == 'GET' &&
+          req.uri.path == '/zones/z1/dns_records/dns-shared') {
+        await writeJson(req, {
+          'success': true,
+          'result': {
+            'id': 'dns-shared',
+            'type': 'CNAME',
+            'name': 'web.example.com',
+            'content': recordContent,
+            'proxied': true,
+          },
+        });
+        return;
+      }
+      if (req.method == 'DELETE' &&
+          req.uri.path == '/zones/z1/dns_records/dns-shared') {
+        deleteCalls += 1;
+        await writeJson(req, {'success': true, 'result': {'id': 'dns-shared'}});
+        return;
+      }
+      await writeJson(req, {'success': false}, statusCode: 404);
+    };
+
+    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+
+    // 已被其他设备覆盖指向另一个 Tunnel：安全跳过
+    final skipped = await api.deleteDnsRecordIfTargetsTunnel(
+      zoneId: 'z1',
+      recordId: 'dns-shared',
+      expectedTunnelId: 'my-tun',
+      expectedHostname: 'web.example.com',
+    );
+    expect(skipped, isFalse);
+    expect(deleteCalls, 0);
+
+    // 确认仍指向当前 Tunnel：允许删除
+    recordContent = 'my-tun.cfargotunnel.com';
+    final deleted = await api.deleteDnsRecordIfTargetsTunnel(
+      zoneId: 'z1',
+      recordId: 'dns-shared',
+      expectedTunnelId: 'my-tun',
+      expectedHostname: 'web.example.com',
+    );
+    expect(deleted, isTrue);
+    expect(deleteCalls, 1);
+  });
 }
