@@ -14,6 +14,7 @@ import 'package:easy_tunnel/services/storage_service.dart';
 import 'package:easy_tunnel/services/tunnel_engine.dart';
 import 'package:easy_tunnel/services/usage_history_service.dart';
 import 'package:easy_tunnel/ui/widgets/engine_config_dialog.dart';
+import 'package:easy_tunnel/ui/widgets/edit_tunnel_dialog.dart';
 
 class _MemStorage extends StorageService {
   AppConfig stored = AppConfig();
@@ -531,7 +532,570 @@ class _Review4HeldSave extends _MemStorage {
   }
 }
 
+class _Review5Storage extends _MemStorage {
+  Completer<void>? saveGate;
+  final saveEntered = Completer<void>();
+  bool failHeldSave = false;
+
+  @override
+  Future<void> save(AppConfig config) async {
+    final snapshot = AppConfig.fromJson(config.toJson());
+    final gate = saveGate;
+    saveGate = null;
+    if (gate != null) {
+      saveEntered.complete();
+      await gate.future;
+      if (failHeldSave) {
+        throw const FileSystemException('simulated commit failure');
+      }
+    }
+    await super.save(snapshot);
+  }
+}
+
+class _Review5Engine extends _FakeEngine {
+  bool failStart = false;
+
+  @override
+  Future<Process> start(
+    TunnelModel tunnel, {
+    required String cloudflaredPath,
+    required String ngrokPath,
+    required void Function(String line) onLine,
+    required void Function(String url) onUrl,
+    int? metricsPort,
+  }) async {
+    if (failStart) throw StateError('simulated launch failure');
+    return super.start(
+      tunnel,
+      cloudflaredPath: cloudflaredPath,
+      ngrokPath: ngrokPath,
+      onLine: onLine,
+      onUrl: onUrl,
+      metricsPort: metricsPort,
+    );
+  }
+}
+
+Future<void> _pumpEditDialog(
+  WidgetTester tester,
+  TunnelProvider provider,
+  TunnelModel tunnel,
+) async {
+  tester.view.physicalSize = const Size(900, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    ChangeNotifierProvider<TunnelProvider>.value(
+      value: provider,
+      child: MaterialApp(
+        home: Scaffold(body: EditTunnelDialog(tunnel: tunnel)),
+      ),
+    ),
+  );
+}
+
 void main() {
+  group('bfaf4c3 稳定性收尾', () {
+    late _Review4Api api;
+    late _Review5Engine engine;
+
+    setUp(() {
+      api = _Review4Api();
+      engine = _Review5Engine();
+    });
+
+    TunnelProvider createProvider(_MemStorage storage) {
+      final provider = _Review4Provider(storage, api, engine);
+      addTearDown(() async {
+        engine.refuseStop = false;
+        for (final process in engine._byPid.values) {
+          process.finish(0);
+        }
+        await provider.stopAll();
+        provider.dispose();
+      });
+      return provider;
+    }
+
+    TunnelModel legacyTunnel() => TunnelModel(
+      id: 'legacy',
+      name: 'Legacy',
+      targetPort: 3000,
+      mode: 'custom',
+      customDomain: 'legacy.example.com',
+    );
+
+    TunnelModel boundTunnel() => TunnelModel(
+      id: 'bound',
+      name: 'Bound',
+      targetPort: 3000,
+      mode: 'custom',
+      customDomain: 'bound.example.com',
+      token: 'runtime-token',
+      cloudflareTunnelId: 'bound-tunnel',
+      cloudflareTunnelName: 'managed-bound',
+      cloudflareAccountId: 'acc-1',
+      zoneId: 'z-1',
+      dnsRecordId: 'bound-dns',
+      managedByApp: true,
+      bindingMode: 'dedicated',
+      ownerDeviceId: 'device-local',
+    );
+
+    for (final cloudSync in [true, false]) {
+      test('迁移期间排队的改名保留新绑定和落盘归属 cloudSync=$cloudSync', () async {
+        final storage = _MemStorage();
+        final provider = createProvider(storage);
+        final tunnel = legacyTunnel();
+        await provider.addTunnel(tunnel);
+        api.createTunnelGate = Completer<void>();
+        final migration = provider.migrateLegacyCloudflareTunnel(tunnel.id);
+        await api.entered.future;
+        final edited = tunnel.copyWith(name: 'Renamed');
+        final edit = cloudSync
+            ? provider.updateTunnelWithCloudSync(edited)
+            : provider.updateTunnel(edited);
+        api.createTunnelGate!.complete();
+        await migration;
+        await edit;
+
+        for (final current in [
+          provider.tunnels.single,
+          storage.stored.tunnels.single,
+        ]) {
+          expect(current.name, 'Renamed');
+          expect(current.cloudflareTunnelId, 'cf-tun-1');
+          expect(
+            current.cloudflareTunnelName,
+            provider.buildManagedTunnelName(tunnel.id),
+          );
+          expect(current.token, isNotNull);
+          expect(current.token, isNotEmpty);
+          expect(current.dnsRecordId, 'dns-new-1');
+          expect(current.zoneId, 'z-1');
+          expect(current.cloudflareAccountId, 'acc-1');
+          expect(current.ownerDeviceId, 'device-local');
+          expect(current.managedByApp, isTrue);
+          expect(current.bindingMode, 'dedicated');
+        }
+      });
+    }
+
+    test('迁移期间排队的端口编辑使用新绑定同步远端', () async {
+      final storage = _MemStorage();
+      final provider = createProvider(storage);
+      final tunnel = legacyTunnel();
+      await provider.addTunnel(tunnel);
+      api.createTunnelGate = Completer<void>();
+      final migration = provider.migrateLegacyCloudflareTunnel(tunnel.id);
+      await api.entered.future;
+      final edit = provider.updateTunnelWithCloudSync(
+        tunnel.copyWith(name: 'Renamed', targetPort: 8080),
+      );
+      api.createTunnelGate!.complete();
+      await migration;
+      await edit;
+
+      expect(tunnel.cloudflareTunnelId, 'cf-tun-1');
+      expect(tunnel.targetPort, 8080);
+      expect(storage.stored.tunnels.single.targetPort, 8080);
+      final ingress = api.configurations['cf-tun-1']!['ingress'] as List;
+      expect(ingress.first['service'], 'http://localhost:8080');
+      expect(ingress.first['hostname'], 'legacy.example.com');
+    });
+
+    test('排队编辑仅合并各自修改的字段', () async {
+      final storage = _Review5Storage();
+      final provider = createProvider(storage);
+      final tunnel = TunnelModel(
+        id: 'quick',
+        name: 'Original',
+        targetPort: 3000,
+      );
+      await provider.addTunnel(tunnel);
+      final original = tunnel.copyWith();
+      final gate = Completer<void>();
+      storage.saveGate = gate;
+      final rename = provider.updateTunnel(original.copyWith(name: 'Renamed'));
+      final portEdit = provider.updateTunnel(
+        original.copyWith(targetPort: 8080),
+      );
+      await storage.saveEntered.future;
+      gate.complete();
+      await rename;
+      await portEdit;
+
+      expect(tunnel.name, 'Renamed');
+      expect(tunnel.targetPort, 8080);
+      expect(storage.stored.tunnels.single.name, 'Renamed');
+    });
+
+    test('同一字段并发编辑拒绝覆盖已提交的新值', () async {
+      final storage = _Review5Storage();
+      final provider = createProvider(storage);
+      final tunnel = TunnelModel(id: 'quick', name: 'Quick', targetPort: 3000);
+      await provider.addTunnel(tunnel);
+      final original = tunnel.copyWith();
+      final gate = Completer<void>();
+      storage.saveGate = gate;
+      final first = provider.updateTunnel(original.copyWith(targetPort: 4000));
+      final second = expectLater(
+        provider.updateTunnel(original.copyWith(targetPort: 5000)),
+        throwsStateError,
+      );
+      await storage.saveEntered.future;
+      gate.complete();
+      await first;
+      await second;
+
+      expect(tunnel.targetPort, 4000);
+      expect(storage.stored.tunnels.single.targetPort, 4000);
+    });
+
+    test('入队后修改调用方副本不能改变已提交的编辑', () async {
+      final provider = createProvider(_MemStorage());
+      final tunnel = TunnelModel(
+        id: 'quick',
+        name: 'Original',
+        targetPort: 3000,
+      );
+      await provider.addTunnel(tunnel);
+      final submitted = tunnel.copyWith(name: 'Submitted');
+      final edit = provider.updateTunnel(submitted);
+      submitted.name = 'Changed after submission';
+      await edit;
+
+      expect(tunnel.name, 'Submitted');
+    });
+
+    for (final cloudSync in [true, false]) {
+      test('手动凭据模式拒绝修改已绑定路由 cloudSync=$cloudSync', () async {
+        final storage = _MemStorage();
+        final provider = createProvider(storage);
+        final tunnel = boundTunnel();
+        await provider.addTunnel(tunnel);
+        provider.settings.cloudflareAuthMode = 'manual';
+        final edited = tunnel.copyWith(
+          targetPort: 8080,
+          customDomain: 'new.example.com',
+        );
+        await expectLater(
+          cloudSync
+              ? provider.updateTunnelWithCloudSync(edited)
+              : provider.updateTunnel(edited),
+          throwsStateError,
+        );
+
+        expect(tunnel.targetPort, 3000);
+        expect(tunnel.customDomain, 'bound.example.com');
+        expect(storage.stored.tunnels.single.targetPort, 3000);
+        expect(api.configurations, isEmpty);
+      });
+    }
+
+    for (final bindingMode in ['manual', 'legacy']) {
+      for (final cloudSync in [true, false]) {
+        test('无记录级绑定的 $bindingMode 路由拒绝本地编辑 cloudSync=$cloudSync', () async {
+          final storage = _MemStorage();
+          final provider = createProvider(storage);
+          final tunnel = legacyTunnel().copyWith(
+            token: bindingMode == 'manual' ? 'standalone-token' : null,
+            bindingMode: bindingMode,
+          );
+          await provider.addTunnel(tunnel);
+          provider.settings.cloudflareAuthMode = 'manual';
+          expect(provider.canEditCloudflareRoute(tunnel), isFalse);
+          final edited = tunnel.copyWith(
+            targetPort: 8080,
+            customDomain: 'new.example.com',
+          );
+          await expectLater(
+            cloudSync
+                ? provider.updateTunnelWithCloudSync(edited)
+                : provider.updateTunnel(edited),
+            throwsStateError,
+          );
+          expect(tunnel.targetPort, 3000);
+          expect(tunnel.customDomain, 'legacy.example.com');
+          expect(storage.stored.tunnels.single.targetPort, 3000);
+          expect(api.configurations, isEmpty);
+        });
+      }
+    }
+
+    test('API 模式也不能编辑仅手动 Token 记录的远端路由', () async {
+      final provider = createProvider(_MemStorage());
+      final tunnel = legacyTunnel().copyWith(
+        token: 'standalone-token',
+        bindingMode: 'manual',
+      );
+      await provider.addTunnel(tunnel);
+      expect(provider.canManageCloudflareApi, isTrue);
+      expect(provider.canEditCloudflareRoute(tunnel), isFalse);
+      await expectLater(
+        provider.updateTunnelWithCloudSync(tunnel.copyWith(targetPort: 8080)),
+        throwsStateError,
+      );
+      expect(tunnel.targetPort, 3000);
+    });
+
+    test('手动 Token 记录仍可修改名称和 Token', () async {
+      final storage = _MemStorage();
+      final provider = createProvider(storage);
+      final tunnel = legacyTunnel().copyWith(
+        token: 'standalone-token',
+        bindingMode: 'manual',
+      );
+      await provider.addTunnel(tunnel);
+      provider.settings.cloudflareAuthMode = 'manual';
+      await provider.updateTunnelWithCloudSync(
+        tunnel.copyWith(name: 'Renamed', token: 'replacement-runtime-token'),
+      );
+      expect(tunnel.name, 'Renamed');
+      expect(tunnel.token, 'replacement-runtime-token');
+      expect(storage.stored.tunnels.single.token, 'replacement-runtime-token');
+      expect(tunnel.targetPort, 3000);
+    });
+
+    test('手动凭据模式仍可修改显示名称并保留绑定', () async {
+      final provider = createProvider(_MemStorage());
+      final tunnel = boundTunnel();
+      await provider.addTunnel(tunnel);
+      provider.settings.cloudflareAuthMode = 'manual';
+      await provider.updateTunnelWithCloudSync(
+        tunnel.copyWith(name: 'Renamed'),
+      );
+
+      expect(tunnel.name, 'Renamed');
+      expect(tunnel.cloudflareTunnelId, 'bound-tunnel');
+      expect(tunnel.targetPort, 3000);
+    });
+
+    test('API 凭据不完整时拒绝仅修改本地绑定端口', () async {
+      final provider = createProvider(_MemStorage());
+      final tunnel = boundTunnel();
+      await provider.addTunnel(tunnel);
+      provider.settings.cloudflareApiToken = '';
+      await expectLater(
+        provider.updateTunnelWithCloudSync(tunnel.copyWith(targetPort: 8080)),
+        throwsStateError,
+      );
+      expect(tunnel.targetPort, 3000);
+    });
+
+    test('切换到其他账号后拒绝修改已绑定路由', () async {
+      final storage = _MemStorage();
+      final provider = createProvider(storage);
+      final tunnel = boundTunnel();
+      await provider.addTunnel(tunnel);
+      provider.settings.cloudflareAccountId = 'another-account';
+      expect(provider.canEditCloudflareRoute(tunnel), isFalse);
+      await expectLater(
+        provider.updateTunnelWithCloudSync(tunnel.copyWith(targetPort: 8080)),
+        throwsStateError,
+      );
+      expect(tunnel.targetPort, 3000);
+      expect(storage.stored.tunnels.single.targetPort, 3000);
+      expect(api.configurations, isEmpty);
+    });
+
+    test('清空已绑定域名不能绕过云端路由同步', () async {
+      final storage = _MemStorage();
+      final provider = createProvider(storage);
+      final tunnel = boundTunnel();
+      await provider.addTunnel(tunnel);
+      await expectLater(
+        provider.updateTunnelWithCloudSync(
+          tunnel.copyWith(targetPort: 8080, clearCustomDomain: true),
+        ),
+        throwsStateError,
+      );
+      expect(tunnel.targetPort, 3000);
+      expect(tunnel.customDomain, 'bound.example.com');
+      expect(storage.stored.tunnels.single.targetPort, 3000);
+      expect(api.configurations, isEmpty);
+    });
+
+    test('迁移旧进程停止失败报告部分提交并保留新资源', () async {
+      final storage = _MemStorage();
+      final provider = createProvider(storage);
+      final tunnel = legacyTunnel();
+      await provider.addTunnel(tunnel);
+      await provider.startTunnel(tunnel.id);
+      tunnel.status = TunnelStatus.running;
+      final oldPid = tunnel.processPid;
+      engine.refuseStop = true;
+      await expectLater(
+        provider.migrateLegacyCloudflareTunnel(tunnel.id),
+        throwsA(predicate<Object>((error) => error.toString().contains('已保存'))),
+      );
+
+      expect(tunnel.cloudflareTunnelId, 'cf-tun-1');
+      expect(storage.stored.tunnels.single.cloudflareTunnelId, 'cf-tun-1');
+      expect(tunnel.processPid, oldPid);
+      expect(tunnel.status, TunnelStatus.error);
+      expect(engine.startedIds, ['legacy']);
+      expect(api.deletedTunnelIds, isEmpty);
+      expect(
+        api.dnsByHost['legacy.example.com']!.single.content,
+        'cf-tun-1.cfargotunnel.com',
+      );
+    });
+
+    test('迁移新代理启动失败保留已提交配置并报告切换失败', () async {
+      final storage = _MemStorage();
+      final provider = createProvider(storage);
+      final tunnel = legacyTunnel();
+      await provider.addTunnel(tunnel);
+      await provider.startTunnel(tunnel.id);
+      tunnel.status = TunnelStatus.running;
+      engine.failStart = true;
+      await expectLater(
+        provider.migrateLegacyCloudflareTunnel(tunnel.id),
+        throwsA(predicate<Object>((error) => error.toString().contains('已保存'))),
+      );
+
+      expect(tunnel.cloudflareTunnelId, 'cf-tun-1');
+      expect(storage.stored.tunnels.single.cloudflareTunnelId, 'cf-tun-1');
+      expect(tunnel.status, TunnelStatus.error);
+      expect(api.deletedTunnelIds, isEmpty);
+    });
+
+    for (final failSave in [false, true]) {
+      test('迁移落盘期间禁止启动且结束后释放锁 failSave=$failSave', () async {
+        final storage = _Review5Storage();
+        final provider = createProvider(storage);
+        final tunnel = legacyTunnel();
+        await provider.addTunnel(tunnel);
+        final gate = Completer<void>();
+        storage
+          ..saveGate = gate
+          ..failHeldSave = failSave;
+        final migration = provider.migrateLegacyCloudflareTunnel(tunnel.id);
+        final failure = failSave
+            ? expectLater(migration, throwsA(isA<FileSystemException>()))
+            : null;
+        await storage.saveEntered.future;
+        try {
+          await provider.startTunnel(tunnel.id);
+          expect(engine.startedIds, isEmpty);
+          expect(tunnel.status, TunnelStatus.stopped);
+        } finally {
+          gate.complete();
+        }
+        if (failSave) {
+          await failure;
+          expect(tunnel.cloudflareTunnelId, isNull);
+          expect(storage.stored.tunnels.single.cloudflareTunnelId, isNull);
+        } else {
+          await migration;
+          expect(tunnel.cloudflareTunnelId, 'cf-tun-1');
+          expect(storage.stored.tunnels.single.cloudflareTunnelId, 'cf-tun-1');
+        }
+        await provider.startTunnel(tunnel.id);
+        expect(engine.startedIds, [tunnel.id]);
+      });
+    }
+
+    for (final failSave in [false, true]) {
+      test('升级落盘期间新旧 ID 均禁止启动且结束后释放锁 failSave=$failSave', () async {
+        final storage = _Review5Storage();
+        final provider = createProvider(storage);
+        await provider.addTunnel(
+          TunnelModel(id: 'quick', name: 'Quick', targetPort: 3000),
+        );
+        final gate = Completer<void>();
+        storage
+          ..saveGate = gate
+          ..failHeldSave = failSave;
+        final upgrade = provider.upgradeTunnelToAutoCloudflareCustom(
+          'quick',
+          zoneId: 'z-1',
+          zoneName: 'example.com',
+          autoStart: false,
+        );
+        final failure = failSave
+            ? expectLater(upgrade, throwsA(isA<FileSystemException>()))
+            : null;
+        await storage.saveEntered.future;
+        final replacementId = provider.tunnels.single.id;
+        try {
+          await provider.startTunnel('quick');
+          await provider.startTunnel(replacementId);
+          expect(engine.startedIds, isEmpty);
+          expect(provider.tunnels.single.status, TunnelStatus.stopped);
+        } finally {
+          gate.complete();
+        }
+        if (failSave) {
+          await failure;
+          expect(provider.tunnels.single.id, 'quick');
+          expect(storage.stored.tunnels.single.id, 'quick');
+          await provider.startTunnel(replacementId);
+          expect(engine.startedIds, isEmpty);
+          await provider.startTunnel('quick');
+          expect(engine.startedIds, ['quick']);
+        } else {
+          final result = await upgrade;
+          await provider.startTunnel(result.id);
+          expect(engine.startedIds, [replacementId]);
+        }
+      });
+    }
+
+    testWidgets('手动凭据模式禁用已绑定端口和域名输入但允许改名', (tester) async {
+      final provider = createProvider(_MemStorage());
+      final tunnel = boundTunnel();
+      await provider.addTunnel(tunnel);
+      provider.settings.cloudflareAuthMode = 'manual';
+      await _pumpEditDialog(tester, provider, tunnel);
+      final fields = tester
+          .widgetList<TextField>(find.byType(TextField))
+          .toList();
+
+      expect(fields[0].enabled, isNot(false));
+      expect(fields[1].enabled, isFalse);
+      expect(fields[2].enabled, isFalse);
+    });
+
+    testWidgets('手动 Token 记录禁用路由输入并说明控制台配置方式', (tester) async {
+      final provider = createProvider(_MemStorage());
+      final tunnel = legacyTunnel().copyWith(
+        token: 'standalone-token',
+        bindingMode: 'manual',
+      );
+      await provider.addTunnel(tunnel);
+      await _pumpEditDialog(tester, provider, tunnel);
+      final fields = tester
+          .widgetList<TextField>(find.byType(TextField))
+          .toList();
+      expect(fields[1].enabled, isFalse);
+      expect(fields[2].enabled, isFalse);
+      expect(fields[3].enabled, isNot(false));
+      expect(find.textContaining('请在 Cloudflare 控制台配置路由'), findsOneWidget);
+    });
+
+    testWidgets('编辑弹窗只提交用户改动并保留打开后更新的端口', (tester) async {
+      final provider = createProvider(_MemStorage());
+      final tunnel = TunnelModel(
+        id: 'quick',
+        name: 'Original',
+        targetPort: 3000,
+      );
+      await provider.addTunnel(tunnel);
+      await _pumpEditDialog(tester, provider, tunnel);
+      await tester.enterText(find.byType(TextField).first, 'Renamed');
+      await provider.updateTunnel(tunnel.copyWith(targetPort: 8080));
+      await tester.pump();
+      await tester.tap(find.text('保存修改'));
+      await tester.pump();
+
+      expect(tunnel.name, 'Renamed');
+      expect(tunnel.targetPort, 8080);
+    });
+  });
+
   group('12d8833 用户停止与配置提交', () {
     late _Review4Api api;
     late _FakeEngine engine;

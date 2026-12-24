@@ -706,6 +706,356 @@ void main() {
       };
     });
 
+    test('新增精确域名位于匹配通配符前并保留其他规则与配置', () async {
+      const unrelatedBefore = {
+        'hostname': 'before.example.net',
+        'service': 'http://localhost:5000',
+      };
+      const unrelatedAfter = {
+        'hostname': 'after.example.net',
+        'service': 'http://localhost:6000',
+      };
+      config = {
+        'originRequest': {'connectTimeout': 15},
+        'ingress': [unrelatedBefore, wildcard, unrelatedAfter, fallback],
+      };
+
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: 'Prod.Example.com',
+        localPort: 8080,
+        rejectExistingHostname: true,
+      );
+
+      expect(config['ingress'], [
+        unrelatedBefore,
+        {'hostname': prod, 'service': 'http://localhost:8080'},
+        wildcard,
+        unrelatedAfter,
+        fallback,
+      ]);
+      expect(config['originRequest'], {'connectTimeout': 15});
+    });
+
+    test('改域名时移到目标通配符前并保留旧域名路径规则', () async {
+      const oldPath = {
+        'hostname': 'old.example.net',
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      const oldDefault = {
+        'hostname': 'old.example.net',
+        'service': 'http://localhost:3000',
+        'originRequest': {'noTLSVerify': true},
+      };
+      config = {
+        'ingress': [wildcard, oldPath, oldDefault, fallback],
+      };
+
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: prod,
+        previousHostname: 'old.example.net',
+        localPort: 8080,
+        expectedLocalPort: 3000,
+      );
+
+      expect(config['ingress'], [
+        {...oldDefault, 'hostname': prod, 'service': 'http://localhost:8080'},
+        wildcard,
+        oldPath,
+        fallback,
+      ]);
+    });
+
+    test('新增更具体通配符位于覆盖它的宽通配符前', () async {
+      const unrelated = {
+        'hostname': '*.example.net',
+        'service': 'http://localhost:7000',
+      };
+      config = {
+        'ingress': [unrelated, wildcard, fallback],
+      };
+
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: '*.svc.example.com',
+        localPort: 8080,
+      );
+
+      expect(config['ingress'], [
+        unrelated,
+        {'hostname': '*.svc.example.com', 'service': 'http://localhost:8080'},
+        wildcard,
+        fallback,
+      ]);
+    });
+
+    test('调整默认路由时保留通配符前的同域名路径优先级', () async {
+      const pathRoute = {
+        'hostname': prod,
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      config = {
+        'ingress': [pathRoute, wildcard, prodRoute, fallback],
+      };
+
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: prod,
+        localPort: 8080,
+        expectedLocalPort: 3000,
+      );
+
+      expect(config['ingress'], [
+        pathRoute,
+        {'hostname': prod, 'service': 'http://localhost:8080'},
+        wildcard,
+        fallback,
+      ]);
+    });
+
+    test('越过同域名路径才能解除通配符遮蔽时拒绝写入', () async {
+      const pathRoute = {
+        'hostname': prod,
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      final original = [wildcard, pathRoute, prodRoute, fallback];
+      config = {'ingress': original};
+
+      await expectLater(
+        api.bindTunnelRoute(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostname: prod,
+          localPort: 8080,
+          expectedLocalPort: 3000,
+        ),
+        throwsA(
+          isA<Exception>().having(
+            (error) => error.toString(),
+            'message',
+            contains('路径规则'),
+          ),
+        ),
+      );
+
+      expect(recorded.where((request) => request.method == 'PUT'), isEmpty);
+      expect(config['ingress'], original);
+    });
+
+    for (final pathHostname in ['*.example.com', null]) {
+      test('新增精确域名保留纯路径规则 hostname=$pathHostname', () async {
+        final pathRoute = {
+          'hostname': ?pathHostname,
+          'path': '^/api/',
+          'service': 'http://localhost:7000',
+        };
+        config = {
+          'ingress': [pathRoute, fallback],
+        };
+
+        await api.bindTunnelRoute(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostname: prod,
+          localPort: 8080,
+        );
+
+        expect(config['ingress'], [
+          pathRoute,
+          {'hostname': prod, 'service': 'http://localhost:8080'},
+          fallback,
+        ]);
+      });
+    }
+
+    test('新增精确域名保留通配符前的路径规则优先级', () async {
+      const wildcardPath = {
+        'hostname': '*.example.com',
+        'path': '^/admin/',
+        'service': 'http://localhost:7000',
+        'originRequest': {
+          'access': {'required': true},
+        },
+      };
+      final original = [wildcardPath, wildcard, fallback];
+      config = {'ingress': original};
+
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: prod,
+        localPort: 8080,
+        rejectExistingHostname: true,
+      );
+
+      expect(config['ingress'], [
+        wildcardPath,
+        {'hostname': prod, 'service': 'http://localhost:8080'},
+        wildcard,
+        fallback,
+      ]);
+    });
+
+    test('解除遮蔽需要跨越通配符路径权限规则时拒绝写入', () async {
+      const wildcardPath = {
+        'hostname': '*.example.com',
+        'path': '^/admin/',
+        'service': 'http://localhost:7000',
+        'originRequest': {
+          'access': {'required': true},
+        },
+      };
+      final original = [wildcard, wildcardPath, fallback];
+      config = {'ingress': original};
+
+      await expectLater(
+        api.bindTunnelRoute(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostname: prod,
+          localPort: 8080,
+        ),
+        throwsException,
+      );
+
+      expect(config['ingress'], original);
+      expect(recorded.where((request) => request.method == 'PUT'), isEmpty);
+    });
+
+    test('新增更具体通配符不越过其子域名路径规则', () async {
+      for (final hostname in [
+        'prod.svc.example.com',
+        '*.deep.svc.example.com',
+      ]) {
+        final pathRoute = {
+          'hostname': hostname,
+          'path': '^/api/',
+          'service': 'http://localhost:7000',
+        };
+        final original = [wildcard, pathRoute, fallback];
+        config = {'ingress': original};
+
+        await expectLater(
+          api.bindTunnelRoute(
+            accountId: 'acc1',
+            tunnelId: 't1',
+            hostname: '*.svc.example.com',
+            localPort: 8080,
+          ),
+          throwsException,
+        );
+
+        expect(config['ingress'], original);
+      }
+      expect(recorded.where((request) => request.method == 'PUT'), isEmpty);
+    });
+
+    test('通配符不匹配根域名或无关后缀时不改变其优先级', () async {
+      for (final hostname in [
+        'example.com',
+        'notexample.com',
+        'prod.example.net',
+      ]) {
+        config = {
+          'ingress': [wildcard, fallback],
+        };
+
+        await api.bindTunnelRoute(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostname: hostname,
+          localPort: 8080,
+        );
+
+        expect(config['ingress'], [
+          wildcard,
+          {'hostname': hostname, 'service': 'http://localhost:8080'},
+          fallback,
+        ]);
+      }
+    });
+
+    test('星号兜底保留为最后规则且精确域名先于它', () async {
+      const starFallback = {'hostname': '*', 'service': 'http_status:503'};
+      config = {
+        'ingress': [starFallback],
+      };
+
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: prod,
+        localPort: 8080,
+      );
+
+      expect(config['ingress'], [
+        {'hostname': prod, 'service': 'http://localhost:8080'},
+        starFallback,
+      ]);
+    });
+
+    test('移动到通配符前的改域名路由可回滚并保留并发新增规则', () async {
+      const oldDefault = {
+        'hostname': 'old.example.net',
+        'service': 'http://localhost:3000',
+      };
+      const unrelated = {
+        'hostname': 'keep.example.net',
+        'service': 'http://localhost:5000',
+      };
+      const concurrent = {
+        'hostname': 'concurrent.example.net',
+        'service': 'http://localhost:6000',
+      };
+      config = {
+        'ingress': [wildcard, unrelated, oldDefault, fallback],
+      };
+      late Map<String, dynamic> previous;
+      late Map<String, dynamic> written;
+
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: prod,
+        previousHostname: 'old.example.net',
+        localPort: 8080,
+        expectedLocalPort: 3000,
+        onBeforeWrite: (before, after) {
+          previous = before;
+          written = after;
+        },
+      );
+      expect((config['ingress'] as List).first['hostname'], prod);
+      final currentIngress = config['ingress'] as List;
+      currentIngress.insert(0, concurrent);
+
+      expect(
+        await api.restoreTunnelRouteChange(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostnames: {'old.example.net', prod},
+          previousConfiguration: previous,
+          writtenConfiguration: written,
+        ),
+        isTrue,
+      );
+      expect(config['ingress'], [
+        concurrent,
+        wildcard,
+        unrelated,
+        oldDefault,
+        fallback,
+      ]);
+    });
+
     test('改端口不得合并同名域名的路径规则，无法确定归属时可拒绝写入', () async {
       const pathRoute = {
         'hostname': prod,

@@ -17,6 +17,7 @@ class EditTunnelDialog extends StatefulWidget {
 }
 
 class _EditTunnelDialogState extends State<EditTunnelDialog> {
+  late final TunnelModel _originalTunnel;
   late final TextEditingController _nameCtrl;
   late final TextEditingController _portCtrl;
   late final TextEditingController _domainCtrl;
@@ -26,6 +27,7 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
   @override
   void initState() {
     super.initState();
+    _originalTunnel = widget.tunnel.copyWith();
     _nameCtrl = TextEditingController(text: widget.tunnel.name);
     _portCtrl = TextEditingController(text: '${widget.tunnel.targetPort}');
     _domainCtrl = TextEditingController(text: widget.tunnel.customDomain ?? '');
@@ -45,37 +47,39 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
     final name = _nameCtrl.text.trim();
     final port = int.tryParse(_portCtrl.text.trim());
     if (name.isEmpty || port == null || port < 1 || port > 65535) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('请填写有效名称和端口 (1-65535)', style: TextStyle(fontSize: 12)),
-        behavior: SnackBarBehavior.floating,
-      ));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('请填写有效名称和端口 (1-65535)', style: TextStyle(fontSize: 12)),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
       return;
     }
 
     final domain = _domainCtrl.text.trim();
     if (widget.tunnel.mode == 'custom' && domain.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('自定义域名模式必须填写有效域名', style: TextStyle(fontSize: 12)),
-        behavior: SnackBarBehavior.floating,
-      ));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('自定义域名模式必须填写有效域名', style: TextStyle(fontSize: 12)),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
       return;
     }
 
     final provider = context.read<TunnelProvider>();
     final tokenText = _tokenCtrl.text.trim();
-    final canEditManualToken = !widget.tunnel.hasDedicatedCloudflareTunnel &&
-        widget.tunnel.provider == 'cloudflare' &&
-        widget.tunnel.mode == 'custom';
-    final updated = widget.tunnel.copyWith(
+    final canEditManualToken =
+        !_originalTunnel.hasDedicatedCloudflareTunnel &&
+        _originalTunnel.provider == 'cloudflare' &&
+        _originalTunnel.mode == 'custom';
+    final updated = _originalTunnel.copyWith(
       name: name,
       targetPort: port,
       customDomain: widget.tunnel.mode == 'custom' ? domain : null,
-      token: canEditManualToken
-          ? (tokenText.isEmpty ? null : tokenText)
-          : null,
+      token: canEditManualToken ? (tokenText.isEmpty ? null : tokenText) : null,
       clearToken: canEditManualToken && tokenText.isEmpty,
-      bindingMode:
-          canEditManualToken && tokenText.isNotEmpty ? 'manual' : null,
+      bindingMode: canEditManualToken && tokenText.isNotEmpty ? 'manual' : null,
     );
 
     setState(() => _saving = true);
@@ -86,6 +90,7 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
       try {
         await provider.updateTunnelWithCloudSync(
           updated,
+          original: _originalTunnel,
           zoneId: matchedZone?.id,
           allowOverwriteDns: false,
         );
@@ -99,6 +104,7 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
         }
         await provider.updateTunnelWithCloudSync(
           updated,
+          original: _originalTunnel,
           zoneId: matchedZone?.id,
           allowOverwriteDns: true,
         );
@@ -127,7 +133,9 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
   Widget build(BuildContext context) {
     final t = widget.tunnel;
     final provider = context.watch<TunnelProvider>();
-    final syncsCf = t.provider == 'cloudflare' &&
+    final canEditRoute = provider.canEditCloudflareRoute(t);
+    final syncsCf =
+        t.provider == 'cloudflare' &&
         t.mode == 'custom' &&
         t.hasDedicatedCloudflareTunnel &&
         provider.canManageCloudflareApi;
@@ -193,35 +201,45 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
                     decoration: _inputDecoration('服务名称'),
                   ),
                   const SizedBox(height: 12),
-                  const Text('本地目标端口',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textSub)),
+                  const Text(
+                    '本地目标端口',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textSub,
+                    ),
+                  ),
                   const SizedBox(height: 6),
                   TextField(
                     controller: _portCtrl,
+                    enabled: canEditRoute && !_saving,
                     keyboardType: TextInputType.number,
                     style: const TextStyle(
-                        fontSize: 12,
-                        fontFamily: 'Consolas',
-                        color: Colors.white),
+                      fontSize: 12,
+                      fontFamily: 'Consolas',
+                      color: Colors.white,
+                    ),
                     decoration: _inputDecoration('8080'),
                   ),
                   if (t.mode == 'custom') ...[
                     const SizedBox(height: 12),
-                    const Text('自定义域名',
-                        style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textSub)),
+                    const Text(
+                      '自定义域名',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     TextField(
                       controller: _domainCtrl,
+                      enabled: canEditRoute && !_saving,
                       style: const TextStyle(
-                          fontSize: 12,
-                          fontFamily: 'Consolas',
-                          color: Colors.white),
+                        fontSize: 12,
+                        fontFamily: 'Consolas',
+                        color: Colors.white,
+                      ),
                       decoration: _inputDecoration('app.example.com'),
                     ),
                   ],
@@ -245,12 +263,27 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
                       decoration: _inputDecoration('留空则回退使用全局手动 Token'),
                     ),
                   ],
-                  if (syncsCf) ...[
+                  if (!canEditRoute) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      t.hasDedicatedCloudflareTunnel
+                          ? '修改已绑定的端口和域名需要切换到资源所属账号的 Cloudflare API 模式并同步账户。当前仍可修改显示名称。'
+                          : '此记录使用手动 Token 或旧版共享隧道，请在 Cloudflare 控制台配置路由，或先关联、迁移为独立 Tunnel。当前仍可修改名称和手动 Token。',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        color: AppColors.amber,
+                        height: 1.4,
+                      ),
+                    ),
+                  ] else if (syncsCf) ...[
                     const SizedBox(height: 10),
                     Text(
                       '保存时将增量同步更新 Cloudflare Tunnel (${t.cloudflareTunnelName ?? t.cloudflareTunnelId}) 的远端 Ingress 与 DNS 记录（不会清空其他既有规则）。',
                       style: const TextStyle(
-                          fontSize: 10.5, color: AppColors.sky, height: 1.4),
+                        fontSize: 10.5,
+                        color: AppColors.sky,
+                        height: 1.4,
+                      ),
                     ),
                   ],
                 ],

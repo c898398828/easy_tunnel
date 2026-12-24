@@ -832,6 +832,15 @@ class _MoreMenu extends StatelessWidget {
   }
 }
 
+String _migrationStatusMessage(TunnelModel tunnel) {
+  final status = switch (tunnel.status) {
+    TunnelStatus.running => '新代理已连接',
+    TunnelStatus.starting => '新代理启动中，请等待连接确认',
+    _ => '隧道保持停止，可稍后手动启动',
+  };
+  return '隧道「${tunnel.name}」的独立 Tunnel 配置和 DNS 已保存，$status';
+}
+
 Future<bool> _migrateLegacyTunnel(
   BuildContext context,
   TunnelProvider provider,
@@ -843,7 +852,7 @@ Future<bool> _migrateLegacyTunnel(
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '隧道「${tunnel.name}」已迁移为独立 Cloudflare Tunnel',
+            _migrationStatusMessage(tunnel),
             style: const TextStyle(fontSize: 12),
           ),
           behavior: SnackBarBehavior.floating,
@@ -869,7 +878,7 @@ Future<bool> _migrateLegacyTunnel(
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '隧道「${tunnel.name}」已迁移并更新 DNS 指向独立 Tunnel',
+              _migrationStatusMessage(tunnel),
               style: const TextStyle(fontSize: 12),
             ),
             behavior: SnackBarBehavior.floating,
@@ -882,7 +891,10 @@ Future<bool> _migrateLegacyTunnel(
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('迁移失败: $e', style: const TextStyle(fontSize: 12)),
+            content: Text(
+              e is CloudflareTunnelSwitchException ? e.message : '迁移失败: $e',
+              style: const TextStyle(fontSize: 12),
+            ),
             behavior: SnackBarBehavior.floating,
             backgroundColor: const Color(0xFF3A1D1D),
           ),
@@ -894,7 +906,10 @@ Future<bool> _migrateLegacyTunnel(
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('迁移失败: $e', style: const TextStyle(fontSize: 12)),
+          content: Text(
+            e is CloudflareTunnelSwitchException ? e.message : '迁移失败: $e',
+            style: const TextStyle(fontSize: 12),
+          ),
           behavior: SnackBarBehavior.floating,
           backgroundColor: const Color(0xFF3A1D1D),
         ),
@@ -1531,4 +1546,3 @@ class _BannerActionChip extends StatelessWidget {
     );
   }
 }
-

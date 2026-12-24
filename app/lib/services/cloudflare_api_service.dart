@@ -500,6 +500,7 @@ class CloudflareApiService {
       throw Exception('域名 $sourceHost 未能确认唯一的默认 Ingress 路由，请人工核对');
     }
 
+    late int defaultRuleIndex;
     if (defaultRuleIndices.isNotEmpty) {
       final index = defaultRuleIndices.single;
       final previousRule = Map<String, dynamic>.from(ingressList[index] as Map);
@@ -512,23 +513,48 @@ class CloudflareApiService {
         'hostname': normalizedHost,
         'service': 'http://localhost:$localPort',
       };
+      defaultRuleIndex = index;
     } else {
       final catchAllIndex = ingressList.indexWhere(
-        (rule) =>
-            (rule['hostname'] as String? ?? '').trim().isEmpty &&
-            (rule['path'] as String? ?? '').isEmpty,
+        (rule) => _isCatchAllIngressRule(rule as Map),
       );
-      ingressList.insert(
-        catchAllIndex < 0 ? ingressList.length : catchAllIndex,
-        {'hostname': normalizedHost, 'service': 'http://localhost:$localPort'},
-      );
+      defaultRuleIndex = catchAllIndex < 0 ? ingressList.length : catchAllIndex;
+      ingressList.insert(defaultRuleIndex, {
+        'hostname': normalizedHost,
+        'service': 'http://localhost:$localPort',
+      });
     }
 
-    if (!ingressList.any(
-      (rule) =>
-          (rule['hostname'] as String? ?? '').trim().isEmpty &&
-          (rule['path'] as String? ?? '').isEmpty,
-    )) {
+    var shadowingRuleIndex = -1;
+    for (var index = 0; index < defaultRuleIndex; index++) {
+      final rule = ingressList[index] as Map;
+      final ruleHost = (rule['hostname'] as String? ?? '').trim().toLowerCase();
+      if ((rule['path'] as String? ?? '').isEmpty &&
+          ruleHost != normalizedHost &&
+          _matchesIngressHostname(ruleHost, normalizedHost)) {
+        shadowingRuleIndex = index;
+        break;
+      }
+    }
+    if (shadowingRuleIndex >= 0) {
+      final crossesPathRule = ingressList
+          .sublist(shadowingRuleIndex, defaultRuleIndex)
+          .any((rule) {
+            final ruleHost = (rule['hostname'] as String? ?? '')
+                .trim()
+                .toLowerCase();
+            return (rule['path'] as String? ?? '').isNotEmpty &&
+                (_matchesIngressHostname(ruleHost, normalizedHost) ||
+                    _matchesIngressHostname(normalizedHost, ruleHost));
+          });
+      if (crossesPathRule) {
+        throw Exception('域名 $normalizedHost 被前置通配符遮蔽，调整优先级会覆盖现有路径规则，请人工核对');
+      }
+      final defaultRule = ingressList.removeAt(defaultRuleIndex);
+      ingressList.insert(shadowingRuleIndex, defaultRule);
+    }
+
+    if (!ingressList.any((rule) => _isCatchAllIngressRule(rule as Map))) {
       ingressList.add({'service': 'http_status:404'});
     }
 
@@ -545,6 +571,19 @@ class CloudflareApiService {
       configuration: configBody,
     );
   }
+
+  static bool _isCatchAllIngressRule(Map rule) {
+    final hostname = (rule['hostname'] as String? ?? '').trim();
+    return (hostname.isEmpty || hostname == '*') &&
+        (rule['path'] as String? ?? '').isEmpty;
+  }
+
+  static bool _matchesIngressHostname(String ruleHostname, String hostname) =>
+      ruleHostname.isEmpty ||
+      ruleHostname == '*' ||
+      ruleHostname == hostname ||
+      (ruleHostname.startsWith('*.') &&
+          hostname.endsWith(ruleHostname.substring(1)));
 
   Future<Map<String, dynamic>?> getTunnelConfiguration({
     required String accountId,
