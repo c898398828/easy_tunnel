@@ -12,6 +12,7 @@ import 'package:easy_tunnel/services/docker_service.dart';
 import 'package:easy_tunnel/services/port_monitor_service.dart';
 import 'package:easy_tunnel/services/storage_service.dart';
 import 'package:easy_tunnel/services/tunnel_engine.dart';
+import 'package:easy_tunnel/services/usage_history_service.dart';
 import 'package:easy_tunnel/ui/widgets/engine_config_dialog.dart';
 
 class _MemStorage extends StorageService {
@@ -447,7 +448,219 @@ Future<void> _waitUntil(
   }
 }
 
+// 12d8833. 用闸门指定异步顺序，不依赖云端凭据或真实代理进程。
+class _Review4Api extends _Review2CfApi {
+  final entered = Completer<void>();
+
+  @override
+  Future<CloudflareCreatedTunnel> createTunnel({
+    required String accountId,
+    required String name,
+  }) async {
+    if (!entered.isCompleted) entered.complete();
+    return super.createTunnel(accountId: accountId, name: name);
+  }
+}
+
+class _Review4History extends UsageHistory {
+  @override
+  Future<void> saveTo(File file) async {}
+}
+
+class _Review4Provider extends TunnelProvider {
+  _Review4Provider(_MemStorage store, _Review4Api api, _FakeEngine fake)
+      : super(
+          storage: store,
+          deps: _DepsStub(),
+          engine: fake,
+          portMonitor: _PortStub(),
+          docker: _DockerStub(),
+          cloudflareApiFactory: (_) => api,
+          autoSubdomainLabelGenerator: () => 'et-repro',
+        ) {
+    deviceId = 'device-local';
+    settings
+      ..cloudflareAuthMode = 'api'
+      ..cloudflareToken = 'legacy-runtime'
+      ..cloudflareApiToken = 'test-token'
+      ..cloudflareAccountId = 'acc-1';
+    cloudflareZones = api.zones;
+  }
+
+  // 隔离 dispose 的历史记录写入。
+  final _history = _Review4History();
+  @override
+  UsageHistory get usage => _history;
+}
+
+// 模拟 StorageService.save 的入队快照与串行写入。首个写入等待后失败。
+class _Review4Disk extends _MemStorage {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  Future<void> idle = Future.value();
+
+  @override
+  Future<void> save(AppConfig config) {
+    final snapshot = AppConfig.fromJson(config.toJson());
+    final write = idle.then<void>((_) async {
+      if (!entered.isCompleted) {
+        entered.complete();
+        await release.future;
+        throw const FileSystemException('temporary write failure');
+      }
+      stored = snapshot;
+    });
+    idle = write.catchError((_) {});
+    return write;
+  }
+}
+
+class _Review4HeldSave extends _MemStorage {
+  Completer<void>? nextSaveGate;
+  final nextSaveEntered = Completer<void>();
+
+  @override
+  Future<void> save(AppConfig config) async {
+    final gate = nextSaveGate;
+    nextSaveGate = null;
+    if (gate != null) {
+      nextSaveEntered.complete();
+      await gate.future;
+    }
+    await super.save(config);
+  }
+}
+
 void main() {
+  group('12d8833 用户停止与配置提交', () {
+    late _Review4Api api;
+    late _FakeEngine engine;
+
+    setUp(() {
+      api = _Review4Api();
+      engine = _FakeEngine();
+    });
+
+    test('在队列中等待的升级超过全部停止的等待期限后仍不得自动上线', () async {
+      final p = _Review4Provider(_MemStorage(), api, engine);
+      addTearDown(p.dispose);
+      await p.addTunnel(TunnelModel(id: 'q', name: 'Quick', targetPort: 8787));
+
+      // A 占用配置队列，B 的升级已提交，尚未进入实际升级函数。
+      api.createTunnelGate = Completer<void>();
+      final first = p.createCloudflareCustomTunnel(
+        name: 'A',
+        targetPort: 3000,
+        zoneId: 'z-1',
+        hostname: 'a.example.com',
+      );
+      await api.entered.future.timeout(const Duration(seconds: 3));
+      final second = p.upgradeTunnelToAutoCloudflareCustom(
+        'q',
+        zoneId: 'z-1',
+        zoneName: 'example.com',
+      );
+      try {
+        await p.stopAll().timeout(const Duration(seconds: 10));
+        expect(p.pendingMutationCount, greaterThan(0));
+      } finally {
+        api.createTunnelGate!.complete();
+      }
+      await first;
+      final result = await second;
+      // 不依赖真实 metrics 端口分配速度，启动意图一旦生效，状态就会改变。
+      expect(result.status, TunnelStatus.stopped);
+      expect(engine.startedIds, isEmpty);
+    });
+
+    test('迁移开始后用户主动停止该条记录，完成迁移不能重启', () async {
+      final p = _Review4Provider(_MemStorage(), api, engine);
+      addTearDown(p.dispose);
+      final t = TunnelModel(
+        id: 'old',
+        name: 'Legacy',
+        mode: 'custom',
+        customDomain: 'legacy.example.com',
+        targetPort: 3000,
+      );
+      await p.addTunnel(t);
+      await p.startTunnel(t.id);
+      expect(t.processPid, isNotNull);
+      // 预置已上线状态，不触发对本地服务的健康检查。
+      t.status = TunnelStatus.running;
+      api.createTunnelGate = Completer<void>();
+      final migration = p.migrateLegacyCloudflareTunnel(t.id, zoneId: 'z-1');
+      await api.entered.future.timeout(const Duration(seconds: 3));
+      try {
+        expect(await p.stopTunnel(t.id), isTrue);
+        expect(t.status, TunnelStatus.stopped);
+      } finally {
+        api.createTunnelGate!.complete();
+      }
+      await migration;
+      expect(t.status, TunnelStatus.stopped);
+      expect(engine.startedIds, ['old']);
+    });
+
+    test('Quick 冷却写入不能持久化正在回滚的记录', () async {
+      final disk = _Review4Disk();
+      final p = _Review4Provider(disk, api, engine);
+      addTearDown(p.dispose);
+      final adding = expectLater(
+        p.addTunnel(TunnelModel(id: 'bad', name: 'Bad', targetPort: 8080)),
+        throwsA(isA<FileSystemException>()),
+      );
+      await disk.entered.future.timeout(const Duration(seconds: 3));
+      p.resumeQuickQueue();
+      disk.release.complete();
+      await adding;
+      await _waitUntil(() => p.pendingMutationCount == 0);
+      await disk.idle;
+      expect(p.tunnels, isEmpty);
+      expect(disk.stored.tunnels, isEmpty);
+    });
+
+    test('升级云端创建期间单条停止后保留新配置且不自动上线', () async {
+      final p = _Review4Provider(_MemStorage(), api, engine);
+      addTearDown(p.dispose);
+      await p.addTunnel(TunnelModel(id: 'q', name: 'Quick', targetPort: 8787));
+      api.createTunnelGate = Completer<void>();
+      final upgrading = p.upgradeTunnelToAutoCloudflareCustom(
+        'q', zoneId: 'z-1', zoneName: 'example.com',
+      );
+      await api.entered.future.timeout(const Duration(seconds: 3));
+      expect(await p.stopTunnel('q'), isTrue);
+      api.createTunnelGate!.complete();
+      final result = await upgrading;
+      await _waitUntil(() => p.pendingMutationCount == 0);
+
+      expect(result.status, TunnelStatus.stopped);
+      expect(result.cloudflareTunnelId, isNotNull);
+      expect(engine.startedIds, isEmpty);
+    });
+
+    test('升级新记录保存期间用户停止新 ID 后不得覆盖停止意图', () async {
+      final storage = _Review4HeldSave();
+      final p = _Review4Provider(storage, api, engine);
+      addTearDown(p.dispose);
+      await p.addTunnel(TunnelModel(id: 'q', name: 'Quick', targetPort: 8787));
+      final gate = Completer<void>();
+      storage.nextSaveGate = gate;
+      final upgrading = p.upgradeTunnelToAutoCloudflareCustom(
+        'q', zoneId: 'z-1', zoneName: 'example.com',
+      );
+      await storage.nextSaveEntered.future.timeout(const Duration(seconds: 3));
+      final replacement = p.tunnels.single;
+      expect(replacement.id, isNot('q'));
+      expect(await p.stopTunnel(replacement.id), isTrue);
+      gate.complete();
+      final result = await upgrading;
+
+      expect(result.status, TunnelStatus.stopped);
+      expect(engine.startedIds, isEmpty);
+    });
+  });
+
   group('P0-1: stopAll 取消并发升级自动启动并汇总停止失败 PID', () {
     test('升级进行中触发 stopAll，升级完成后不会自动启动新隧道', () async {
       final storage = _MemStorage();
@@ -819,6 +1032,13 @@ void main() {
       final updated = TunnelModel.fromJson(existing.toJson())
         ..customDomain = 'new.example.com';
 
+      api.configurations['tun-1'] = {
+        'ingress': [
+          {'hostname': 'old.example.com', 'service': 'http://localhost:8080'},
+          {'service': 'http_status:404'},
+        ],
+      };
+
       storage.failNextSave = true;
       await expectLater(
         provider.updateTunnelWithCloudSync(updated),
@@ -908,7 +1128,8 @@ void main() {
           .onUrl('https://pending-reg-123.trycloudflare.com');
 
       await _waitUntil(
-        () => provider.tunnelById('q-reg')?.status == TunnelStatus.error,
+        () => provider.tunnelById('q-reg')?.status == TunnelStatus.error &&
+            provider.tunnelById('q-reg')?.processPid == null,
       );
       expect(provider.tunnelById('q-reg')?.lastErrorStage, 'registration');
       expect(

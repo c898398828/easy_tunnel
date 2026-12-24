@@ -431,6 +431,7 @@ class CloudflareApiService {
   /// - [replaceAll] 为 true 时仅适用于刚创建的全新空白 Tunnel，直接写入专属路由 + 兜底 404。
   /// - [replaceAll] 为 false 时会先严格读取现有配置；若读取异常（非 404）直接抛出，
   ///   保留不属于当前记录的所有其他路由、原有规则的 `originRequest` 以及自定义 catch-all 规则。
+  /// - 默认规则原位更新，并通过 [expectedLocalPort] 核对旧服务地址，同域名路径规则保留原配置。
   Future<void> bindTunnelRoute({
     required String accountId,
     required String tunnelId,
@@ -439,15 +440,18 @@ class CloudflareApiService {
     bool replaceAll = false,
     String? previousHostname,
     bool rejectExistingHostname = false,
+    int? expectedLocalPort,
     void Function(Map<String, dynamic> previous, Map<String, dynamic> written)?
     onBeforeWrite,
   }) async {
     final normalizedHost = hostname.trim().toLowerCase();
     final normalizedPrev = previousHostname?.trim().toLowerCase();
+    final sourceHost = normalizedPrev?.isNotEmpty == true
+        ? normalizedPrev!
+        : normalizedHost;
+    final renaming = sourceHost != normalizedHost;
     Map<String, dynamic> configBody = {};
     final List<dynamic> ingressList = [];
-    final List<dynamic> preservedCatchAlls = [];
-    Map<String, dynamic>? preservedRuleExtra;
     Map<String, dynamic> previousConfiguration = {};
 
     if (!replaceAll) {
@@ -459,52 +463,73 @@ class CloudflareApiService {
       if (existingConfig != null) {
         previousConfiguration = Map<String, dynamic>.from(existingConfig);
         configBody = Map<String, dynamic>.from(existingConfig);
-        if (existingConfig['ingress'] is List) {
-          for (final item in existingConfig['ingress'] as List) {
-            if (item is Map) {
-              final itemHost = (item['hostname'] as String?)
-                  ?.trim()
-                  .toLowerCase();
-              final hasHostname = itemHost != null && itemHost.isNotEmpty;
-              if (rejectExistingHostname &&
-                  itemHost == normalizedHost &&
-                  itemHost != normalizedPrev) {
-                throw Exception('域名 $normalizedHost 已存在 Ingress 路由，请通过原绑定修改配置');
-              }
-              if (!hasHostname) {
-                preservedCatchAlls.add(Map<String, dynamic>.from(item));
-                continue;
-              }
-              final matchesTarget = itemHost == normalizedHost ||
-                  (normalizedPrev != null &&
-                      normalizedPrev.isNotEmpty &&
-                      itemHost == normalizedPrev);
-              if (matchesTarget) {
-                preservedRuleExtra ??= Map<String, dynamic>.from(item)
-                  ..remove('hostname')
-                  ..remove('service');
-                continue;
-              }
-            }
-            ingressList.add(item);
-          }
+        final ingress = existingConfig['ingress'];
+        if (ingress != null && ingress is! List) {
+          throw Exception('远端 Ingress 配置格式无效，请人工核对');
+        }
+        ingressList.addAll(ingress as List? ?? []);
+      }
+    }
+
+    final defaultRuleIndices = <int>[];
+    var hasSourceRules = false;
+    for (var index = 0; index < ingressList.length; index++) {
+      final rule = ingressList[index];
+      if (rule is! Map ||
+          (rule['hostname'] != null && rule['hostname'] is! String) ||
+          (rule['path'] != null && rule['path'] is! String)) {
+        throw Exception('远端存在未识别的 Ingress 规则，请人工核对');
+      }
+      final ruleHost = (rule['hostname'] as String? ?? '').trim().toLowerCase();
+      if (ruleHost == normalizedHost &&
+          (renaming ||
+              (rejectExistingHostname && normalizedPrev != normalizedHost))) {
+        throw Exception('域名 $normalizedHost 已存在 Ingress 路由，请通过原绑定修改配置');
+      }
+      if (ruleHost == sourceHost) {
+        hasSourceRules = true;
+        if ((rule['path'] as String? ?? '').isEmpty) {
+          defaultRuleIndices.add(index);
         }
       }
     }
 
-    final newRule = <String, dynamic>{
-      ...?preservedRuleExtra,
-      'hostname': normalizedHost,
-      'service': 'http://localhost:$localPort',
-    };
-    ingressList.add(newRule);
+    if (defaultRuleIndices.length > 1 ||
+        (defaultRuleIndices.isEmpty &&
+            (hasSourceRules || renaming || expectedLocalPort != null))) {
+      throw Exception('域名 $sourceHost 未能确认唯一的默认 Ingress 路由，请人工核对');
+    }
 
-    if (preservedCatchAlls.isNotEmpty) {
-      ingressList.addAll(preservedCatchAlls);
+    if (defaultRuleIndices.isNotEmpty) {
+      final index = defaultRuleIndices.single;
+      final previousRule = Map<String, dynamic>.from(ingressList[index] as Map);
+      if (expectedLocalPort != null &&
+          previousRule['service'] != 'http://localhost:$expectedLocalPort') {
+        throw Exception('域名 $sourceHost 的默认 Ingress 服务已被修改，请人工核对');
+      }
+      ingressList[index] = {
+        ...previousRule,
+        'hostname': normalizedHost,
+        'service': 'http://localhost:$localPort',
+      };
     } else {
-      ingressList.add({
-        'service': 'http_status:404',
-      });
+      final catchAllIndex = ingressList.indexWhere(
+        (rule) =>
+            (rule['hostname'] as String? ?? '').trim().isEmpty &&
+            (rule['path'] as String? ?? '').isEmpty,
+      );
+      ingressList.insert(
+        catchAllIndex < 0 ? ingressList.length : catchAllIndex,
+        {'hostname': normalizedHost, 'service': 'http://localhost:$localPort'},
+      );
+    }
+
+    if (!ingressList.any(
+      (rule) =>
+          (rule['hostname'] as String? ?? '').trim().isEmpty &&
+          (rule['path'] as String? ?? '').isEmpty,
+    )) {
+      ingressList.add({'service': 'http_status:404'});
     }
 
     configBody['ingress'] = ingressList;
@@ -567,7 +592,7 @@ class CloudflareApiService {
     return left == right;
   }
 
-  /// 只恢复本次修改的主机名规则，并保留并发添加的其他主机名。
+  /// 恢复本次修改的规则及原优先级，并保留并发添加的其他主机名。
   Future<bool> restoreTunnelRouteChange({
     required String accountId,
     required String tunnelId,
@@ -580,39 +605,122 @@ class CloudflareApiService {
       tunnelId: tunnelId,
     );
     final currentConfig = current ?? <String, dynamic>{};
-    final currentIngress = List<dynamic>.from(
-      currentConfig['ingress'] as List? ?? [],
+    final currentRawIngress = currentConfig['ingress'];
+    final previousRawIngress = previousConfiguration['ingress'];
+    final writtenRawIngress = writtenConfiguration['ingress'];
+    if ((currentRawIngress != null && currentRawIngress is! List) ||
+        (previousRawIngress != null && previousRawIngress is! List) ||
+        (writtenRawIngress != null && writtenRawIngress is! List)) {
+      return false;
+    }
+    final currentIngress = List<dynamic>.from(currentRawIngress as List? ?? []);
+    final previousIngress = List<dynamic>.from(
+      previousRawIngress as List? ?? [],
     );
+    final writtenIngress = List<dynamic>.from(writtenRawIngress as List? ?? []);
+    if ([
+      ...currentIngress,
+      ...previousIngress,
+      ...writtenIngress,
+    ].any((rule) => rule is! Map)) {
+      return false;
+    }
+    final normalizedHosts = hostnames
+        .map((host) => host.trim().toLowerCase())
+        .toSet();
     bool affected(dynamic rule) =>
         rule is Map &&
-        hostnames.contains((rule['hostname'] as String?)?.trim().toLowerCase());
-    final previousRules = (previousConfiguration['ingress'] as List? ?? [])
-        .where(affected)
-        .toList();
-    final writtenRules = (writtenConfiguration['ingress'] as List? ?? [])
-        .where(affected)
-        .toList();
+        normalizedHosts.contains(
+          (rule['hostname'] as String?)?.trim().toLowerCase(),
+        );
+    final previousRules = previousIngress.where(affected).toList();
+    final writtenRules = writtenIngress.where(affected).toList();
     final currentRules = currentIngress.where(affected).toList();
-    if (_sameJson(currentRules, previousRules)) return true;
-    if (!_sameJson(currentRules, writtenRules)) return false;
-
-    var insertionIndex = currentIngress.indexWhere(affected);
-    currentIngress.removeWhere(affected);
-    if (insertionIndex < 0) {
-      insertionIndex = currentIngress.indexWhere(
-        (rule) =>
-            rule is Map && (rule['hostname'] as String? ?? '').trim().isEmpty,
-      );
-      if (insertionIndex < 0) insertionIndex = currentIngress.length;
+    if (!_sameJson(currentRules, previousRules) &&
+        !_sameJson(currentRules, writtenRules)) {
+      return false;
     }
-    currentIngress.insertAll(
-      insertionIndex.clamp(0, currentIngress.length),
-      previousRules,
-    );
+
+    // 未修改的规则作为位置锚点，同域名路径规则也参与核对原顺序。
+    final anchors = <dynamic>[
+      for (var index = 0; index < previousIngress.length; index++)
+        if (!affected(previousIngress[index]) ||
+            (index < writtenIngress.length &&
+                _sameJson(previousIngress[index], writtenIngress[index])))
+          previousIngress[index],
+    ];
+    bool isAnchor(dynamic rule) =>
+        anchors.any((anchor) => _sameJson(anchor, rule));
+    bool needsRestore(dynamic rule) => affected(rule) && !isAnchor(rule);
+    final previousRestoredRules = previousIngress.where(needsRestore).toList();
+    final currentRestoredRules = currentIngress.where(needsRestore).toList();
+    var previousAnchorIndex = -1;
+    for (final anchor in anchors) {
+      final matches = <int>[
+        for (var index = 0; index < currentIngress.length; index++)
+          if (!needsRestore(currentIngress[index]) &&
+              _sameJson(currentIngress[index], anchor))
+            index,
+      ];
+      if (matches.length != 1 || matches.single <= previousAnchorIndex) {
+        return false;
+      }
+      previousAnchorIndex = matches.single;
+    }
+
+    var mergedIngress = List<dynamic>.from(currentIngress);
+    var restoredInPlace = false;
+    if (previousRestoredRules.length == currentRestoredRules.length) {
+      var restoredIndex = 0;
+      for (var index = 0; index < mergedIngress.length; index++) {
+        if (needsRestore(mergedIngress[index])) {
+          mergedIngress[index] = previousRestoredRules[restoredIndex++];
+        }
+      }
+      final originalRuleOrder = mergedIngress
+          .where((rule) => previousIngress.any((original) => _sameJson(original, rule)))
+          .toList();
+      restoredInPlace = _sameJson(originalRuleOrder, previousIngress);
+    }
+    if (!restoredInPlace) {
+      if (anchors.isEmpty && previousRestoredRules.isNotEmpty) return false;
+      mergedIngress = List<dynamic>.from(currentIngress);
+      mergedIngress.removeWhere(needsRestore);
+      var insertionIndex = mergedIngress.length;
+      for (final rule in previousIngress.reversed) {
+        if (needsRestore(rule)) {
+          mergedIngress.insert(insertionIndex, rule);
+        } else {
+          insertionIndex = mergedIngress.indexWhere(
+            (currentRule) => _sameJson(currentRule, rule),
+          );
+        }
+      }
+    }
+
+    // 恢复旧优先级时，当前新增规则与恢复规则之间的相对顺序也须保持。
+    if (previousRestoredRules.length == currentRestoredRules.length) {
+      final currentPriority = <dynamic>[];
+      var restoredIndex = 0;
+      for (final rule in currentIngress) {
+        if (isAnchor(rule)) continue;
+        currentPriority.add(
+          needsRestore(rule) ? previousRestoredRules[restoredIndex++] : rule,
+        );
+      }
+      final restoredPriority = mergedIngress.where((rule) => !isAnchor(rule)).toList();
+      if (!_sameJson(currentPriority, restoredPriority)) {
+        return false;
+      }
+    } else if (previousRestoredRules.isNotEmpty &&
+        currentIngress.any((rule) => !isAnchor(rule) && !needsRestore(rule))) {
+      return false;
+    }
+    if (_sameJson(mergedIngress, currentIngress)) return true;
     await setTunnelConfiguration(
       accountId: accountId,
       tunnelId: tunnelId,
-      configuration: {...currentConfig, 'ingress': currentIngress},
+      configuration: {...currentConfig, 'ingress': mergedIngress},
     );
     return true;
   }

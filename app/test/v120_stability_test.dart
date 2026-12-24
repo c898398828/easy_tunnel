@@ -258,6 +258,7 @@ class _AutoCfFakeApi extends CloudflareApiService {
     required String tunnelId,
     required String hostname,
     required int localPort,
+    int? expectedLocalPort,
     bool replaceAll = false,
     String? previousHostname,
     bool rejectExistingHostname = false,
@@ -272,6 +273,7 @@ class _AutoCfFakeApi extends CloudflareApiService {
       tunnelId: tunnelId,
       hostname: hostname,
       localPort: localPort,
+      expectedLocalPort: expectedLocalPort,
       replaceAll: replaceAll,
       previousHostname: previousHostname,
       rejectExistingHostname: rejectExistingHostname,
@@ -387,6 +389,7 @@ class _AutoCfFakeApi extends CloudflareApiService {
       throw Exception('rollback tunnel delete timeout');
     }
     deletedTunnelIds.add(tunnelId);
+    configurations.remove(tunnelId);
   }
 
   @override

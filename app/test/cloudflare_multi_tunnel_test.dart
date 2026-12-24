@@ -171,6 +171,7 @@ class _FakeCloudflareApi extends CloudflareApiService {
     }
     deletedTunnelIds.add(tunnelId);
     remoteTunnels.removeWhere((t) => t.id == tunnelId);
+    configurations.remove(tunnelId);
   }
 
   @override
@@ -211,6 +212,7 @@ class _FakeCloudflareApi extends CloudflareApiService {
     required String tunnelId,
     required String hostname,
     required int localPort,
+    int? expectedLocalPort,
     bool replaceAll = false,
     String? previousHostname,
     bool rejectExistingHostname = false,
@@ -232,6 +234,7 @@ class _FakeCloudflareApi extends CloudflareApiService {
       tunnelId: tunnelId,
       hostname: hostname,
       localPort: localPort,
+      expectedLocalPort: expectedLocalPort,
       replaceAll: replaceAll,
       previousHostname: previousHostname,
       rejectExistingHostname: rejectExistingHostname,
@@ -403,11 +406,26 @@ class _Review3CloudflareApi extends _FakeCloudflareApi {
   final bindingEntered = Completer<void>();
 
   @override
+  Future<void> deleteTunnel({
+    required String accountId,
+    required String tunnelId,
+    bool cascade = true,
+  }) async {
+    await super.deleteTunnel(
+      accountId: accountId,
+      tunnelId: tunnelId,
+      cascade: cascade,
+    );
+    routePorts.remove(tunnelId);
+  }
+
+  @override
   Future<void> bindTunnelRoute({
     required String accountId,
     required String tunnelId,
     required String hostname,
     required int localPort,
+    int? expectedLocalPort,
     bool replaceAll = false,
     String? previousHostname,
     bool rejectExistingHostname = false,
@@ -421,6 +439,7 @@ class _Review3CloudflareApi extends _FakeCloudflareApi {
       tunnelId: tunnelId,
       hostname: hostname,
       localPort: localPort,
+      expectedLocalPort: expectedLocalPort,
       replaceAll: replaceAll,
       previousHostname: previousHostname,
       rejectExistingHostname: rejectExistingHostname,
@@ -773,6 +792,41 @@ void main() {
     expect(api.boundRoutes.last['hostname'], 'v2.example.com');
     expect(api.deletedDnsRecordIds, ['dns-1']);
     provider.dispose();
+  });
+
+  test('改域名保留原域名的路径规则及 DNS，路径流量继续可路由', () async {
+    final api = _FakeCloudflareApi();
+    final storage = _FakeStorage();
+    final provider = _makeProvider(storage: storage, api: api);
+    addTearDown(provider.dispose);
+    provider.deviceId = 'dev12345-6789-abcd';
+    provider.settings
+      ..cloudflareApiToken = 'api-token'
+      ..cloudflareAccountId = 'acc1';
+    provider.cloudflareZones = api.zones;
+    final tunnel = await provider.createCloudflareCustomTunnel(
+      name: 'App', targetPort: 3000,
+      hostname: 'old.example.com', zoneId: 'z1',
+    );
+    final oldDnsId = tunnel.dnsRecordId;
+    final pathRule = {
+      'hostname': 'old.example.com',
+      'path': '^/api/',
+      'service': 'http://localhost:7000',
+    };
+    (api.configurations[tunnel.cloudflareTunnelId]!['ingress'] as List)
+        .insert(0, pathRule);
+
+    await provider.updateTunnelWithCloudSync(
+      tunnel.copyWith(customDomain: 'new.example.com', targetPort: 8080),
+      zoneId: 'z1',
+    );
+
+    final ingress = api.configurations[tunnel.cloudflareTunnelId]!['ingress'] as List;
+    expect(ingress.first, pathRule);
+    expect(api.dnsByHostname['old.example.com']!.single.id, oldDnsId);
+    expect(api.deletedDnsRecordIds, isNot(contains(oldDnsId)));
+    expect(tunnel.customDomain, 'new.example.com');
   });
 
   test('migrateLegacyCloudflareTunnel 将旧版共享记录迁移为独立 Tunnel', () async {

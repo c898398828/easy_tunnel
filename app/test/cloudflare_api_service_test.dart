@@ -681,6 +681,368 @@ void main() {
     expect(createdA?['proxied'], isFalse);
   });
 
+  group('12d8833 Ingress 规则保留', () {
+    const prod = 'prod.example.com';
+    const prodRoute = {'hostname': prod, 'service': 'http://localhost:3000'};
+    const wildcard = {
+      'hostname': '*.example.com',
+      'service': 'http://localhost:9000',
+    };
+    const fallback = {'service': 'http_status:404'};
+    late CloudflareApiService api;
+    late Map<String, dynamic> config;
+
+    setUp(() {
+      api = CloudflareApiService(apiToken: 'test', baseUrl: baseUrl);
+      addTearDown(api.close);
+      handler = (req, body) async {
+        if (req.method == 'PUT') {
+          config = body!['config'] as Map<String, dynamic>;
+        }
+        await writeJson(req, {
+          'success': true,
+          'result': {'config': config},
+        });
+      };
+    });
+
+    test('改端口不得合并同名域名的路径规则，无法确定归属时可拒绝写入', () async {
+      const pathRoute = {
+        'hostname': prod,
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      config = {
+        'ingress': [pathRoute, prodRoute, fallback],
+      };
+      try {
+        await api.bindTunnelRoute(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostname: prod,
+          localPort: 8080,
+        );
+      } on Exception {
+        expect(recorded.where((r) => r.method == 'PUT'), isEmpty);
+        expect(config['ingress'], [pathRoute, prodRoute, fallback]);
+        return;
+      }
+      expect(config['ingress'], [
+        pathRoute,
+        {'hostname': prod, 'service': 'http://localhost:8080'},
+        fallback,
+      ]);
+    });
+
+    test('保存失败恢复旧规则时仍须保持精确域名先于通配符', () async {
+      config = {
+        'ingress': [prodRoute, wildcard, fallback],
+      };
+      late Map<String, dynamic> before;
+      late Map<String, dynamic> written;
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: prod,
+        localPort: 8080,
+        onBeforeWrite: (old, next) {
+          before = old;
+          written = next;
+        },
+      );
+      final ok = await api.restoreTunnelRouteChange(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostnames: {prod},
+        previousConfiguration: before,
+        writtenConfiguration: written,
+      );
+      expect(ok, isTrue);
+      expect(config['ingress'], [prodRoute, wildcard, fallback]);
+    });
+
+    test('多个默认规则或仅有路径规则时拒绝不明确的端口修改', () async {
+      const pathRoute = {
+        'hostname': prod,
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      for (final ingress in [
+        [
+          prodRoute,
+          {'hostname': prod, 'service': 'http://localhost:4000'},
+          fallback,
+        ],
+        [pathRoute, fallback],
+      ]) {
+        config = {'ingress': ingress};
+        await expectLater(
+          api.bindTunnelRoute(
+            accountId: 'acc1',
+            tunnelId: 't1',
+            hostname: prod,
+            localPort: 8080,
+          ),
+          throwsException,
+        );
+        expect(config['ingress'], ingress);
+      }
+      expect(recorded.where((request) => request.method == 'PUT'), isEmpty);
+    });
+
+    test('默认服务已被其他设备修改时按旧端口校验并拒绝写入', () async {
+      config = {
+        'ingress': [prodRoute, wildcard, fallback],
+      };
+      await expectLater(
+        api.bindTunnelRoute(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostname: prod,
+          localPort: 8080,
+          expectedLocalPort: 4000,
+        ),
+        throwsException,
+      );
+      expect(recorded.where((request) => request.method == 'PUT'), isEmpty);
+      expect(config['ingress'], [prodRoute, wildcard, fallback]);
+    });
+
+    test('改域名只原位修改默认规则并保留原域名的路径规则', () async {
+      const pathRoute = {
+        'hostname': prod,
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      const defaultRoute = {
+        ...prodRoute,
+        'originRequest': {'noTLSVerify': true},
+      };
+      config = {
+        'ingress': [pathRoute, defaultRoute, wildcard, fallback],
+      };
+      await api.bindTunnelRoute(
+        accountId: 'acc1',
+        tunnelId: 't1',
+        hostname: 'new.example.com',
+        previousHostname: prod,
+        localPort: 8080,
+        expectedLocalPort: 3000,
+      );
+      expect(config['ingress'], [
+        pathRoute,
+        {
+          ...defaultRoute,
+          'hostname': 'new.example.com',
+          'service': 'http://localhost:8080',
+        },
+        wildcard,
+        fallback,
+      ]);
+    });
+
+    test('目标新域名已有路径规则时拒绝覆盖', () async {
+      const existingTarget = {
+        'hostname': 'new.example.com',
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      config = {
+        'ingress': [prodRoute, existingTarget, fallback],
+      };
+      await expectLater(
+        api.bindTunnelRoute(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostname: 'new.example.com',
+          previousHostname: prod,
+          localPort: 8080,
+          expectedLocalPort: 3000,
+        ),
+        throwsException,
+      );
+      expect(recorded.where((request) => request.method == 'PUT'), isEmpty);
+      expect(config['ingress'], [prodRoute, existingTarget, fallback]);
+    });
+
+    test('回滚旧版本移动的规则时恢复原顺序并保留并发新增域名', () async {
+      const modifiedRoute = {
+        'hostname': prod,
+        'service': 'http://localhost:8080',
+      };
+      const concurrentRoute = {
+        'hostname': 'other.example.net',
+        'service': 'http://localhost:5000',
+      };
+      final previous = {
+        'ingress': [prodRoute, wildcard, fallback],
+      };
+      final written = {
+        'ingress': [wildcard, modifiedRoute, fallback],
+      };
+      config = {
+        'ingress': [wildcard, modifiedRoute, concurrentRoute, fallback],
+      };
+
+      expect(
+        await api.restoreTunnelRouteChange(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostnames: {prod},
+          previousConfiguration: previous,
+          writtenConfiguration: written,
+        ),
+        isTrue,
+      );
+      expect(config['ingress'], [
+        prodRoute,
+        wildcard,
+        concurrentRoute,
+        fallback,
+      ]);
+    });
+
+    test('规则内容已恢复但顺序改变时仍恢复精确域名原优先级', () async {
+      const modifiedRoute = {
+        'hostname': prod,
+        'service': 'http://localhost:8080',
+      };
+      final previous = {
+        'ingress': [prodRoute, wildcard, fallback],
+      };
+      final written = {
+        'ingress': [wildcard, modifiedRoute, fallback],
+      };
+      config = {
+        'ingress': [wildcard, prodRoute, fallback],
+      };
+      expect(
+        await api.restoreTunnelRouteChange(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostnames: {prod},
+          previousConfiguration: previous,
+          writtenConfiguration: written,
+        ),
+        isTrue,
+      );
+      expect(config['ingress'], [prodRoute, wildcard, fallback]);
+    });
+
+    test('回滚默认规则时保留原路径规则与并发插入规则之间的次序', () async {
+      const pathRoute = {
+        'hostname': prod,
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      const modifiedRoute = {
+        'hostname': prod,
+        'service': 'http://localhost:8080',
+      };
+      const concurrentRoute = {
+        'hostname': 'other.example.net',
+        'service': 'http://localhost:5000',
+      };
+      final previous = {
+        'ingress': [pathRoute, prodRoute, wildcard, fallback],
+      };
+      final written = {
+        'ingress': [pathRoute, modifiedRoute, wildcard, fallback],
+      };
+      config = {
+        'ingress': [
+          pathRoute,
+          concurrentRoute,
+          modifiedRoute,
+          wildcard,
+          fallback,
+        ],
+      };
+      expect(
+        await api.restoreTunnelRouteChange(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostnames: {prod},
+          previousConfiguration: previous,
+          writtenConfiguration: written,
+        ),
+        isTrue,
+      );
+      expect(config['ingress'], [
+        pathRoute,
+        concurrentRoute,
+        prodRoute,
+        wildcard,
+        fallback,
+      ]);
+    });
+
+    test('未修改的相邻规则被删除时回滚无法确认原顺序且不发 PUT', () async {
+      const modifiedRoute = {
+        'hostname': prod,
+        'service': 'http://localhost:8080',
+      };
+      final previous = {
+        'ingress': [prodRoute, wildcard, fallback],
+      };
+      final written = {
+        'ingress': [modifiedRoute, wildcard, fallback],
+      };
+      config = {
+        'ingress': [modifiedRoute, fallback],
+      };
+      expect(
+        await api.restoreTunnelRouteChange(
+          accountId: 'acc1',
+          tunnelId: 't1',
+          hostnames: {prod},
+          previousConfiguration: previous,
+          writtenConfiguration: written,
+        ),
+        isFalse,
+      );
+      expect(recorded.where((request) => request.method == 'PUT'), isEmpty);
+      expect(config['ingress'], [modifiedRoute, fallback]);
+    });
+
+    test('回滚保留精确域名与并发新增通配符的当前优先级', () async {
+      const modifiedRoute = {'hostname': prod, 'service': 'http://localhost:8080'};
+      const newWildcard = {
+        'hostname': '*.example.com',
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      final previous = {'ingress': [prodRoute, wildcard, fallback]};
+      final written = {'ingress': [modifiedRoute, wildcard, fallback]};
+      config = {'ingress': [modifiedRoute, newWildcard, wildcard, fallback]};
+
+      expect(await api.restoreTunnelRouteChange(
+        accountId: 'acc1', tunnelId: 't1', hostnames: {prod},
+        previousConfiguration: previous, writtenConfiguration: written,
+      ), isTrue);
+      expect(config['ingress'], [prodRoute, newWildcard, wildcard, fallback]);
+    });
+
+    test('恢复旧顺序需越过并发新增通配符时返回 false 且不发 PUT', () async {
+      const modifiedRoute = {'hostname': prod, 'service': 'http://localhost:8080'};
+      const newWildcard = {
+        'hostname': '*.example.com',
+        'path': '^/api/',
+        'service': 'http://localhost:7000',
+      };
+      final previous = {'ingress': [prodRoute, wildcard, fallback]};
+      final written = {'ingress': [wildcard, modifiedRoute, fallback]};
+      config = {'ingress': [wildcard, newWildcard, modifiedRoute, fallback]};
+
+      expect(await api.restoreTunnelRouteChange(
+        accountId: 'acc1', tunnelId: 't1', hostnames: {prod},
+        previousConfiguration: previous, writtenConfiguration: written,
+      ), isFalse);
+      expect(recorded.where((request) => request.method == 'PUT'), isEmpty);
+      expect(config['ingress'], [wildcard, newWildcard, modifiedRoute, fallback]);
+    });
+  });
+
   test('复用已有同名 Ingress 在写入前拒绝覆盖', () async {
     handler = (req, body) async {
       await writeJson(req, {

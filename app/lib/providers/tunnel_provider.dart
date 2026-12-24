@@ -255,6 +255,7 @@ class TunnelProvider extends ChangeNotifier {
   final Set<Future<void>> _inFlightMutations = {};
   int get pendingMutationCount => _inFlightMutations.length;
   final Set<String> _manualStop = {};
+  final Map<String, int> _userActionVersions = {};
   final Set<String> _mutatingTunnelIds = {};
   final Map<String, int> _retryCount = {};
   final Map<String, int> _activeRunId = {};
@@ -504,8 +505,17 @@ class TunnelProvider extends ChangeNotifier {
     settings.quickCooldownUntilIso = _quickCooldownUntil?.toIso8601String();
     settings.quickRateLimitStreak = _quickRateLimitStreak;
     settings.quickQueuePaused = _quickQueuePaused;
-    unawaited(_persist().catchError((_) {}));
+    unawaited(
+      _trackConfigMutation(_persist).catchError((Object error) {
+        _notify('Cloudflare 冷却状态保存失败', '$error');
+      }),
+    );
   }
+
+  bool _canAutoStart(String id, int stopGeneration, int userActionVersion) =>
+      !_stoppingAll &&
+      _stopAllGeneration == stopGeneration &&
+      (_userActionVersions[id] ?? 0) == userActionVersion;
 
   void _cancelQuickCooldownTimers() {
     _quickCooldownTimer?.cancel();
@@ -679,6 +689,7 @@ class TunnelProvider extends ChangeNotifier {
     final t = tunnelById(id);
     if (t == null || t.provider != 'cloudflare' || t.mode != 'quick') return;
     if (t.processPid != null || _mutatingTunnelIds.contains(id)) return;
+    _userActionVersions[id] = (_userActionVersions[id] ?? 0) + 1;
 
     _manualStop.remove(id);
     if (_quickQueuePaused) {
@@ -721,7 +732,7 @@ class TunnelProvider extends ChangeNotifier {
       t.status = TunnelStatus.stopped;
     }
     notifyListeners();
-    await startTunnel(id, isRetry: false);
+    await _requestTunnelStart(id, isRetry: false);
   }
 
   void _enqueueQuickTunnel(
@@ -950,7 +961,7 @@ class TunnelProvider extends ChangeNotifier {
       next.isQueued = false;
       next.nextRetryAt = null;
       next.status = TunnelStatus.stopped;
-      unawaited(startTunnel(entry.id, isRetry: entry.isRetry));
+      unawaited(_requestTunnelStart(entry.id, isRetry: entry.isRetry));
       return;
     }
   }
@@ -1997,6 +2008,26 @@ class TunnelProvider extends ChangeNotifier {
   Future<int> reconcilePendingCloudCleanups() =>
       _trackConfigMutation(_reconcilePendingCloudCleanupsImpl);
 
+  Future<bool> _hasCloudflareHostnameRoute({
+    required CloudflareApiService api,
+    required String accountId,
+    required String tunnelId,
+    required String hostname,
+  }) async {
+    final configuration = await api.getTunnelConfiguration(
+      accountId: accountId,
+      tunnelId: tunnelId,
+    );
+    final ingress = configuration?['ingress'];
+    if (ingress == null) return false;
+    if (ingress is! List || ingress.any((rule) => rule is! Map)) {
+      throw Exception('远端 Ingress 配置尚未确认，保留 DNS 供人工核对');
+    }
+    final normalizedHost = hostname.trim().toLowerCase();
+    return ingress.any((rule) =>
+        (rule['hostname'] as String? ?? '').trim().toLowerCase() == normalizedHost);
+  }
+
   Future<int> _reconcilePendingCloudCleanupsImpl() async {
     if (isReconcilingCloudCleanups ||
         !canManageCloudflareApi ||
@@ -2097,6 +2128,14 @@ class TunnelProvider extends ChangeNotifier {
             }
             if (itemDnsId.isNotEmpty &&
                 tunnels.any((t) => (t.dnsRecordId ?? '').trim() == itemDnsId)) {
+              continue;
+            }
+            if (itemHostname.isNotEmpty && await _hasCloudflareHostnameRoute(
+              api: api,
+              accountId: itemAccountId,
+              tunnelId: itemTunnelId,
+              hostname: itemHostname,
+            )) {
               continue;
             }
             if (itemDnsId.isNotEmpty) {
@@ -2245,22 +2284,29 @@ class TunnelProvider extends ChangeNotifier {
     TunnelModel updated, {
     String? zoneId,
     bool allowOverwriteDns = false,
-  }) => _trackConfigMutation(
-    () => _updateTunnelWithCloudSyncImpl(
-      updated,
-      zoneId: zoneId,
-      allowOverwriteDns: allowOverwriteDns,
-    ),
-  );
+  }) {
+    final stopGeneration = _stopAllGeneration;
+    final userActionVersion = _userActionVersions[updated.id] ?? 0;
+    return _trackConfigMutation(
+      () => _updateTunnelWithCloudSyncImpl(
+        updated,
+        zoneId: zoneId,
+        allowOverwriteDns: allowOverwriteDns,
+        stopGeneration: stopGeneration,
+        userActionVersion: userActionVersion,
+      ),
+    );
+  }
 
   Future<void> _updateTunnelWithCloudSyncImpl(
     TunnelModel updated, {
     String? zoneId,
     bool allowOverwriteDns = false,
+    required int stopGeneration,
+    required int userActionVersion,
   }) async {
     final existing = tunnelById(updated.id);
     if (existing == null) return;
-    final stopGenAtEntry = _stopAllGeneration;
     final snapshot = existing.copyWith();
     final previousPublicUrl = existing.publicUrl;
     final oldDomain = (existing.customDomain ?? '').trim().toLowerCase();
@@ -2346,6 +2392,7 @@ class TunnelProvider extends ChangeNotifier {
           tunnelId: updated.cloudflareTunnelId!,
           hostname: newDomain,
           localPort: updated.targetPort,
+          expectedLocalPort: snapshot.targetPort,
           replaceAll: false,
           previousHostname: domainChanged ? oldDomain : null,
           rejectExistingHostname: domainChanged,
@@ -2431,12 +2478,20 @@ class TunnelProvider extends ChangeNotifier {
         (snapshot.dnsRecordId ?? '').isNotEmpty) {
       final cleanupApi = _cfApiFactory(settings.cloudflareApiToken.trim());
       try {
-        await cleanupApi.deleteDnsRecordIfTargetsTunnel(
-          zoneId: snapshot.zoneId!,
-          recordId: snapshot.dnsRecordId!,
-          expectedTunnelId: snapshot.cloudflareTunnelId!,
-          expectedHostname: oldDomain,
+        final oldDomainStillRouted = await _hasCloudflareHostnameRoute(
+          api: cleanupApi,
+          accountId: accountId,
+          tunnelId: snapshot.cloudflareTunnelId!,
+          hostname: oldDomain,
         );
+        if (!oldDomainStillRouted) {
+          await cleanupApi.deleteDnsRecordIfTargetsTunnel(
+            zoneId: snapshot.zoneId!,
+            recordId: snapshot.dnsRecordId!,
+            expectedTunnelId: snapshot.cloudflareTunnelId!,
+            expectedHostname: oldDomain,
+          );
+        }
       } catch (error) {
         await _recordPendingCleanup(
           resourceType: 'dns',
@@ -2459,10 +2514,11 @@ class TunnelProvider extends ChangeNotifier {
         (tokenChanged ||
             (existing.mode == 'quick' && portChanged) ||
             (existing.provider == 'ngrok' && (portChanged || domainChanged)));
-    if (needsRestart && !_stoppingAll && _stopAllGeneration == stopGenAtEntry) {
-      final stopped = await stopTunnel(existing.id);
-      if (stopped && !_stoppingAll && _stopAllGeneration == stopGenAtEntry) {
-        await startTunnel(existing.id);
+    if (needsRestart &&
+        _canAutoStart(existing.id, stopGeneration, userActionVersion)) {
+      final stopped = await _stopTunnel(existing.id);
+      if (stopped && _canAutoStart(existing.id, stopGeneration, userActionVersion)) {
+        await _requestTunnelStart(existing.id, isRetry: false);
       }
     }
   }
@@ -2472,18 +2528,26 @@ class TunnelProvider extends ChangeNotifier {
     String id, {
     String? zoneId,
     bool allowOverwriteDns = false,
-  }) => _trackConfigMutation(
-    () => _migrateLegacyCloudflareTunnelImpl(
-      id,
-      zoneId: zoneId,
-      allowOverwriteDns: allowOverwriteDns,
-    ),
-  );
+  }) {
+    final stopGeneration = _stopAllGeneration;
+    final userActionVersion = _userActionVersions[id] ?? 0;
+    return _trackConfigMutation(
+      () => _migrateLegacyCloudflareTunnelImpl(
+        id,
+        zoneId: zoneId,
+        allowOverwriteDns: allowOverwriteDns,
+        stopGeneration: stopGeneration,
+        userActionVersion: userActionVersion,
+      ),
+    );
+  }
 
   Future<void> _migrateLegacyCloudflareTunnelImpl(
     String id, {
     String? zoneId,
     bool allowOverwriteDns = false,
+    required int stopGeneration,
+    required int userActionVersion,
   }) async {
     final t = tunnelById(id);
     if (t == null) {
@@ -2521,7 +2585,6 @@ class TunnelProvider extends ChangeNotifier {
       deviceId = await storage.loadOrCreateDeviceId();
     }
 
-    final stopGenAtEntry = _stopAllGeneration;
     final api = _cfApiFactory(settings.cloudflareApiToken.trim());
     String? createdTunnelId;
     String? createdDnsRecordId;
@@ -2615,12 +2678,11 @@ class TunnelProvider extends ChangeNotifier {
 
       // 3. 新配置持久化后再平滑切换本地进程（若期间触发了全部停止则不再重启）。
       if (wasRunning || t.status != TunnelStatus.stopped) {
-        final stopped = await stopTunnel(id);
+        final stopped = await _stopTunnel(id);
         if (wasRunning &&
             stopped &&
-            !_stoppingAll &&
-            _stopAllGeneration == stopGenAtEntry) {
-          unawaited(startTunnel(id));
+            _canAutoStart(id, stopGeneration, userActionVersion)) {
+          unawaited(_requestTunnelStart(id, isRetry: false));
         }
       }
     } on CloudflareOrphanTunnelException catch (e) {
@@ -2682,20 +2744,28 @@ class TunnelProvider extends ChangeNotifier {
     required String zoneId,
     required String zoneName,
     bool autoStart = true,
-  }) => _trackConfigMutation(
-    () => _upgradeTunnelToAutoCloudflareCustomImpl(
-      id,
-      zoneId: zoneId,
-      zoneName: zoneName,
-      autoStart: autoStart,
-    ),
-  );
+  }) {
+    final stopGeneration = _stopAllGeneration;
+    final userActionVersion = _userActionVersions[id] ?? 0;
+    return _trackConfigMutation(
+      () => _upgradeTunnelToAutoCloudflareCustomImpl(
+        id,
+        zoneId: zoneId,
+        zoneName: zoneName,
+        autoStart: autoStart,
+        stopGeneration: stopGeneration,
+        userActionVersion: userActionVersion,
+      ),
+    );
+  }
 
   Future<TunnelModel> _upgradeTunnelToAutoCloudflareCustomImpl(
     String id, {
     required String zoneId,
     required String zoneName,
     bool autoStart = true,
+    required int stopGeneration,
+    required int userActionVersion,
   }) async {
     final existing = tunnelById(id);
     if (existing == null) {
@@ -2710,10 +2780,9 @@ class TunnelProvider extends ChangeNotifier {
       expectedZoneName: zoneName,
     );
 
-    final stopGenAtEntry = _stopAllGeneration;
     _mutatingTunnelIds.add(id);
     try {
-      final stopped = await stopTunnel(id);
+      final stopped = await _stopTunnel(id);
       if (!stopped || existing.processPid != null) {
         throw Exception(
           '无法停止原隧道进程${existing.processPid != null ? " (PID ${existing.processPid})" : ""}，已中止升级且未创建云端资源',
@@ -2728,6 +2797,8 @@ class TunnelProvider extends ChangeNotifier {
         zoneName: zoneName,
       );
       final replaced = provisioned.model;
+      final replacementActionVersion = _userActionVersions[id] ?? 0;
+      _userActionVersions[replaced.id] = replacementActionVersion;
 
       Future<void> rollbackProvisioned(String reason) async {
         final api = _cfApiFactory(settings.cloudflareApiToken.trim());
@@ -2788,9 +2859,9 @@ class TunnelProvider extends ChangeNotifier {
 
       // 若升级期间用户触发了全部停止，仅保留已保存的专属隧道配置，绝不自动重新拉起公网入口。
       if (autoStart &&
-          !_stoppingAll &&
-          _stopAllGeneration == stopGenAtEntry) {
-        unawaited(startTunnel(replaced.id));
+          _canAutoStart(id, stopGeneration, userActionVersion) &&
+          (_userActionVersions[replaced.id] ?? 0) == replacementActionVersion) {
+        unawaited(_requestTunnelStart(replaced.id, isRetry: false));
       }
       return replaced;
     } finally {
@@ -3415,6 +3486,13 @@ class TunnelProvider extends ChangeNotifier {
   }
 
   Future<void> startTunnel(String id, {bool isRetry = false}) {
+    if (!isRetry) {
+      _userActionVersions[id] = (_userActionVersions[id] ?? 0) + 1;
+    }
+    return _requestTunnelStart(id, isRetry: isRetry);
+  }
+
+  Future<void> _requestTunnelStart(String id, {required bool isRetry}) {
     if (_stoppingAll || _mutatingTunnelIds.contains(id)) {
       return Future<void>.value();
     }
@@ -4216,12 +4294,17 @@ class TunnelProvider extends ChangeNotifier {
         return;
       }
       if (tunnelById(id)?.status == TunnelStatus.reconnecting) {
-        startTunnel(id, isRetry: true);
+        _requestTunnelStart(id, isRetry: true);
       }
     });
   }
 
-  Future<bool> stopTunnel(String id) async {
+  Future<bool> stopTunnel(String id) {
+    _userActionVersions[id] = (_userActionVersions[id] ?? 0) + 1;
+    return _stopTunnel(id);
+  }
+
+  Future<bool> _stopTunnel(String id) async {
     _manualStop.add(id);
     _retryTimers.remove(id)?.cancel();
     _cancelQuickRegistrationTimer(id);
@@ -4349,12 +4432,12 @@ class TunnelProvider extends ChangeNotifier {
       // 升级/迁移可能替换了隧道 ID，等待后重新遍历当前 tunnels 列表并全部标记 manualStop。
       for (final t in List.of(tunnels)) {
         _manualStop.add(t.id);
-        await stopTunnel(t.id);
+        await _stopTunnel(t.id);
       }
 
       // 兜底检查已脱离 tunnels 列表但仍在 _processes 中的进程句柄。
       for (final entry in List.of(_processes.entries)) {
-        await stopTunnel(entry.key);
+        await _stopTunnel(entry.key);
       }
 
       // 退出前兜底清理本软件受管目录内的残留孤儿进程，不误杀外部进程。
