@@ -1,8 +1,167 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:easy_tunnel/services/usage_history_service.dart';
 
+class _HeldDirectory implements Directory {
+  final Directory directory;
+  final List<Completer<void>> entered = [Completer<void>(), Completer<void>()];
+  final List<Completer<void>> release = [Completer<void>(), Completer<void>()];
+  int createCalls = 0;
+
+  _HeldDirectory(this.directory);
+
+  @override
+  Future<Directory> create({bool recursive = false}) async {
+    final index = createCalls++;
+    if (index < entered.length) {
+      entered[index].complete();
+      await release[index].future;
+    }
+    return directory.create(recursive: recursive);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HeldFile implements File {
+  final File file;
+  final _HeldDirectory directory;
+
+  _HeldFile(this.file, this.directory);
+
+  @override
+  String get path => file.path;
+
+  @override
+  Directory get parent => directory;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  group('74f74de 统计边界和落盘', () {
+    test('小时范围的部分边界只读取区间内分钟', () {
+      final history = UsageHistory();
+      history.add(9, at: DateTime(2026, 12, 24, 10));
+      history.add(5, at: DateTime(2026, 12, 24, 10, 30));
+      history.add(7, at: DateTime(2026, 12, 24, 11, 5));
+      history.add(8, at: DateTime(2026, 12, 24, 11, 45));
+      final result = history.range(
+        DateTime(2026, 12, 24, 10, 15),
+        DateTime(2026, 12, 24, 11, 30),
+        'hour',
+      );
+      expect(result.total, 12);
+    });
+
+    test('相邻非整点范围不能重复计入同一小时', () {
+      final history = UsageHistory();
+      history.add(4, at: DateTime(2026, 12, 24, 10, 35));
+      history.add(7, at: DateTime(2026, 12, 24, 11, 10));
+      final first = history.range(
+        DateTime(2026, 12, 24, 10, 30),
+        DateTime(2026, 12, 24, 11, 30),
+        'hour',
+      );
+      final second = history.range(
+        DateTime(2026, 12, 24, 11, 30),
+        DateTime(2026, 12, 24, 12, 30),
+        'hour',
+      );
+      expect(first.total + second.total, 11);
+    });
+
+    test('日范围使用小时处理不在午夜的边界', () {
+      final history = UsageHistory();
+      history.add(4, at: DateTime(2026, 12, 23, 9));
+      history.add(7, at: DateTime(2026, 12, 23, 13));
+      history.add(3, at: DateTime(2026, 12, 24, 11));
+      history.add(9, at: DateTime(2026, 12, 24, 13));
+      final result = history.range(
+        DateTime(2026, 12, 23, 12),
+        DateTime(2026, 12, 24, 12),
+        'day',
+      );
+      expect(result.total, 10);
+    });
+
+    test('UTC 统计边界保留原始时区', () {
+      final history = UsageHistory();
+      history.add(5, at: DateTime.utc(2026, 12, 24, 10, 10));
+      history.add(2, at: DateTime.utc(2026, 12, 24, 10, 50));
+      final result = history.range(
+        DateTime.utc(2026, 12, 24, 10, 15),
+        DateTime.utc(2026, 12, 24, 11),
+        'hour',
+      );
+      expect(result.total, 2);
+    });
+
+    test('并发保存按调用快照串行写入同一文件', () async {
+      final directory = await Directory.systemTemp.createTemp('usage-serial-');
+      final held = _HeldDirectory(directory);
+      final file = File('${directory.path}/usage_history.json');
+      final history = UsageHistory();
+      final time = DateTime(2026, 12, 24, 10);
+      Future<void>? first;
+      Future<void>? second;
+      try {
+        history.add(1, at: time);
+        first = history.saveTo(_HeldFile(file, held));
+        await held.entered[0].future;
+        history.add(2, at: time);
+        second = history.saveTo(_HeldFile(file, held));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(held.createCalls, 1);
+        held.release[0].complete();
+        await first;
+        await held.entered[1].future;
+        final original = UsageHistory();
+        await original.loadFrom(file);
+        expect(original.dayCount(time), 1);
+        held.release[1].complete();
+        await second;
+        final latest = UsageHistory();
+        await latest.loadFrom(file);
+        expect(latest.dayCount(time), 3);
+      } finally {
+        for (final gate in held.release) {
+          if (!gate.isCompleted) gate.complete();
+        }
+        await Future.wait([
+          if (first != null) first.catchError((_) {}),
+          if (second != null) second.catchError((_) {}),
+        ]);
+        await directory.delete(recursive: true);
+      }
+    });
+
+    test('保存失败会返回错误且不会阻塞后续保存', () async {
+      final directory = await Directory.systemTemp.createTemp('usage-failure-');
+      try {
+        final occupied = await Directory('${directory.path}/occupied').create();
+        final history = UsageHistory();
+        final time = DateTime(2026, 12, 24, 10);
+        history.add(7, at: time);
+        await expectLater(
+          history.saveTo(File(occupied.path)),
+          throwsA(isA<FileSystemException>()),
+        );
+        final file = File('${directory.path}/usage_history.json');
+        await history.saveTo(file);
+        final loaded = UsageHistory();
+        await loaded.loadFrom(file);
+        expect(loaded.dayCount(time), 7);
+        expect(await occupied.exists(), isTrue);
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    });
+  });
+
   test('同一分钟内的请求累加到同一个分钟/小时/天桶', () {
     final h = UsageHistory();
     final t = DateTime(2026, 11, 15, 14, 23, 10);

@@ -100,6 +100,19 @@ class _EasyTunnelAppState extends State<EasyTunnelApp> {
           return;
         }
       }
+      try {
+        await widget.provider.flushUsageHistory();
+      } catch (error) {
+        final navContext = _navKey.currentContext;
+        await windowManager.show();
+        await windowManager.focus();
+        if (navContext != null && navContext.mounted) {
+          ScaffoldMessenger.of(
+            navContext,
+          ).showSnackBar(SnackBar(content: Text('请求统计保存失败，请检查磁盘后重试退出：$error')));
+        }
+        return;
+      }
       await _tray?.disposeService();
       await windowManager.destroy();
       exit(0);

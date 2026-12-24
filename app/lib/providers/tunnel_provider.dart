@@ -92,6 +92,8 @@ class TunnelProvider extends ChangeNotifier {
   final UsageHistory usage = UsageHistory();
   final Map<String, int> _lastSeenCounts = {};
   final Map<String, int> _lastSeenSuccess = {};
+  final Map<String, int> _latencyProbeVersions = {};
+  final Map<String, int> _metricsPollVersions = {};
   final Set<String> _metricsLive = {};
   final Map<String, int> _allocatedMetricsPorts = {};
   DateTime? _usageSavedAt;
@@ -104,7 +106,23 @@ class TunnelProvider extends ChangeNotifier {
       return;
     }
     _usageSavedAt = now;
-    unawaited(usage.saveTo(storage.usageHistoryFile));
+    unawaited(
+      usage.saveTo(storage.usageHistoryFile).catchError((Object error) {
+        _usageSavedAt = null;
+        _notify('请求统计保存失败', '$error');
+      }),
+    );
+  }
+
+  Future<void> flushUsageHistory() async {
+    try {
+      await usage.saveTo(storage.usageHistoryFile);
+      _usageSavedAt = _now();
+    } catch (error) {
+      _usageSavedAt = null;
+      _notify('请求统计保存失败', '$error');
+      rethrow;
+    }
   }
 
   bool cloudflaredReady = false;
@@ -268,6 +286,7 @@ class TunnelProvider extends ChangeNotifier {
 
   final Map<String, Process> _processes = {};
   final Map<String, Future<void>> _inFlightStarts = {};
+  final Map<String, Future<bool>> _inFlightStops = {};
   Future<void>? _initializationFuture;
   Future<List<int>>? _inFlightStopAll;
   final Set<Future<void>> _inFlightMutations = {};
@@ -425,6 +444,7 @@ class TunnelProvider extends ChangeNotifier {
       };
 
   String get _managedBinDir => deps.binDir.path;
+  int get _applicationPid => pid;
 
   TunnelProvider({
     required this.storage,
@@ -1006,6 +1026,11 @@ class TunnelProvider extends ChangeNotifier {
       t.requestCount = 0;
       t.successCount = 0;
       t.errorCount = 0;
+      t.avgLatencyMs = 0;
+      t.lastLatencyMs = 0;
+      t.lastActiveTime = null;
+      t.lastProbeAt = null;
+      t.lastProbeOk = null;
       t.metricsUrl = null;
     }
     tunnels = config.tunnels;
@@ -2367,6 +2392,46 @@ class TunnelProvider extends ChangeNotifier {
     }
   }
 
+  bool _requiresProcessRestart(TunnelModel before, TunnelModel after) =>
+      before.provider != after.provider ||
+      before.mode != after.mode ||
+      (before.token ?? '') != (after.token ?? '') ||
+      ((after.provider == 'ngrok' || after.mode == 'quick') &&
+          before.targetPort != after.targetPort) ||
+      (after.provider == 'ngrok' && before.customDomain != after.customDomain);
+
+  Future<void> _restartAfterConfigEdit(
+    TunnelModel tunnel,
+    TunnelModel previous, {
+    required int stopGeneration,
+    required int userActionVersion,
+    bool restartRunning = true,
+  }) async {
+    final pendingStart = _inFlightStarts[tunnel.id];
+    final needsRestart =
+        _requiresProcessRestart(previous, tunnel) &&
+        (pendingStart != null ||
+            tunnel.status == TunnelStatus.starting ||
+            (restartRunning && tunnel.status == TunnelStatus.running));
+    if (!needsRestart ||
+        !_canAutoStart(tunnel.id, stopGeneration, userActionVersion)) {
+      return;
+    }
+    final stopped = await _stopTunnel(tunnel.id);
+    if (pendingStart != null) {
+      await pendingStart;
+      if (identical(_inFlightStarts[tunnel.id], pendingStart)) {
+        _inFlightStarts.remove(tunnel.id);
+      }
+      if (tunnel.processPid != null) return;
+    } else if (!stopped) {
+      return;
+    }
+    if (_canAutoStart(tunnel.id, stopGeneration, userActionVersion)) {
+      await _requestTunnelStart(tunnel.id, isRetry: false);
+    }
+  }
+
   /// 更新单条穿透记录，并在绑定了 Cloudflare Tunnel 时同步更新 Ingress 与 DNS。
   Future<void> updateTunnelWithCloudSync(
     TunnelModel updated, {
@@ -2409,7 +2474,6 @@ class TunnelProvider extends ChangeNotifier {
     final newDomain = (updated.customDomain ?? '').trim().toLowerCase();
     final domainChanged = oldDomain != newDomain;
     final portChanged = existing.targetPort != updated.targetPort;
-    final tokenChanged = (existing.token ?? '') != (updated.token ?? '');
     final shouldSync =
         updated.provider == 'cloudflare' &&
         updated.mode == 'custom' &&
@@ -2605,18 +2669,12 @@ class TunnelProvider extends ChangeNotifier {
 
     notifyListeners();
     unawaited(_inspectOne(existing));
-    final needsRestart =
-        existing.status == TunnelStatus.running &&
-        (tokenChanged ||
-            (existing.mode == 'quick' && portChanged) ||
-            (existing.provider == 'ngrok' && (portChanged || domainChanged)));
-    if (needsRestart &&
-        _canAutoStart(existing.id, stopGeneration, userActionVersion)) {
-      final stopped = await _stopTunnel(existing.id);
-      if (stopped && _canAutoStart(existing.id, stopGeneration, userActionVersion)) {
-        await _requestTunnelStart(existing.id, isRetry: false);
-      }
-    }
+    await _restartAfterConfigEdit(
+      existing,
+      snapshot,
+      stopGeneration: stopGeneration,
+      userActionVersion: userActionVersion,
+    );
   }
 
   /// 将旧版共享 Tunnel 穿透记录迁移为专属独立 Cloudflare Tunnel。
@@ -2971,6 +3029,8 @@ class TunnelProvider extends ChangeNotifier {
       _lastSeenCounts.remove(id);
       _lastSeenSuccess.remove(id);
       _metricsLive.remove(id);
+      _latencyProbeVersions.remove(id);
+      _metricsPollVersions.remove(id);
       if (_selectedLogTunnelId == id) {
         _selectedLogTunnelId = replaced.id;
       }
@@ -3127,6 +3187,8 @@ class TunnelProvider extends ChangeNotifier {
   });
 
   Future<void> updateTunnel(TunnelModel tunnel, {TunnelModel? original}) {
+    final stopGeneration = _stopAllGeneration;
+    final userActionVersion = _userActionVersions[tunnel.id] ?? 0;
     final submitted = tunnel.copyWith();
     final originalSnapshot =
         original?.copyWith() ?? tunnelById(tunnel.id)?.copyWith();
@@ -3153,6 +3215,13 @@ class TunnelProvider extends ChangeNotifier {
         rethrow;
       }
       notifyListeners();
+      await _restartAfterConfigEdit(
+        existing,
+        snapshot,
+        stopGeneration: stopGeneration,
+        userActionVersion: userActionVersion,
+        restartRunning: false,
+      );
     });
   }
 
@@ -3330,6 +3399,8 @@ class TunnelProvider extends ChangeNotifier {
       _lastSeenCounts.remove(id);
       _lastSeenSuccess.remove(id);
       _metricsLive.remove(id);
+      _latencyProbeVersions.remove(id);
+      _metricsPollVersions.remove(id);
       if (_selectedLogTunnelId == id) _selectedLogTunnelId = null;
       if (deletionNotice != null) _notify('云端资源已保留', deletionNotice);
       notifyListeners();
@@ -3341,25 +3412,48 @@ class TunnelProvider extends ChangeNotifier {
   Future<PortStatus> inspectPort(int port) => portMonitor.inspect(port);
 
   Future<void> _inspectOne(TunnelModel t) async {
+    final port = t.targetPort;
     try {
-      portStatuses[t.id] = await portMonitor.inspect(t.targetPort);
+      final status = await portMonitor.inspect(port);
+      if (_disposed ||
+          !identical(tunnelById(t.id), t) ||
+          t.targetPort != port) {
+        return;
+      }
+      portStatuses[t.id] = status;
       notifyListeners();
     } catch (_) {}
   }
 
+  bool _isMonitoringRunCurrent(TunnelModel tunnel, int? runId, int port) =>
+      !_disposed &&
+      identical(tunnelById(tunnel.id), tunnel) &&
+      tunnel.status == TunnelStatus.running &&
+      _activeRunId[tunnel.id] == runId &&
+      tunnel.targetPort == port;
+
   Future<void> probeTunnelLatency(TunnelModel t) async {
     if (t.status != TunnelStatus.running) return;
+    final runId = _activeRunId[t.id];
+    final port = t.targetPort;
+    if (!_isMonitoringRunCurrent(t, runId, port)) return;
+    final probeVersion = (_latencyProbeVersions[t.id] ?? 0) + 1;
+    _latencyProbeVersions[t.id] = probeVersion;
+    bool isCurrent() =>
+        _isMonitoringRunCurrent(t, runId, port) &&
+        _latencyProbeVersions[t.id] == probeVersion;
     final sw = Stopwatch()..start();
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
     try {
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 2);
       final req = await client.openUrl(
-          'GET', Uri.parse('http://127.0.0.1:${t.targetPort}'));
+        'GET',
+        Uri.parse('http://127.0.0.1:$port'),
+      );
       req.headers.set('User-Agent', 'EasyTunnel-Probe');
       final resp = await req.close();
       await resp.drain();
-      client.close();
       sw.stop();
+      if (!isCurrent()) return;
       final ms = (sw.elapsedMicroseconds / 1000.0).clamp(1.0, 9999.0);
       t.lastLatencyMs = ms;
       t.avgLatencyMs =
@@ -3370,14 +3464,17 @@ class TunnelProvider extends ChangeNotifier {
       notifyListeners();
     } catch (_) {
       sw.stop();
+      if (!isCurrent()) return;
       t.lastProbeAt = _now();
       t.lastProbeOk = false;
       notifyListeners();
+    } finally {
+      client.close();
     }
   }
 
   Future<void> inspectAllPorts() async {
-    for (final t in tunnels) {
+    for (final t in List<TunnelModel>.of(tunnels)) {
       await _inspectOne(t);
       if (t.status == TunnelStatus.running) {
         unawaited(probeTunnelLatency(t));
@@ -3444,6 +3541,20 @@ class TunnelProvider extends ChangeNotifier {
 
   Future<void> pollTunnelMetrics(TunnelModel t) async {
     if (t.status != TunnelStatus.running) return;
+    final runId = _activeRunId[t.id];
+    final port = t.targetPort;
+    final metricsUrl = t.metricsUrl;
+    final publicUrl = t.publicUrl;
+    final providerName = t.provider;
+    if (!_isMonitoringRunCurrent(t, runId, port)) return;
+    final pollVersion = (_metricsPollVersions[t.id] ?? 0) + 1;
+    _metricsPollVersions[t.id] = pollVersion;
+    bool isCurrent() =>
+        _isMonitoringRunCurrent(t, runId, port) &&
+        t.publicUrl == publicUrl &&
+        t.provider == providerName &&
+        _metricsPollVersions[t.id] == pollVersion;
+    if (!isCurrent()) return;
 
     TunnelStats? stats;
     try {
@@ -3457,6 +3568,7 @@ class TunnelProvider extends ChangeNotifier {
         ];
         for (final url in endpoints) {
           stats = await _fetchCloudflareStats(url);
+          if (!isCurrent() || t.metricsUrl != metricsUrl) return;
           if (stats != null) {
             t.metricsUrl = url;
             break;
@@ -3484,9 +3596,10 @@ class TunnelProvider extends ChangeNotifier {
         for (final base in endpoints) {
           stats = await _fetchNgrokStats(
             base,
-            expectedPublicUrl: t.publicUrl,
-            expectedPort: t.targetPort,
+            expectedPublicUrl: publicUrl,
+            expectedPort: port,
           );
+          if (!isCurrent() || t.metricsUrl != metricsUrl) return;
           if (stats != null) {
             t.metricsUrl = base;
             break;
@@ -3496,7 +3609,7 @@ class TunnelProvider extends ChangeNotifier {
     } catch (_) {
       return;
     }
-    if (stats == null) return;
+    if (stats == null || !isCurrent()) return;
 
     _metricsLive.add(t.id);
     _applyStats(t, stats);
@@ -3629,7 +3742,9 @@ class TunnelProvider extends ChangeNotifier {
   }
 
   Future<void> _requestTunnelStart(String id, {required bool isRetry}) {
-    if (_stoppingAll || _mutatingTunnelIds.contains(id)) {
+    if (_stoppingAll ||
+        _mutatingTunnelIds.contains(id) ||
+        _inFlightStops.containsKey(id)) {
       return Future<void>.value();
     }
     final inFlight = _inFlightStarts[id];
@@ -3677,7 +3792,11 @@ class TunnelProvider extends ChangeNotifier {
   }
 
   Future<void> _startTunnel(String id, {required bool isRetry}) async {
-    if (_stoppingAll || _mutatingTunnelIds.contains(id)) return;
+    if (_stoppingAll ||
+        _mutatingTunnelIds.contains(id) ||
+        _inFlightStops.containsKey(id)) {
+      return;
+    }
     final t = tunnelById(id);
     if (t == null) return;
     if (t.status == TunnelStatus.running ||
@@ -3707,6 +3826,9 @@ class TunnelProvider extends ChangeNotifier {
     t.requestCount = 0;
     t.successCount = 0;
     t.errorCount = 0;
+    t.avgLatencyMs = 0;
+    t.lastLatencyMs = 0;
+    t.lastActiveTime = null;
     t.metricsUrl = null;
     _lastSeenCounts.remove(t.id);
     _lastSeenSuccess.remove(t.id);
@@ -4440,7 +4562,19 @@ class TunnelProvider extends ChangeNotifier {
     return _stopTunnel(id);
   }
 
-  Future<bool> _stopTunnel(String id) async {
+  Future<bool> _stopTunnel(String id) {
+    final pending = _inFlightStops[id];
+    if (pending != null) return pending;
+    final stopping = _performStopTunnel(id);
+    _inFlightStops[id] = stopping;
+    return stopping.whenComplete(() {
+      if (identical(_inFlightStops[id], stopping)) {
+        _inFlightStops.remove(id);
+      }
+    });
+  }
+
+  Future<bool> _performStopTunnel(String id) async {
     _manualStop.add(id);
     _retryTimers.remove(id)?.cancel();
     _cancelQuickRegistrationTimer(id);
@@ -4478,6 +4612,17 @@ class TunnelProvider extends ChangeNotifier {
       }
     }
 
+    if ((_processes[id] != null && !identical(_processes[id], proc)) ||
+        (t != null && t.processPid != null && t.processPid != pid)) {
+      if (t != null) {
+        t.status = TunnelStatus.error;
+        t.lastErrorCode = TunnelErrorCode.process;
+        t.lastErrorStage = 'stop';
+        t.lastError = '停止期间发现新的代理进程，已保留其 PID，请重新停止';
+      }
+      notifyListeners();
+      return false;
+    }
     final prevRunId = _activeRunId[id];
     if (prevRunId != null) {
       _timedOutRunIds.remove(prevRunId);
@@ -4506,16 +4651,45 @@ class TunnelProvider extends ChangeNotifier {
     return true;
   }
 
+  Future<bool> releasePort(PortStatus expected) async {
+    final pid = expected.pid;
+    if (pid == null) return false;
+    if (pid == _applicationPid || _activePids.contains(pid)) {
+      _notify('端口仍由受管隧道使用', '请先停止对应隧道，再释放端口 ${expected.port}');
+      return false;
+    }
+    final current = await portMonitor.inspect(expected.port);
+    if (!current.inUse || current.pid != pid || _activePids.contains(pid)) {
+      return false;
+    }
+    final allowed = await portMonitor.canReleaseProcess(
+      pid,
+      managedBinDir: _managedBinDir,
+      protectedPids: {_applicationPid, ..._activePids},
+    );
+    if (!allowed || _activePids.contains(pid)) return false;
+    final latest = await portMonitor.inspect(expected.port);
+    if (!latest.inUse || latest.pid != pid || _activePids.contains(pid)) {
+      return false;
+    }
+    return portMonitor.killProcessTree(pid);
+  }
+
   Future<void> killOccupant(String id) async {
+    final tunnel = tunnelById(id);
     final status = portStatuses[id];
-    if (status?.pid == null) return;
-    final ok = await portMonitor.killProcessTree(status!.pid!);
+    if (tunnel == null || status == null || status.pid == null) return;
+    if (status.port != tunnel.targetPort) {
+      await _inspectOne(tunnel);
+      return;
+    }
+    final ok = await releasePort(status);
     if (ok) {
       eventsToday += 1;
       _notify('端口已释放',
           '已终止 ${status.processName ?? '进程'} (PID ${status.pid})');
     }
-    await _inspectOne(tunnelById(id)!);
+    await _inspectOne(tunnel);
   }
 
   /// 停止所有隧道，返回最终残留 PID，并通过 lastStopAllPendingStartIds 报告未完成的启动。
@@ -4637,10 +4811,16 @@ class TunnelProvider extends ChangeNotifier {
     }
     _quickRegistrationTimers.clear();
     _timedOutRunIds.clear();
+    _latencyProbeVersions.clear();
+    _metricsPollVersions.clear();
     _quickQueue.clear();
     _ngrokReservations.clear();
     _usageSavedAt = null;
-    unawaited(usage.saveTo(storage.usageHistoryFile));
+    unawaited(
+      usage.saveTo(storage.usageHistoryFile).catchError((Object error) {
+        _notify('请求统计保存失败', '$error');
+      }),
+    );
     super.dispose();
   }
 

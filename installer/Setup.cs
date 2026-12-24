@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -685,7 +686,7 @@ namespace EasyTunnelInstaller
                 try
                 {
                     UpdateProgress("正在安全退出后台运行的 Easy Tunnel 实例...", 10);
-                    KillRunningProcess();
+                    KillRunningProcess(targetDir);
 
                     UpdateProgress("正在准备安装目录...", 18);
                     if (!Directory.Exists(targetDir))
@@ -748,22 +749,51 @@ namespace EasyTunnelInstaller
             statusBanner.SetProgress(text, percent);
         }
 
-        private void KillRunningProcess()
+        private static string ReadMaintenanceScript()
         {
-            try
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Uninstall.ps1"))
             {
-                Process[] procs = Process.GetProcessesByName("easy_tunnel");
-                foreach (Process p in procs)
+                if (stream == null)
                 {
-                    try
-                    {
-                        p.Kill();
-                        p.WaitForExit(3000);
-                    }
-                    catch { }
+                    throw new InvalidOperationException("安装程序内未检测到安全维护脚本。");
+                }
+                using (StreamReader reader = new StreamReader(stream))
+                {
+                    return reader.ReadToEnd();
                 }
             }
-            catch { }
+        }
+
+        private void KillRunningProcess(string targetDir)
+        {
+            string fullTarget = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!File.Exists(Path.Combine(fullTarget, "easy_tunnel.exe"))) return;
+            string temporaryRoot = Path.GetFullPath(Path.GetTempPath());
+            string scriptPath = Path.GetFullPath(Path.Combine(temporaryRoot, "EasyTunnel-maintenance-" + Guid.NewGuid().ToString("N") + ".ps1"));
+            if (!scriptPath.StartsWith(temporaryRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("无法确认安装维护脚本的临时路径。");
+            }
+            try
+            {
+                File.WriteAllText(scriptPath, ReadMaintenanceScript(), new System.Text.UTF8Encoding(true));
+                string systemDirectory = Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess ? "Sysnative" : "System32";
+                string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), systemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+                ProcessStartInfo start = new ProcessStartInfo(powershell);
+                start.Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\" -InstallDirectory \"" + fullTarget + "\" -StopOnly";
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                using (Process process = Process.Start(start))
+                {
+                    if (process == null) throw new InvalidOperationException("无法启动安装维护脚本。");
+                    process.WaitForExit();
+                    if (process.ExitCode != 0) throw new InvalidOperationException("无法停止该安装目录的旧进程，请检查权限后重试。");
+                }
+            }
+            finally
+            {
+                if (File.Exists(scriptPath)) File.Delete(scriptPath);
+            }
         }
 
         private void ExtractEmbeddedPackage(string targetDir)
@@ -786,6 +816,7 @@ namespace EasyTunnelInstaller
 
                     using (ZipArchive archive = ZipFile.OpenRead(tempZip))
                     {
+                        List<string> installedFiles = new List<string>();
                         int count = Math.Max(1, archive.Entries.Count);
                         int idx = 0;
                         string fullTarget = Path.GetFullPath(targetDir);
@@ -818,8 +849,10 @@ namespace EasyTunnelInstaller
                                     Directory.CreateDirectory(parent);
                                 }
                                 entry.ExtractToFile(destinationPath, true);
+                                installedFiles.Add(entry.FullName);
                             }
                         }
+                        File.WriteAllLines(Path.Combine(targetDir, "install_manifest.txt"), installedFiles.ToArray(), new System.Text.UTF8Encoding(true));
                     }
                 }
                 finally
@@ -892,32 +925,19 @@ namespace EasyTunnelInstaller
             catch { }
         }
 
-        private void CreateUninstallerScript(string targetDir)
+        private static void CreateUninstallerScript(string targetDir)
         {
             string uninstallCmd = Path.Combine(targetDir, "Uninstall.cmd");
+            File.WriteAllText(Path.Combine(targetDir, "Uninstall.ps1"), ReadMaintenanceScript(), new System.Text.UTF8Encoding(true));
             string[] lines = new string[]
             {
                 "@echo off",
-                "chcp 65001 >nul",
-                "title Easy Tunnel 卸载向导",
-                "echo 正在停止运行中的 Easy Tunnel 进程...",
-                "taskkill /F /IM easy_tunnel.exe >nul 2>&1",
-                "taskkill /F /IM cloudflared.exe >nul 2>&1",
-                "taskkill /F /IM ngrok.exe >nul 2>&1",
-                "echo 正在清理系统快捷方式...",
-                "del /f /q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Easy Tunnel.lnk\" >nul 2>&1",
-                "del /f /q \"%USERPROFILE%\\Desktop\\Easy Tunnel.lnk\" >nul 2>&1",
-                "echo 正在注销注册表安装项...",
-                "reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EasyTunnel\" /f >nul 2>&1",
-                "reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v \"EasyTunnel\" /f >nul 2>&1",
-                "echo.",
-                "echo Easy Tunnel 已成功卸载。",
-                "echo (提示: 您的自定义隧道与凭据配置保留在原数据目录中，未被删除)",
-                "echo.",
-                "pause"
+                "setlocal DisableDelayedExpansion",
+                "\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"%~dp0Uninstall.ps1\"",
+                "exit /b %errorlevel%"
             };
             string content = string.Join("\r\n", lines) + "\r\n";
-            File.WriteAllText(uninstallCmd, content, new System.Text.UTF8Encoding(true));
+            File.WriteAllText(uninstallCmd, content, System.Text.Encoding.ASCII);
         }
 
         private void LaunchApp(string targetDir)

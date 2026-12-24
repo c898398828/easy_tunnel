@@ -33,6 +33,7 @@ class UsageHistory {
   final Map<String, UsageBucket> _minutes = {};
   final Map<String, UsageBucket> _hours = {};
   final Map<String, UsageBucket> _days = {};
+  Future<void> _writeChain = Future<void>.value();
 
   static const Duration _minuteRetention = Duration(hours: 5);
   static const Duration _hourRetention = Duration(days: 8);
@@ -66,32 +67,80 @@ class UsageHistory {
   int hourCount(DateTime t) => hour(t)?.total ?? 0;
   int dayCount(DateTime t) => day(t)?.total ?? 0;
 
+  static DateTime? _bucketTime(String key, String granularity, bool utc) {
+    final timestamp = switch (granularity) {
+      'minute' => '${key.replaceFirst(' ', 'T')}:00',
+      'hour' => '${key.replaceFirst(' ', 'T')}:00:00',
+      _ => '${key}T00:00:00',
+    };
+    final parsed = DateTime.tryParse(utc ? '${timestamp}Z' : timestamp);
+    if (parsed == null) return null;
+    final normalized = switch (granularity) {
+      'minute' => minuteKey(parsed),
+      'hour' => hourKey(parsed),
+      _ => dayKey(parsed),
+    };
+    return normalized == key ? parsed : null;
+  }
+
+  String granularityForRange(DateTime start, DateTime end) {
+    var granularity = 'minute';
+    Map<String, UsageBucket> available = _minutes;
+    if (available.isEmpty && _hours.isNotEmpty) {
+      granularity = 'hour';
+      available = _hours;
+    } else if (available.isEmpty && _days.isNotEmpty) {
+      granularity = 'day';
+      available = _days;
+    }
+    var latest = end;
+    for (final key in available.keys) {
+      final timestamp = _bucketTime(key, granularity, start.isUtc);
+      if (timestamp != null && timestamp.isAfter(latest)) latest = timestamp;
+    }
+    final age = latest.difference(start);
+    if (age > _hourRetention) return 'day';
+    if (age > _minuteRetention && granularity == 'minute') return 'hour';
+    return granularity;
+  }
+
   /// 统计 [start, end) 区间内的请求量与成功量。
   UsageBucket range(DateTime start, DateTime end, String granularity) {
     final result = UsageBucket();
     if (!end.isAfter(start)) return result;
-    switch (granularity) {
-      case 'minute':
-        var t = DateTime(start.year, start.month, start.day, start.hour, start.minute);
-        while (t.isBefore(end)) {
-          final b = _minutes[minuteKey(t)];
-          if (b != null) result.add(b.total, b.success);
-          t = t.add(const Duration(minutes: 1));
+    final buckets = switch (granularity) {
+      'minute' => _minutes,
+      'hour' => _hours,
+      'day' => _days,
+      _ => null,
+    };
+    if (buckets == null) return result;
+    for (final entry in buckets.entries) {
+      final cursor = _bucketTime(entry.key, granularity, start.isUtc);
+      if (cursor == null || !cursor.isBefore(end)) continue;
+      final next = granularity == 'day'
+          ? (cursor.isUtc
+                ? DateTime.utc(cursor.year, cursor.month, cursor.day + 1)
+                : DateTime(cursor.year, cursor.month, cursor.day + 1))
+          : cursor.add(
+              granularity == 'hour'
+                  ? const Duration(hours: 1)
+                  : const Duration(minutes: 1),
+            );
+      if (!next.isAfter(start)) continue;
+      if (granularity == 'minute' ||
+          (!cursor.isBefore(start) && !next.isAfter(end))) {
+        if (!cursor.isBefore(start)) {
+          result.add(entry.value.total, entry.value.success);
         }
-      case 'hour':
-        var t = DateTime(start.year, start.month, start.day, start.hour);
-        while (t.isBefore(end)) {
-          final b = _hours[hourKey(t)];
-          if (b != null) result.add(b.total, b.success);
-          t = t.add(const Duration(hours: 1));
-        }
-      case 'day':
-        var t = DateTime(start.year, start.month, start.day);
-        while (t.isBefore(end)) {
-          final b = _days[dayKey(t)];
-          if (b != null) result.add(b.total, b.success);
-          t = DateTime(t.year, t.month, t.day + 1);
-        }
+      } else {
+        final partial = range(
+          cursor.isBefore(start) ? start : cursor,
+          next.isAfter(end) ? end : next,
+          granularity == 'day' ? 'hour' : 'minute',
+        );
+        result.add(partial.total, partial.success);
+      }
     }
     return result;
   }
@@ -145,15 +194,23 @@ class UsageHistory {
   }
 
   Future<void> saveTo(File file) async {
+    final snapshot = jsonEncode(toJson());
+    final saving = _writeChain.then((_) => _writeSnapshot(file, snapshot));
+    _writeChain = saving.catchError((_) {});
+    await saving;
+  }
+
+  Future<void> _writeSnapshot(File file, String snapshot) async {
     final tmp = File('${file.path}.tmp');
     try {
       await file.parent.create(recursive: true);
-      await tmp.writeAsString(jsonEncode(toJson()));
+      await tmp.writeAsString(snapshot, flush: true);
       await tmp.rename(file.path);
     } catch (_) {
       try {
         await tmp.delete();
       } catch (_) {}
+      rethrow;
     }
   }
 }

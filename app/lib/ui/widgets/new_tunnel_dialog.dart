@@ -59,9 +59,13 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
 
   Future<void> _killProbed() async {
     final probe = _probe;
-    if (probe?.pid == null) return;
+    if (probe == null || probe.pid == null) return;
+    if (int.tryParse(_portCtrl.text.trim()) != probe.port) {
+      await _probePort();
+      return;
+    }
     final provider = context.read<TunnelProvider>();
-    await provider.portMonitor.killProcessTree(probe!.pid!);
+    await provider.releasePort(probe);
     if (!mounted) return;
     await _probePort();
   }

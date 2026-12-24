@@ -69,6 +69,11 @@ dist/*.zip
 *usage_history.json
 *.token
 *.local.json
+tunnel.conf
+tunnel.conf.tmp.*
+tunnel.*.pid
+installer/app_package.zip
+installer/_stage_release/
 
 # Temporary / Log files
 *.log

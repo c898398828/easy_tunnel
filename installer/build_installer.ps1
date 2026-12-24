@@ -48,8 +48,12 @@ try {
 
 Write-Host "[1/3] Packing allowlisted release binaries into archive..." -ForegroundColor Yellow
 if (Test-Path $zipPath) { Remove-Item -Path $zipPath -Force }
-$stageDir = Join-Path $scriptDir "_stage_release"
-if (Test-Path $stageDir) { Remove-Item -Path $stageDir -Recurse -Force }
+$stageDir = [IO.Path]::GetFullPath((Join-Path $scriptDir "_stage_release"))
+$installerRoot = [IO.Path]::GetFullPath($scriptDir).TrimEnd([char[]]'\/')
+if (-not $stageDir.StartsWith($installerRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($stageDir) -ne '_stage_release') {
+    throw 'Release staging directory is outside the installer workspace.'
+}
+if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 $stageDataDir = Join-Path $stageDir "data"
 New-Item -ItemType Directory -Path $stageDataDir -Force | Out-Null
@@ -83,7 +87,7 @@ Copy-Item -Path (Join-Path $releaseDir "data\icudtl.dat") -Destination $stageDat
 Copy-Item -Path $flutterAssetsSrc -Destination $stageDataDir -Recurse -Force
 
 # Sanity guard: ensure no sensitive runtime state entered staging
-$forbiddenPatterns = @("config.json", "usage_history.json", "device.json", "*.tmp", "extracted_icon.png")
+$forbiddenPatterns = @("config.json", "usage_history.json", "device.json", "*.token", "*.local.json", "tunnel.conf", "tunnel.*.pid", "*.tmp", "extracted_icon.png")
 foreach ($pattern in $forbiddenPatterns) {
     $leaked = Get-ChildItem -Path $stageDir -Recurse -Filter $pattern -ErrorAction SilentlyContinue
     if ($leaked) {
@@ -93,7 +97,7 @@ foreach ($pattern in $forbiddenPatterns) {
 }
 
 Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
-Remove-Item -Path $stageDir -Recurse -Force
+Remove-Item -LiteralPath $stageDir -Recurse -Force
 $zipSize = (Get-Item $zipPath).Length / 1MB
 Write-Host "      Created package: app_package.zip ($([math]::Round($zipSize, 2)) MB)" -ForegroundColor Green
 
@@ -101,7 +105,7 @@ Write-Host "[2/3] Compiling C# Installer Wizard with embedded resources..." -For
 if (Test-Path $outExe) { Remove-Item -Path $outExe -Force }
 
 $setupCs = "$scriptDir\Setup.cs"
-$args = @(
+$compilerArguments = @(
     "/nologo",
     "/target:winexe",
     "/optimize+",
@@ -109,6 +113,7 @@ $args = @(
     "/win32icon:$iconPath",
     "/resource:$zipPath,app_package.zip",
     "/resource:$logoPath,app_logo.png",
+    "/resource:$scriptDir\Uninstall.ps1,Uninstall.ps1",
     "/r:System.dll",
     "/r:System.Windows.Forms.dll",
     "/r:System.Drawing.dll",
@@ -118,7 +123,7 @@ $args = @(
     "$setupCs"
 )
 
-& $csc $args
+& $csc $compilerArguments
 if ($LASTEXITCODE -ne 0) {
     Write-Error "C# compilation failed with exit code $LASTEXITCODE"
     exit $LASTEXITCODE

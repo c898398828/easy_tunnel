@@ -47,19 +47,27 @@ load_conf() {
             esac
         fi
     fi
+    return 0
 }
 
 save_conf() {
-    cat > "$CONF_FILE" <<EOF
-# 内网穿透配置 (由 start-tunnel.sh 生成)
-CLOUDFLARED_TOKEN="${CLOUDFLARED_TOKEN}"
-NGROK_TOKEN="${NGROK_TOKEN}"
-PORT="${PORT}"
-NETNS="${NETNS}"
-METRICS_PORT="${METRICS_PORT}"
-BIN_DIR="${BIN_DIR}"
-EOF
-    chmod 600 "$CONF_FILE"
+    (
+        umask 077
+        local temporary_conf
+        temporary_conf="$(mktemp "${CONF_FILE}.tmp.XXXXXX")"
+        trap 'rm -f -- "$temporary_conf"' EXIT
+        {
+            printf '# 内网穿透配置 (由 start-tunnel.sh 生成)\n'
+            printf 'CLOUDFLARED_TOKEN=%q\n' "$CLOUDFLARED_TOKEN"
+            printf 'NGROK_TOKEN=%q\n' "$NGROK_TOKEN"
+            printf 'PORT=%q\n' "$PORT"
+            printf 'NETNS=%q\n' "$NETNS"
+            printf 'METRICS_PORT=%q\n' "$METRICS_PORT"
+            printf 'BIN_DIR=%q\n' "$BIN_DIR"
+        } > "$temporary_conf"
+        chmod 600 "$temporary_conf"
+        mv -f -- "$temporary_conf" "$CONF_FILE"
+    )
     info "配置已保存到 ${CONF_FILE}"
 }
 
@@ -67,6 +75,13 @@ prompt() { # prompt "提示" "默认值" -> stdout
     local ans
     read -r -p "$(printf '%s%s%s%s' "$c_green" "$1" "$c_off" "${2:+ [${2}]: }")" ans
     echo "${ans:-$2}"
+}
+
+prompt_secret() {
+    local secret_value
+    read -r -s -p "$(printf '%s%s%s (回车保留当前值): ' "$c_green" "$1" "$c_off")" secret_value
+    printf '\n' >&2
+    printf '%s\n' "${secret_value:-$2}"
 }
 
 require_cmd() { command -v "$1" >/dev/null 2>&1; }
@@ -149,7 +164,7 @@ do_install() {
     esac
 
     local tok
-    tok="$(prompt "请输入 ${tool} 的 token" "$(tool_token "$tool")")"
+    tok="$(prompt_secret "请输入 ${tool} 的 token" "$(tool_token "$tool")")"
     if [[ -z "$tok" ]]; then
         warn "token 为空, ${tool} 将无法启动"
     fi
@@ -400,7 +415,7 @@ do_config() {
         *) error "无效选择"; exit 1 ;;
     esac
     local tok
-    tok="$(prompt "${tool} token" "$(tool_token "$tool")")"
+    tok="$(prompt_secret "${tool} token" "$(tool_token "$tool")")"
     tool_set_token "$tool" "$tok"
 
     if [[ "$tool" == "ngrok" ]]; then
@@ -425,7 +440,12 @@ do_show() {
         return
     fi
     echo "---- ${CONF_FILE} ----"
-    sed -E 's/(_TOKEN=".{4}).*(".{4}")/\1****\2/' "$CONF_FILE"
+    printf 'CLOUDFLARED_TOKEN="%s"\n' "${CLOUDFLARED_TOKEN:+****}"
+    printf 'NGROK_TOKEN="%s"\n' "${NGROK_TOKEN:+****}"
+    printf 'PORT="%s"\n' "$PORT"
+    printf 'NETNS="%s"\n' "$NETNS"
+    printf 'METRICS_PORT="%s"\n' "$METRICS_PORT"
+    printf 'BIN_DIR="%s"\n' "$BIN_DIR"
 }
 
 # -------------------- 入口 --------------------
@@ -471,4 +491,6 @@ MENU
     esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

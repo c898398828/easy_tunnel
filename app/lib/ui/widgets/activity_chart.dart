@@ -9,12 +9,14 @@ class ActivityChart extends StatefulWidget {
   final TimeRangeOption timeRange;
   final DateTime? customStart;
   final DateTime? customEnd;
+  final DateTime Function()? now;
 
   const ActivityChart({
     super.key,
     this.timeRange = TimeRangeOption.oneMonth,
     this.customStart,
     this.customEnd,
+    this.now,
   });
 
   @override
@@ -254,15 +256,18 @@ class _ActivityChartState extends State<ActivityChart> {
       children: [
         Row(
           children: [
-            Text(
-              dateText,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
+            Expanded(
+              child: Text(
+                dateText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
               ),
             ),
-            const Spacer(),
             Text(
               '$reqs 请求',
               style: const TextStyle(
@@ -283,7 +288,7 @@ class _ActivityChartState extends State<ActivityChart> {
   }
 
   _ChartConfig _getChartConfig(TimeRangeOption option, TunnelProvider provider) {
-    final now = DateTime.now();
+    final now = widget.now?.call() ?? DateTime.now();
     switch (option) {
       case TimeRangeOption.tenMinutes:
         // 最近 10 个自然分钟，最后一格为当前分钟。
@@ -326,7 +331,11 @@ class _ActivityChartState extends State<ActivityChart> {
       case TimeRangeOption.oneWeek:
         // 本周一至周日。
         final today = DateTime(now.year, now.month, now.day);
-        final monday = today.subtract(Duration(days: today.weekday - 1));
+        final monday = DateTime(
+          today.year,
+          today.month,
+          today.day - (today.weekday - 1),
+        );
         return _buildConfig(
           provider,
           start: monday,
@@ -371,26 +380,50 @@ class _ActivityChartState extends State<ActivityChart> {
         final end = widget.customEnd ?? now;
         final span = end.difference(start);
         final totalMinutes = span.inMinutes <= 0 ? 1 : span.inMinutes;
-        // 自定义区间固定 16 格，每格宽度按跨度自适应；
-        // 粒度为小时/天时把格宽对齐到整小时/整天，避免相邻格重复统计。
-        var slotMinutes = (totalMinutes / 16).ceil().clamp(1, 24 * 60);
-        final String granularity;
-        if (slotMinutes >= 1440) {
-          granularity = 'day';
-          slotMinutes = (slotMinutes / 1440).ceil() * 1440;
-        } else if (slotMinutes >= 60) {
-          granularity = 'hour';
-          slotMinutes = (slotMinutes / 60).ceil() * 60;
-        } else {
-          granularity = 'minute';
-        }
+        final granularity = provider.usage.granularityForRange(start, end);
+        final hour = granularity == 'day' ? 0 : start.hour;
+        final minute = granularity == 'minute' ? start.minute : 0;
+        final alignedStart = start.isUtc
+            ? DateTime.utc(start.year, start.month, start.day, hour, minute)
+            : DateTime(start.year, start.month, start.day, hour, minute);
+        final unitMinutes = granularity == 'day'
+            ? 1440
+            : (granularity == 'hour' ? 60 : 1);
+        final coveredMicroseconds = granularity == 'day'
+            ? DateTime.utc(end.year, end.month, end.day)
+                      .difference(
+                        DateTime.utc(
+                          alignedStart.year,
+                          alignedStart.month,
+                          alignedStart.day,
+                        ),
+                      )
+                      .inMicroseconds +
+                  Duration(
+                    hours: end.hour,
+                    minutes: end.minute,
+                    seconds: end.second,
+                    milliseconds: end.millisecond,
+                    microseconds: end.microsecond,
+                  ).inMicroseconds
+            : end.difference(alignedStart).inMicroseconds;
+        final coveredMinutes =
+            coveredMicroseconds / Duration.microsecondsPerMinute;
+        final slotMinutes =
+            (coveredMinutes / 16 / unitMinutes).ceil().clamp(1, totalMinutes) *
+            unitMinutes;
+        final slotDuration = Duration(minutes: slotMinutes);
+        final slotCount = (coveredMicroseconds / slotDuration.inMicroseconds)
+            .ceil()
+            .clamp(1, 16);
         return _buildConfig(
           provider,
-          start: DateTime(start.year, start.month, start.day, start.hour,
-              granularity == 'minute' ? start.minute : 0),
-          slotCount: 16,
-          slotDuration: Duration(minutes: slotMinutes),
+          start: alignedStart,
+          slotCount: slotCount,
+          slotDuration: slotDuration,
           granularity: granularity,
+          clipStart: start,
+          clipEnd: end,
           labels: ['起始', '25%', '50%', '75%', '截止'],
           titleFormatter: (t) =>
               '${t.month}/${t.day} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}',
@@ -399,7 +432,7 @@ class _ActivityChartState extends State<ActivityChart> {
       case TimeRangeOption.oneMonth:
         // 过去 31 个自然日，最后一格为今天。
         final today = DateTime(now.year, now.month, now.day);
-        final start = today.subtract(const Duration(days: 30));
+        final start = DateTime(today.year, today.month, today.day - 30);
         return _buildConfig(
           provider,
           start: start,
@@ -419,6 +452,8 @@ class _ActivityChartState extends State<ActivityChart> {
     required int slotCount,
     required Duration slotDuration,
     required String granularity,
+    DateTime? clipStart,
+    DateTime? clipEnd,
     List<String>? labels,
     String Function(DateTime slotStart)? titleFormatter,
   }) {
@@ -431,15 +466,35 @@ class _ActivityChartState extends State<ActivityChart> {
         (DateTime t) => '${t.month}/${t.day}';
 
     for (var i = 0; i < slotCount; i++) {
-      final slotStart = start.add(slotDuration * i);
-      final slotEnd = slotStart.add(slotDuration);
-      final bucket = provider.usage.range(slotStart, slotEnd, granularity);
-      if (bucket.total > 0) {
-        counts[i] = bucket.total;
-        successes[i] = bucket.success;
-        if (bucket.total > maxCount) maxCount = bucket.total;
+      final calendarDays = granularity == 'day' ? slotDuration.inDays : 0;
+      DateTime dayBoundary(int offset) => start.isUtc
+          ? DateTime.utc(start.year, start.month, start.day + offset)
+          : DateTime(start.year, start.month, start.day + offset);
+      final slotStart = calendarDays > 0
+          ? dayBoundary(calendarDays * i)
+          : start.add(slotDuration * i);
+      final slotEnd = calendarDays > 0
+          ? dayBoundary(calendarDays * (i + 1))
+          : slotStart.add(slotDuration);
+      final bucketStart = clipStart != null && slotStart.isBefore(clipStart)
+          ? clipStart
+          : slotStart;
+      final bucketEnd = clipEnd != null && slotEnd.isAfter(clipEnd)
+          ? clipEnd
+          : slotEnd;
+      if (bucketEnd.isAfter(bucketStart)) {
+        final bucket = provider.usage.range(
+          bucketStart,
+          bucketEnd,
+          granularity,
+        );
+        if (bucket.total > 0) {
+          counts[i] = bucket.total;
+          successes[i] = bucket.success;
+          if (bucket.total > maxCount) maxCount = bucket.total;
+        }
       }
-      slotTitles.add(fmt(slotStart));
+      slotTitles.add(fmt(bucketStart));
     }
 
     final fills = <int, double>{};

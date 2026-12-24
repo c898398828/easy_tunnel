@@ -8,6 +8,7 @@ import 'package:easy_tunnel/services/docker_service.dart';
 import 'package:easy_tunnel/services/port_monitor_service.dart';
 import 'package:easy_tunnel/services/storage_service.dart';
 import 'package:easy_tunnel/services/tunnel_engine.dart';
+import 'package:easy_tunnel/services/usage_history_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _MemoryStorage extends StorageService {
@@ -89,7 +90,10 @@ class _FakeEngine extends TunnelEngine {
   final Map<String, _ProcessHandle> handles = {};
   final List<bool> stopResults = [];
   final List<int> stopCalls = [];
+  final List<TunnelModel> startedModels = [];
+  final Completer<void> stopEntered = Completer<void>();
   Completer<void>? startGate;
+  Completer<void>? stopGate;
   int startCount = 0;
 
   @override
@@ -102,6 +106,7 @@ class _FakeEngine extends TunnelEngine {
     int? metricsPort,
   }) async {
     startCount++;
+    startedModels.add(tunnel.copyWith());
     final process = _FakeProcess();
     handles[tunnel.id] = _ProcessHandle(process, onLine, onUrl);
     if (!firstStart.isCompleted) firstStart.complete();
@@ -112,6 +117,8 @@ class _FakeEngine extends TunnelEngine {
   @override
   Future<bool> stop(int pid) async {
     stopCalls.add(pid);
+    if (!stopEntered.isCompleted) stopEntered.complete();
+    await stopGate?.future;
     final stopped = stopResults.isEmpty ? true : stopResults.removeAt(0);
     if (stopped) {
       for (final handle in handles.values) {
@@ -123,7 +130,33 @@ class _FakeEngine extends TunnelEngine {
 }
 
 class _PortMonitor extends PortMonitorService {
+  final Map<int, PortStatus> statuses = {};
+  final List<int> killCalls = [];
+  bool allowRelease = true;
+  Completer<void>? inspectGate;
+  final Completer<void> inspectEntered = Completer<void>();
+
   _PortMonitor() : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
+
+  @override
+  Future<PortStatus> inspect(int port) async {
+    if (!inspectEntered.isCompleted) inspectEntered.complete();
+    await inspectGate?.future;
+    return statuses[port] ?? PortStatus(port: port, inUse: false);
+  }
+
+  @override
+  Future<bool> killProcessTree(int pid) async {
+    killCalls.add(pid);
+    return true;
+  }
+
+  @override
+  Future<bool> canReleaseProcess(
+    int processId, {
+    required String managedBinDir,
+    Set<int> protectedPids = const {},
+  }) async => allowRelease;
 
   @override
   Future<void> killOrphanTunnels({
@@ -172,6 +205,47 @@ class _StartupPortMonitor extends _PortMonitor {
   }
 }
 
+class _HeldHistory extends UsageHistory {
+  final entered = Completer<void>();
+  Completer<void>? saveGate;
+  bool failSave = false;
+
+  @override
+  Future<void> saveTo(File file) async {
+    final gate = saveGate;
+    saveGate = null;
+    if (gate != null) {
+      entered.complete();
+      await gate.future;
+    }
+    if (failSave) throw const FileSystemException('simulated history failure');
+    await super.saveTo(file);
+  }
+}
+
+class _HistoryProvider extends TunnelProvider {
+  final UsageHistory history;
+
+  _HistoryProvider(
+    StorageService storage,
+    Directory directory,
+    TunnelEngine engine,
+    PortMonitorService monitor,
+    this.history,
+  ) : super(
+        storage: storage,
+        deps: _FakeDependencies(directory),
+        engine: engine,
+        portMonitor: monitor,
+        docker: DockerService(
+          runner: (executable, arguments) async => ProcessResult(0, 0, '', ''),
+        ),
+      );
+
+  @override
+  UsageHistory get usage => history;
+}
+
 Future<void> _waitUntil(bool Function() condition) async {
   final deadline = DateTime.now().add(const Duration(seconds: 2));
   while (!condition() && DateTime.now().isBefore(deadline)) {
@@ -184,17 +258,19 @@ void main() {
   late Directory directory;
   late _MemoryStorage storage;
   late _FakeEngine engine;
+  late _PortMonitor monitor;
   late TunnelProvider provider;
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('easy-tunnel-lifecycle-');
     storage = _MemoryStorage(File('${directory.path}/config.json'));
     engine = _FakeEngine();
+    monitor = _PortMonitor();
     provider = TunnelProvider(
       storage: storage,
       deps: _FakeDependencies(directory),
       engine: engine,
-      portMonitor: _PortMonitor(),
+      portMonitor: monitor,
       docker: DockerService(
         runner: (e, a) async => ProcessResult(0, 0, '', ''),
       ),
@@ -204,6 +280,10 @@ void main() {
   tearDown(() async {
     final gate = engine.startGate;
     if (gate != null && !gate.isCompleted) gate.complete();
+    final stopping = engine.stopGate;
+    if (stopping != null && !stopping.isCompleted) stopping.complete();
+    final inspecting = monitor.inspectGate;
+    if (inspecting != null && !inspecting.isCompleted) inspecting.complete();
     engine.stopResults.clear();
     for (final handle in engine.handles.values) {
       handle.process.finish();
@@ -230,6 +310,484 @@ void main() {
     customDomain: '$id.ngrok.app',
     token: 'test-token',
   );
+
+  group('74f74de 审核生命周期与端口安全', () {
+    test('旧进程退出但停止仍在等待时不能启动并丢失新 PID', () async {
+      await provider.addTunnel(ngrokTunnel('race'));
+      await provider.startTunnel('race');
+      final oldProcess = engine.handles['race']!.process;
+      final gate = Completer<void>();
+      engine.stopGate = gate;
+      final stopping = provider.stopTunnel('race');
+      await engine.stopEntered.future;
+      oldProcess.finish();
+      await _waitUntil(() => provider.tunnelById('race')!.processPid == null);
+      try {
+        await provider.startTunnel('race');
+        expect(engine.startCount, 1);
+      } finally {
+        gate.complete();
+      }
+      expect(await stopping, isTrue);
+      await provider.startTunnel('race');
+      final newProcess = engine.handles['race']!.process;
+      expect(newProcess.hasExited, isFalse);
+      expect(provider.tunnelById('race')!.processPid, newProcess.pid);
+      expect(engine.startCount, 2);
+    });
+
+    test('并发单条停止共用同一次进程终止操作', () async {
+      await provider.addTunnel(ngrokTunnel('stopping'));
+      await provider.startTunnel('stopping');
+      final gate = Completer<void>();
+      engine.stopGate = gate;
+      final first = provider.stopTunnel('stopping');
+      await engine.stopEntered.future;
+      final second = provider.stopTunnel('stopping');
+      try {
+        expect(engine.stopCalls, hasLength(1));
+      } finally {
+        gate.complete();
+      }
+      expect(await first, isTrue);
+      expect(await second, isTrue);
+    });
+
+    for (final cloudSync in [true, false]) {
+      test('启动等待期间编辑端口会切换到新端口 cloudSync=$cloudSync', () async {
+        await provider.addTunnel(ngrokTunnel('editing'));
+        final gate = Completer<void>();
+        engine.startGate = gate;
+        final starting = provider.startTunnel('editing');
+        await engine.firstStart.future;
+        final updated = provider
+            .tunnelById('editing')!
+            .copyWith(targetPort: 9090);
+        final editing = cloudSync
+            ? provider.updateTunnelWithCloudSync(updated)
+            : provider.updateTunnel(updated);
+        await _waitUntil(
+          () => storage.stored.tunnels.single.targetPort == 9090,
+        );
+        gate.complete();
+        await starting;
+        await editing;
+        expect(engine.startedModels.last.targetPort, 9090);
+        expect(engine.startCount, 2);
+        expect(provider.tunnelById('editing')!.targetPort, 9090);
+        expect(
+          provider.tunnelById('editing')!.processPid,
+          engine.handles['editing']!.process.pid,
+        );
+        expect(engine.handles['editing']!.process.hasExited, isFalse);
+      });
+    }
+
+    test('启动期间编辑端口后手动停止仍取消自动重启', () async {
+      await provider.addTunnel(ngrokTunnel('cancel-edit'));
+      final gate = Completer<void>();
+      engine.startGate = gate;
+      final starting = provider.startTunnel('cancel-edit');
+      await engine.firstStart.future;
+      final editing = provider.updateTunnelWithCloudSync(
+        provider.tunnelById('cancel-edit')!.copyWith(targetPort: 9090),
+      );
+      await _waitUntil(() => storage.stored.tunnels.single.targetPort == 9090);
+      await provider.stopTunnel('cancel-edit');
+      gate.complete();
+      await starting;
+      await editing;
+      expect(engine.startCount, 1);
+      expect(provider.tunnelById('cancel-edit')!.processPid, isNull);
+      expect(provider.tunnelById('cancel-edit')!.status, TunnelStatus.stopped);
+    });
+
+    test('端口编辑取消旧启动但终止失败时仍保留旧 PID', () async {
+      await provider.addTunnel(ngrokTunnel('failed-switch'));
+      final gate = Completer<void>();
+      engine.startGate = gate;
+      engine.stopResults.add(false);
+      final starting = provider.startTunnel('failed-switch');
+      await engine.firstStart.future;
+      final editing = provider.updateTunnelWithCloudSync(
+        provider.tunnelById('failed-switch')!.copyWith(targetPort: 9090),
+      );
+      await _waitUntil(() => storage.stored.tunnels.single.targetPort == 9090);
+      gate.complete();
+      await starting;
+      await editing;
+      final tunnel = provider.tunnelById('failed-switch')!;
+      final process = engine.handles['failed-switch']!.process;
+      expect(engine.startCount, 1);
+      expect(process.hasExited, isFalse);
+      expect(tunnel.processPid, process.pid);
+      expect(tunnel.status, TunnelStatus.error);
+      expect(tunnel.lastErrorStage, 'stop');
+      await provider.startTunnel(tunnel.id);
+      expect(engine.startCount, 1);
+    });
+
+    test('释放端口不能终止本客户端其他受管隧道', () async {
+      await provider.addTunnel(ngrokTunnel('idle'));
+      await provider.addTunnel(ngrokTunnel('active'));
+      await provider.startTunnel('active');
+      final process = engine.handles['active']!.process;
+      final occupied = PortStatus(
+        port: 8787,
+        inUse: true,
+        pid: process.pid,
+        processName: 'ngrok.exe',
+      );
+      monitor.statuses[8787] = occupied;
+      provider.portStatuses['idle'] = occupied;
+      await provider.killOccupant('idle');
+      expect(monitor.killCalls, isEmpty);
+      expect(process.hasExited, isFalse);
+      expect(provider.tunnelById('active')!.processPid, process.pid);
+    });
+
+    test('释放端口不能终止当前应用自身', () async {
+      final occupied = PortStatus(
+        port: 8787,
+        inUse: true,
+        pid: pid,
+        processName: 'dart.exe',
+      );
+      monitor.statuses[8787] = occupied;
+      expect(await provider.releasePort(occupied), isFalse);
+      expect(monitor.killCalls, isEmpty);
+    });
+
+    test('无法确认归属的其他活客户端代理不能释放', () async {
+      const occupied = PortStatus(
+        port: 20241,
+        inUse: true,
+        pid: 70101,
+        processName: 'cloudflared.exe',
+      );
+      monitor.statuses[20241] = occupied;
+      monitor.allowRelease = false;
+      expect(await provider.releasePort(occupied), isFalse);
+      expect(monitor.killCalls, isEmpty);
+    });
+
+    test('确认可释放的普通服务仍按指定 PID 终止', () async {
+      const occupied = PortStatus(
+        port: 8787,
+        inUse: true,
+        pid: 70102,
+        processName: 'node.exe',
+      );
+      monitor.statuses[8787] = occupied;
+      expect(await provider.releasePort(occupied), isTrue);
+      expect(monitor.killCalls, [70102]);
+    });
+
+    test('记录已换端口时不能按旧巡检结果终止原端口服务', () async {
+      final tunnel = ngrokTunnel('changed-port');
+      await provider.addTunnel(tunnel);
+      const oldStatus = PortStatus(
+        port: 8787,
+        inUse: true,
+        pid: 70103,
+        processName: 'node.exe',
+      );
+      monitor.statuses[8787] = oldStatus;
+      provider.portStatuses[tunnel.id] = oldStatus;
+      tunnel.targetPort = 9090;
+      await provider.killOccupant(tunnel.id);
+      expect(monitor.killCalls, isEmpty);
+      expect(provider.portStatuses[tunnel.id]!.port, 9090);
+    });
+
+    test('释放端口前重新检查 PID，旧巡检结果不能误杀', () async {
+      await provider.addTunnel(ngrokTunnel('stale-port'));
+      provider.portStatuses['stale-port'] = const PortStatus(
+        port: 8787,
+        inUse: true,
+        pid: 50101,
+        processName: 'ngrok.exe',
+      );
+      monitor.statuses[8787] = const PortStatus(
+        port: 8787,
+        inUse: true,
+        pid: 50102,
+        processName: 'ngrok.exe',
+      );
+      await provider.killOccupant('stale-port');
+      expect(monitor.killCalls, isEmpty);
+      expect(provider.portStatuses['stale-port']!.pid, 50102);
+    });
+
+    test('巡检等待期间新增记录不会使遍历抛出并发修改异常', () async {
+      await provider.addTunnel(ngrokTunnel('inspecting'));
+      await Future<void>.delayed(Duration.zero);
+      final gate = Completer<void>();
+      monitor.inspectGate = gate;
+      final inspection = provider.inspectAllPorts();
+      await provider.addTunnel(ngrokTunnel('added'));
+      gate.complete();
+      await inspection;
+      expect(provider.tunnels, hasLength(2));
+    });
+
+    test('巡检等待期间删除记录不会写回已删除记录的状态', () async {
+      await provider.addTunnel(ngrokTunnel('removed'));
+      await Future<void>.delayed(Duration.zero);
+      final gate = Completer<void>();
+      monitor.inspectGate = gate;
+      final inspection = provider.inspectAllPorts();
+      await provider.removeTunnel('removed');
+      gate.complete();
+      await inspection;
+      expect(provider.portStatuses, isEmpty);
+    });
+  });
+
+  group('74f74de 退出统计保存', () {
+    test('强制保存等待写入完成且保留最近统计', () async {
+      final previous = provider;
+      previous.dispose();
+      await previous.usage.saveTo(storage.usageHistoryFile);
+      final history = _HeldHistory();
+      provider = _HistoryProvider(storage, directory, engine, monitor, history);
+      final time = DateTime.now();
+      history.add(7, success: 5, at: time);
+      final gate = Completer<void>();
+      history.saveGate = gate;
+      var finished = false;
+      final saving = provider.flushUsageHistory().then((_) => finished = true);
+      await history.entered.future;
+      try {
+        expect(finished, isFalse);
+      } finally {
+        gate.complete();
+      }
+      await saving;
+      final loaded = UsageHistory();
+      await loaded.loadFrom(storage.usageHistoryFile);
+      expect(loaded.dayCount(time), 7);
+      expect(loaded.day(time)!.success, 5);
+    });
+
+    test('强制保存失败向退出流程返回错误并保留内存数据', () async {
+      final previous = provider;
+      previous.dispose();
+      await previous.usage.saveTo(storage.usageHistoryFile);
+      final history = _HeldHistory();
+      provider = _HistoryProvider(storage, directory, engine, monitor, history);
+      final time = DateTime.now();
+      history.add(7, at: time);
+      history.failSave = true;
+      try {
+        await expectLater(
+          provider.flushUsageHistory(),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(history.dayCount(time), 7);
+      } finally {
+        history.failSave = false;
+      }
+    });
+  });
+
+  group('74f74de 监控结果隔离', () {
+    test('同一运行的 metrics 乱序返回不能倒退计数或重复累计', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      var requests = 0;
+      server.listen((request) async {
+        final requestNumber = ++requests;
+        if (requestNumber == 1) {
+          entered.complete();
+          await release.future;
+        }
+        request.response.write(
+          'cloudflared_tunnel_total_requests ${requestNumber == 1 ? 100 : 200}\n',
+        );
+        await request.response.close();
+      });
+      addTearDown(() async {
+        if (!release.isCompleted) release.complete();
+        await server.close(force: true);
+      });
+      final tunnel = TunnelModel(
+        id: 'ordered-metrics',
+        name: 'Ordered',
+        targetPort: 8787,
+        mode: 'custom',
+        customDomain: 'ordered.example.com',
+        token: 'runtime-test',
+      );
+      await provider.addTunnel(tunnel);
+      await provider.startTunnel(tunnel.id);
+      tunnel
+        ..status = TunnelStatus.running
+        ..metricsUrl = 'http://127.0.0.1:${server.port}/metrics';
+      final first = provider.pollTunnelMetrics(tunnel);
+      await entered.future;
+      await provider.pollTunnelMetrics(tunnel);
+      release.complete();
+      await first;
+      expect(tunnel.requestCount, 200);
+      expect(provider.totalRequestsToday, 200);
+    });
+
+    test('同一运行的旧失败探测不能覆盖最新成功结果', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      var requests = 0;
+      server.listen((request) async {
+        if (++requests == 1) {
+          entered.complete();
+          await release.future;
+          final socket = await request.response.detachSocket(
+            writeHeaders: false,
+          );
+          socket.destroy();
+        } else {
+          request.response.write('ready');
+          await request.response.close();
+        }
+      });
+      addTearDown(() async {
+        if (!release.isCompleted) release.complete();
+        await server.close(force: true);
+      });
+      final tunnel = ngrokTunnel('ordered-probe')
+          .copyWith(targetPort: server.port);
+      await provider.addTunnel(tunnel);
+      await provider.startTunnel(tunnel.id);
+      tunnel.status = TunnelStatus.running;
+      final first = provider.probeTunnelLatency(tunnel);
+      await entered.future;
+      await provider.probeTunnelLatency(tunnel);
+      release.complete();
+      await first;
+      expect(tunnel.lastProbeOk, isTrue);
+    });
+
+    test('重启清理运行延迟且新采样不混入旧值，历史统计保留', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        request.response.write('ready');
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+      final tunnel = ngrokTunnel('fresh-stats')
+          .copyWith(targetPort: server.port);
+      await provider.addTunnel(tunnel);
+      await provider.startTunnel(tunnel.id);
+      final time = DateTime.now();
+      provider.usage.add(4, at: time);
+      tunnel
+        ..status = TunnelStatus.running
+        ..avgLatencyMs = 1000
+        ..lastLatencyMs = 1000
+        ..lastActiveTime = time;
+      await provider.stopTunnel(tunnel.id);
+      await provider.startTunnel(tunnel.id);
+      expect(tunnel.avgLatencyMs, 0);
+      expect(tunnel.lastLatencyMs, 0);
+      expect(tunnel.lastActiveTime, isNull);
+      tunnel.status = TunnelStatus.running;
+      await provider.probeTunnelLatency(tunnel);
+      expect(tunnel.lastLatencyMs, greaterThan(0));
+      expect(tunnel.avgLatencyMs, tunnel.lastLatencyMs);
+      expect(provider.usage.dayCount(time), 4);
+    });
+
+    for (final restart in [true, false]) {
+      test('迟到的 metrics 不覆盖新进程或新采集地址 restart=$restart', () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        server.listen((request) async {
+          entered.complete();
+          await release.future;
+          request.response.write('cloudflared_tunnel_total_requests 99\n');
+          await request.response.close();
+        });
+        addTearDown(() async {
+          if (!release.isCompleted) release.complete();
+          await server.close(force: true);
+        });
+        final tunnel = TunnelModel(
+          id: 'metrics',
+          name: 'Metrics',
+          targetPort: 8787,
+          mode: 'custom',
+          customDomain: 'metrics.example.com',
+          token: 'runtime-test',
+        );
+        await provider.addTunnel(tunnel);
+        await provider.startTunnel(tunnel.id);
+        final originalUrl = 'http://127.0.0.1:${server.port}/metrics';
+        tunnel
+          ..status = TunnelStatus.running
+          ..metricsUrl = originalUrl;
+        final polling = provider.pollTunnelMetrics(tunnel);
+        await entered.future;
+        if (restart) {
+          await provider.stopTunnel(tunnel.id);
+          await provider.startTunnel(tunnel.id);
+          tunnel
+            ..status = TunnelStatus.running
+            ..metricsUrl = originalUrl;
+        } else {
+          tunnel.metricsUrl = 'http://127.0.0.1:4321/metrics';
+        }
+        final expectedUrl = tunnel.metricsUrl;
+        release.complete();
+        await polling;
+        expect(tunnel.requestCount, 0);
+        expect(provider.totalRequestsToday, 0);
+        expect(tunnel.metricsUrl, expectedUrl);
+      });
+    }
+
+    for (final successfulResponse in [true, false]) {
+      test('重启后迟到的探测不写入新运行统计 success=$successfulResponse', () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        server.listen((request) async {
+          entered.complete();
+          await release.future;
+          if (successfulResponse) {
+            request.response.write('ready');
+            await request.response.close();
+          } else {
+            final socket = await request.response.detachSocket(
+              writeHeaders: false,
+            );
+            socket.destroy();
+          }
+        });
+        addTearDown(() async {
+          if (!release.isCompleted) release.complete();
+          await server.close(force: true);
+        });
+        final tunnel = ngrokTunnel('probe').copyWith(targetPort: server.port);
+        await provider.addTunnel(tunnel);
+        await provider.startTunnel(tunnel.id);
+        tunnel.status = TunnelStatus.running;
+        final probing = provider.probeTunnelLatency(tunnel);
+        await entered.future;
+        await provider.stopTunnel(tunnel.id);
+        await provider.startTunnel(tunnel.id);
+        tunnel.status = TunnelStatus.running;
+        release.complete();
+        await probing;
+        expect(tunnel.lastProbeAt, isNull);
+        expect(tunnel.lastProbeOk, isNull);
+        expect(tunnel.lastLatencyMs, 0);
+        expect(tunnel.avgLatencyMs, 0);
+      });
+    }
+  });
 
   test('单条取消后迟到且终止失败的 PID 持续受管，自然退出后回收', () async {
     engine.startGate = Completer<void>();
