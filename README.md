@@ -124,10 +124,10 @@ Easy Tunnel 采用 **Flutter Windows 原生单进程托管架构**，无需复�
 
 ### 方式一：下载 Windows 独立安装包（推荐）
 
-1. 从 [Releases 页面](https://github.com/c898398828/easy_tunnel/releases) 下载最新的 `EasyTunnel-Setup-v1.2.0.exe`；
+1. 从 [主下载页](https://tunnel.0uu0.xyz/) 下载最新的 `EasyTunnel-Setup-v1.2.0.exe`；无法访问时使用 [GitHub Releases](https://github.com/c898398828/easy_tunnel/releases) 备用地址；
 2. 双击运行安装向导（默认安装至用户目录 `%LOCALAPPDATA%\Programs\EasyTunnel`，**无需管理员 UAC 权限**）；
 3. 安装完成后自动在开始菜单和桌面生成快捷方式，打开即可使用；
-4. 首次启动软件会自动检测并准备 `cloudflared` 与 `ngrok` 依赖环境。
+4. 首次启动软件会优先从主下载源准备 `cloudflared` 与 `ngrok`，失败后自动回退官方源；离线环境可提前把两个 exe 放入程序数据目录的 `bin` 文件夹。
 
 > 💡 **无损升级保证**：后续下载新版本安装包直接运行即可，安装向导会自动退出旧版本并无缝替换程序文件，**绝不会删除或修改你的自定义隧道配置和 Token**。
 

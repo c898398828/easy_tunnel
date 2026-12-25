@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Easy Tunnel v__VERSION__ 下载</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0d0f12; --card: #16191f; --line: #2c3340; --text: #ededed; --sub: #8a93a5; --muted: #525a6b; --blue: #3b82f6; --green: #10b981; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at 20% 0%, #172033 0, var(--bg) 46%); color: var(--text); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", sans-serif; }
+    main { width: min(760px, 100%); padding: 38px; border: 1px solid var(--line); border-radius: 18px; background: rgba(22, 25, 31, .96); box-shadow: 0 24px 80px rgba(0, 0, 0, .35); }
+    .brand { color: var(--green); font-size: 12px; font-weight: 700; letter-spacing: .18em; }
+    h1 { margin: 10px 0 4px; font-size: clamp(30px, 6vw, 46px); line-height: 1.15; }
+    h1 span { color: var(--blue); font-size: .56em; font-weight: 600; vertical-align: middle; }
+    .lead { margin: 0 0 26px; color: var(--sub); }
+    .download { display: block; padding: 16px 20px; border-radius: 12px; background: var(--blue); color: #fff; text-align: center; text-decoration: none; font-weight: 700; box-shadow: 0 10px 28px rgba(59, 130, 246, .24); }
+    .download:hover { filter: brightness(1.08); }
+    .meta { display: grid; gap: 10px; margin: 20px 0; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+    .meta div { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+    .meta span { color: var(--sub); }
+    .meta strong { font-weight: 600; }
+    .meta .hash { display: block; }
+    .hash code { display: block; margin-top: 6px; color: #b8c7e6; word-break: break-all; font: 12px/1.6 Consolas, monospace; }
+    a { color: #8fb8ff; }
+    .fallback { padding: 12px 14px; border-left: 3px solid var(--green); background: rgba(16, 185, 129, .08); color: var(--sub); }
+    section { margin-top: 26px; padding-top: 22px; border-top: 1px solid var(--line); }
+    h2 { margin: 0 0 10px; font-size: 17px; }
+    .dep-list { margin: 0; padding-left: 20px; }
+    .dep-list li { margin: 6px 0; }
+    .note { margin: 12px 0 0; color: var(--sub); font-size: 13px; }
+    footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; color: var(--muted); font-size: 13px; }
+    @media (max-width: 560px) { main { padding: 26px 20px; } .meta div { display: block; } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">EASY TUNNEL · __CHANNEL_LABEL__</div>
+    <h1>Easy Tunnel <span>v__VERSION__</span></h1>
+    <p class="lead">Windows 10 / 11 x64 安装包 · 发布于 __PUBLISHED_AT__</p>
+    <a class="download" href="__INSTALLER_URL__" download="__INSTALLER_NAME__">下载 __INSTALLER_NAME__</a>
+    <div class="meta">
+      <div><span>安装包大小</span><strong>__INSTALLER_SIZE__ MB</strong></div>
+      <div><span>主下载源</span><strong>Cloudflare R2</strong></div>
+      <div class="hash"><span>SHA256</span><code>__INSTALLER_SHA256__</code></div>
+    </div>
+    <p class="fallback">主下载源无法访问时，可使用 <a href="__GITHUB_URL__">GitHub Releases 备用地址</a>。</p>
+    <section>
+      <h2>依赖程序</h2>
+      __DEPENDENCIES__
+      <p class="note">客户端首次启动时会优先从本域名下载 cloudflared / ngrok；下载失败会自动尝试官方源。离线环境可提前把两个 exe 放到程序的 bin 目录。</p>
+    </section>
+    <footer>
+      <a href="__CHANGELOG_URL__">版本说明</a>
+      <span>·</span>
+      <a href="latest.json">latest.json</a>
+      <span>·</span>
+      <a href="__BASE_URL__/health.txt">健康检查</a>
+    </footer>
+  </main>
+</body>
+</html>

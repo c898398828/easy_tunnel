@@ -124,10 +124,10 @@ Easy Tunnel follows a **Flutter Windows native process hosting architecture**, a
 
 ### Option 1: Standalone Windows Installer (Recommended)
 
-1. Download `EasyTunnel-Setup-v1.2.0.exe` from [Releases](https://github.com/c898398828/easy_tunnel/releases);
+1. Download `EasyTunnel-Setup-v1.2.0.exe` from the [primary download page](https://tunnel.0uu0.xyz/); use [GitHub Releases](https://github.com/c898398828/easy_tunnel/releases) as a fallback;
 2. Run the installer (installs to `%LOCALAPPDATA%\Programs\EasyTunnel`, **no admin rights needed**);
 3. Start the application via Desktop or Start Menu shortcuts;
-4. On first run, required binaries (`cloudflared` and `ngrok`) will be initialized automatically.
+4. On first run, `cloudflared` and `ngrok` are fetched from the primary download source first and fall back to the official sources. For offline use, place both executables in the program data directory's `bin` folder.
 
 > 💡 **Lossless In-Place Upgrade**: Upgrades overwrite only application binaries without ever touching your configured tunnels or saved tokens in `%APPDATA%\dev.easytunnel\config.json`.
 

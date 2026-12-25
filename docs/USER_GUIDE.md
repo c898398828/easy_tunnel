@@ -1,6 +1,6 @@
 # Easy Tunnel 助手 - 官方用户使用说明文档
 
-> **版本**：v1.0.1  
+> **版本**：v1.2.0
 > **适用平台**：Windows 10 / Windows 11 (x86_64)  
 > **定位**：专为 Windows 开发机打造的现代化内网穿透与端口管理桌面工具，支持 Docker 容器智能识别、多隧道并发穿透、域名自动分配以及端口冲突智能释放。
 
@@ -47,16 +47,19 @@
 软件提供两种运行与部署方式，用户可根据自身使用习惯自由选择：
 
 ### 2.1 方式一：独立现代安装包（推荐）
-- 当前安装包位于 `dist/EasyTunnel-Setup-v1.2.0.exe`。
+- 从 [主下载页](https://tunnel.0uu0.xyz/) 下载 `EasyTunnel-Setup-v1.2.0.exe`；无法访问主站时使用 [GitHub Releases](https://github.com/c898398828/easy_tunnel/releases) 备用地址。
+- 当前本地构建产物位于 `dist/EasyTunnel-Setup-v1.2.0.exe`。
 - **特点**：
   - **无需管理员 UAC 权限**：默认安装至用户程序目录 `%LOCALAPPDATA%\Programs\EasyTunnel`；
   - **自动系统集成**：在桌面和开始菜单自动创建高清图标快捷方式，并注册到 Windows 11 “已安装的应用”；
   - **无损覆盖升级**：后续发布新版本时，直接运行新版安装包，程序会自动退出旧版并安全替换主程序，**绝对不会删除或修改你的隧道配置与 Token 凭据**！
+  - **下载源回退**：首次启动时优先从主下载源获取 `cloudflared` 与 `ngrok`，主站不可用或文件缺失时自动回退到官方源。
 
 ### 2.2 方式二：纯绿色便携运行（免安装）
 - 直接将编译产物目录（包含 `easy_tunnel.exe`）拷贝到任意盘符（如 `D:\Tools\EasyTunnel` 或 U 盘）；
 - 双击 `easy_tunnel.exe` 即可直接运行。
 - 便携模式将配置保存在同级 `data/config.json`，统计保存在 `data/usage_history.json`，依赖程序保存在 `bin/`。复制或备份前，在设置页查看「配置与统计目录」和「依赖程序目录」。曾经回退到 AppData 的安装会继续使用专属目录，详见 Q13。
+- 离线或受限网络环境可提前把 `cloudflared.exe` 和 `ngrok.exe` 放入 `bin/`；已有文件会直接复用，不访问下载源。
 
 ---
 
