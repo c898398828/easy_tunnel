@@ -1012,7 +1012,12 @@ class TunnelProvider extends ChangeNotifier {
 
   Future<void> _initialize() async {
     final config = await storage.load();
-    deviceId = await storage.loadOrCreateDeviceId();
+    try {
+      deviceId = await storage.loadOrCreateDeviceId();
+    } on FileSystemException {
+      deviceId = '';
+      _notify('设备标识暂不可用', '请检查设备文件的读写权限，管理云端资源时会重试。');
+    }
     settings = config.settings;
     _restoreQuickCooldownState();
     for (final t in config.tunnels) {

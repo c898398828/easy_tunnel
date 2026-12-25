@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _MemoryStorage extends StorageService {
   AppConfig stored = AppConfig();
+  bool deviceUnavailable = false;
   Completer<void>? saveGate;
   Completer<void>? activeSaveGate;
   final saveEntered = Completer<void>();
@@ -40,7 +41,12 @@ class _MemoryStorage extends StorageService {
   }
 
   @override
-  Future<String> loadOrCreateDeviceId() async => 'lifecycle-test-device';
+  Future<String> loadOrCreateDeviceId() async {
+    if (deviceUnavailable) {
+      throw const FileSystemException('device unavailable');
+    }
+    return 'lifecycle-test-device';
+  }
 }
 
 class _FakeDependencies extends DependencyService {
@@ -331,6 +337,36 @@ void main() {
     customDomain: '$id.ngrok.app',
     token: 'test-token',
   );
+
+  test('设备标识暂不可用时保留本地记录，云端清理等待持久标识恢复', () async {
+    storage.deviceUnavailable = true;
+    storage.stored.tunnels.add(ngrokTunnel('local'));
+    await provider.init();
+    expect(provider.tunnelById('local'), isNotNull);
+    expect(provider.deviceId, isEmpty);
+    provider.settings
+      ..cloudflareAccountId = 'account'
+      ..cloudflareApiToken = 'fixture';
+    provider.settings.pendingCloudCleanups.add(
+      const PendingCloudCleanup(
+        id: 'other',
+        resourceType: 'tunnel',
+        accountId: 'account',
+        ownerDeviceId: 'different-device',
+        reason: 'fixture',
+        createdAt: '2026-12-25',
+      ),
+    );
+    await expectLater(
+      provider.reconcilePendingCloudCleanups(),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(provider.deviceId, isEmpty);
+    storage.deviceUnavailable = false;
+    expect(await provider.reconcilePendingCloudCleanups(), 0);
+    expect(provider.deviceId, 'lifecycle-test-device');
+    expect(provider.settings.pendingCloudCleanups.single.id, 'other');
+  });
 
   group('3365271 先停止后编辑', () {
     for (final cloudSync in [true, false]) {

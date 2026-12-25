@@ -131,6 +131,40 @@ try {
         Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Invalid assemble partially replaced the release bundle'
     }
 
+    Invoke-TestCase 'empty assembled assets cannot reuse old release resources' {
+        $fixture = New-BuildFixture 'Empty assets' -MissingAssets
+        $null = [IO.Directory]::CreateDirectory((Join-Path $fixture.Root 'app\build\flutter_assets\empty'))
+        $result = Invoke-BuildFixture $fixture
+        Assert-True ($result.ExitCode -ne 0) "Empty assets were accepted: $($result.Output)"
+        Assert-True ([IO.File]::ReadAllText($fixture.Setup) -eq 'old-installer') 'Empty assets replaced the previous installer'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Empty assets replaced the previous snapshot'
+    }
+
+    Invoke-TestCase 'installer contains exactly the currently assembled Flutter assets' {
+        $fixture = New-BuildFixture 'Deleted release asset'
+        Write-TestFile (Join-Path $fixture.Release 'data\flutter_assets\removed.txt') 'deleted'
+        Write-TestFile (Join-Path $fixture.Release 'data\flutter_assets\nested\obsolete.bin') 'deleted'
+        Write-TestFile (Join-Path $fixture.Root 'app\build\flutter_assets\nested\current.bin') 'current'
+        $result = Invoke-BuildFixture $fixture
+        Assert-True ($result.ExitCode -eq 0) "Valid fresh assets failed: $($result.Output)"
+        $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($fixture.Setup))
+        $stream = $assembly.GetManifestResourceStream('app_package.zip')
+        Add-Type -AssemblyName System.IO.Compression
+        $archive = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Read)
+        try {
+            $assets = @($archive.Entries | Where-Object { $_.Name } | ForEach-Object { $_.FullName.Replace('\', '/') } | Where-Object { $_ -like 'data/flutter_assets/*' } | Sort-Object)
+            Assert-True (($assets -join ',') -eq 'data/flutter_assets/asset.txt,data/flutter_assets/nested/current.bin') "Unexpected asset set: $($assets -join ', ')"
+            $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq 'data/flutter_assets/asset.txt' }
+            $reader = New-Object IO.StreamReader($entry.Open())
+            try { Assert-True ($reader.ReadToEnd() -eq 'assembled-asset') 'Packaged asset content is stale' }
+            finally { $reader.Dispose() }
+        }
+        finally {
+            $archive.Dispose()
+            $stream.Dispose()
+        }
+    }
+
     Invoke-TestCase 'cached successful assemble is packaged without private runtime state' {
         $fixture = New-BuildFixture 'Cached successful assemble'
         $result = Invoke-BuildFixture $fixture

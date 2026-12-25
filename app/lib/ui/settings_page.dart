@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/tunnel_provider.dart';
-import '../services/storage_service.dart';
 import '../theme.dart';
 import 'widgets/engine_config_dialog.dart';
 import 'widgets/modern_switch.dart';
@@ -75,7 +74,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     final provider = context.watch<TunnelProvider>();
     final settings = provider.settings;
-    final baseDir = getPreferredBaseDir().path;
+    final dataDir = provider.storage.file.parent.path;
     final binDirPath = provider.deps.binDir.path;
 
     return SingleChildScrollView(
@@ -290,18 +289,17 @@ class _SettingsPageState extends State<SettingsPage> {
 
           const SizedBox(height: 10),
 
-          // 4. 软件数据与依赖存储路径 (完全在解压位置同级目录，绿色便携！)
           _SettingCard(
             title: '数据与环境依赖存储目录',
             child: Column(
               children: [
                 Row(
                   children: [
-                    const Text('软件便携目录', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text('配置与统计目录', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        baseDir,
+                        dataDir,
                         style: const TextStyle(fontSize: 11, fontFamily: 'Consolas', color: Colors.white),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -309,7 +307,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     const SizedBox(width: 8),
                     InkWell(
-                      onTap: () => _openFolder(baseDir),
+                      onTap: () => _openFolder(dataDir),
                       borderRadius: BorderRadius.circular(4),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

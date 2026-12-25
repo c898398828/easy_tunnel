@@ -238,25 +238,70 @@ Directory getPreferredBaseDir({
   String? executablePath,
   String? appDataPath,
   void Function(Directory)? writeProbe,
-}) {
-  final exeFile = File(executablePath ?? Platform.resolvedExecutable);
-  final exeDir = Directory(p.normalize(exeFile.absolute.parent.path));
-  try {
-    (writeProbe ?? _probeWritableDirectory)(exeDir);
-    return exeDir;
-  } catch (_) {
-    return Directory(p.join(
-      appDataPath ?? Platform.environment['APPDATA'] ?? '.',
-      'EasyTunnel',
-      'installations',
-      _installationId(exeFile.path),
-    ));
+}) => _InstallationData(
+  executablePath ?? Platform.resolvedExecutable,
+  appDataPath ?? Platform.environment['APPDATA'] ?? '.',
+).preferredBase(writeProbe);
+
+class _InstallationData {
+  final Directory portable;
+  final Directory shared;
+  final String id;
+  late final Directory fallback = Directory(
+    p.join(shared.path, 'installations', id),
+  );
+  late final File location = File(p.join(fallback.path, 'active-data'));
+  late final String? recorded = location.existsSync()
+      ? location.readAsStringSync().trim()
+      : null;
+  late final Directory? previous = _previousBase();
+
+  _InstallationData(String executablePath, String appDataPath)
+    : portable = Directory(
+        p.normalize(File(executablePath).absolute.parent.path),
+      ),
+      shared = Directory(p.join(appDataPath, 'EasyTunnel')),
+      id = _installationId(executablePath);
+
+  File configIn(Directory base) =>
+      File(p.join(base.path, 'data', 'config.json'));
+
+  Directory? _previousBase() {
+    if (recorded == 'appdata') return fallback;
+    if (recorded == 'portable') return portable;
+    final local = configIn(portable);
+    final roaming = configIn(fallback);
+    if (!roaming.existsSync()) return local.existsSync() ? portable : null;
+    if (local.existsSync() &&
+        local.lastModifiedSync().isAfter(roaming.lastModifiedSync())) {
+      return portable;
+    }
+    return fallback;
+  }
+
+  Directory preferredBase(void Function(Directory)? writeProbe) {
+    if (previous == fallback) return fallback;
+    try {
+      (writeProbe ?? _probeWritableDirectory)(portable);
+      return portable;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  Future<void> remember(Directory base) async {
+    final name = base == fallback ? 'appdata' : 'portable';
+    if (recorded != name) {
+      await _replaceFile(location, utf8.encode(name));
+    }
   }
 }
 
 void _probeWritableDirectory(Directory directory) {
-  final testDir = directory.createTempSync('.easy_tunnel_write_test_');
-  testDir.deleteSync();
+  final data = Directory(p.join(directory.path, 'data'));
+  for (final target in [directory, if (data.existsSync()) data]) {
+    target.createTempSync('.easy_tunnel_write_test_').deleteSync();
+  }
 }
 
 String _installationId(String executablePath) {
@@ -269,7 +314,22 @@ String _installationId(String executablePath) {
   return const Uuid().v5(Namespace.url.value, installationPath);
 }
 
+Future<void> _replaceFile(File destination, List<int> bytes) async {
+  await destination.parent.create(recursive: true);
+  final temporary = File('${destination.path}.${const Uuid().v4()}.tmp');
+  try {
+    await temporary.writeAsBytes(bytes, flush: true);
+    await temporary.rename(destination.path);
+  } on FileSystemException {
+    try {
+      await temporary.delete();
+    } catch (_) {}
+    rethrow;
+  }
+}
+
 class StorageService {
+  static final _deviceInitializations = <String, Future<String>>{};
   final File file;
   final File _deviceFile;
   Future<void> _writeChain = Future.value();
@@ -311,45 +371,60 @@ class StorageService {
     File? deviceFile,
     void Function(Directory)? writeProbe,
   }) async {
-    final baseDir = getPreferredBaseDir(
-      executablePath: executablePath,
-      appDataPath: appDataPath,
-      writeProbe: writeProbe,
-    );
-    final dataDir = Directory(p.join(baseDir.path, 'data'));
-    await dataDir.create(recursive: true);
-    final targetFile = File(p.join(dataDir.path, 'config.json'));
-
-    if (!await targetFile.exists()) {
-      try {
-        final legacyRoot = Directory(p.join(appDataPath, 'EasyTunnel'));
-        var oldFile = File(p.join(legacyRoot.path, 'data', 'config.json'));
-        if (!await oldFile.exists()) {
-          final oldSupport = await (legacyDirectoryProvider ??
-              getApplicationSupportDirectory)();
-          oldFile = File(p.join(oldSupport.path, 'config.json'));
-        }
-        if (await oldFile.exists()) {
-          final ownerFile = File(p.join(legacyRoot.path, 'legacy-config-owner'));
-          final installationId = _installationId(executablePath);
-          if (await _claimLegacyConfiguration(ownerFile, installationId)) {
-            await oldFile.copy(targetFile.path);
-            final oldUsageFile = File(
-              p.join(oldFile.parent.path, 'usage_history.json'),
-            );
-            final usageFile = File(p.join(dataDir.path, 'usage_history.json'));
-            if (await oldUsageFile.exists() && !await usageFile.exists()) {
-              await oldUsageFile.copy(usageFile.path);
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
-    return StorageService(
+    final installation = _InstallationData(executablePath, appDataPath);
+    final baseDir = installation.preferredBase(writeProbe);
+    final targetFile = installation.configIn(baseDir);
+    await targetFile.parent.create(recursive: true);
+    final storage = StorageService(
       targetFile,
-      deviceFile: deviceFile ?? _defaultMachineDeviceFile(dataDir),
+      deviceFile: deviceFile ?? _defaultMachineDeviceFile(targetFile.parent),
     );
+    final previous = installation.previous;
+    if (previous != null && previous != baseDir) {
+      await storage._importData(installation.configIn(previous));
+    } else if (previous == null && installation.recorded == null) {
+      await storage._importLegacy(installation, legacyDirectoryProvider);
+    }
+    await installation.remember(baseDir);
+    return storage;
+  }
+
+  Future<void> _importLegacy(
+    _InstallationData installation,
+    Future<Directory> Function()? legacyDirectoryProvider,
+  ) async {
+    var source = installation.configIn(installation.shared);
+    if (!await source.exists()) {
+      try {
+        final support =
+            await (legacyDirectoryProvider ?? getApplicationSupportDirectory)();
+        source = File(p.join(support.path, 'config.json'));
+      } on Exception {
+        return;
+      }
+    }
+    if (!await source.exists()) return;
+    final owner = File(p.join(installation.shared.path, 'legacy-config-owner'));
+    if (await _claimLegacyConfiguration(owner, installation.id)) {
+      await _importData(source, legacy: true);
+    }
+  }
+
+  Future<void> _importData(File source, {bool legacy = false}) async {
+    final hasConfig = await source.exists();
+    if (!hasConfig && await file.exists()) {
+      throw FileSystemException('上次使用的配置已丢失，已暂停切换到旧副本', source.path);
+    }
+    final sourceHistory = File(
+      p.join(source.parent.path, 'usage_history.json'),
+    );
+    if (await sourceHistory.exists() &&
+        (!legacy || !await usageHistoryFile.exists())) {
+      await _replaceFile(usageHistoryFile, await sourceHistory.readAsBytes());
+    }
+    if (hasConfig) {
+      await _replaceFile(file, await source.readAsBytes());
+    }
   }
 
   static Future<bool> _claimLegacyConfiguration(
@@ -368,28 +443,54 @@ class StorageService {
   }
 
   /// 读取或生成当前设备的持久化 UUID，主机名仅作辅助记录。
-  Future<String> loadOrCreateDeviceId() async {
-    try {
-      if (await _deviceFile.exists()) {
-        final text = await _deviceFile.readAsString();
-        final json = jsonDecode(text) as Map<String, dynamic>;
-        final existing = (json['deviceId'] as String?)?.trim() ?? '';
-        if (existing.isNotEmpty) return existing;
-      }
-    } catch (_) {}
+  Future<String> loadOrCreateDeviceId() {
+    final key = p.canonicalize(_deviceFile.path);
+    return _deviceInitializations.putIfAbsent(key, () {
+      return _initializeDeviceId().whenComplete(() {
+        _deviceInitializations.remove(key);
+      });
+    });
+  }
 
-    final generated = const Uuid().v4();
+  Future<String?> _readDeviceId() async {
     try {
-      await _deviceFile.parent.create(recursive: true);
-      final tmp = File('${_deviceFile.path}.tmp');
-      await tmp.writeAsString(const JsonEncoder.withIndent('  ').convert({
-        'deviceId': generated,
+      final data = jsonDecode(await _deviceFile.readAsString());
+      if (data is Map<String, dynamic>) {
+        final id = data['deviceId'];
+        if (id is String && id.trim().isNotEmpty) return id.trim();
+      }
+    } on PathNotFoundException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
+  Future<String> _initializeDeviceId() async {
+    final existing = await _readDeviceId();
+    if (existing != null) return existing;
+    await _deviceFile.parent.create(recursive: true);
+    final lockFile = File('${_deviceFile.path}.lock');
+    final handle = await lockFile.open(mode: FileMode.append);
+    try {
+      await handle.lock(FileLock.blockingExclusive);
+      final persisted = await _readDeviceId();
+      if (persisted != null) return persisted;
+      final identity = const JsonEncoder.withIndent('  ').convert({
+        'deviceId': const Uuid().v4(),
         'hostname': Platform.localHostname,
         'createdAt': DateTime.now().toIso8601String(),
-      }));
-      await tmp.rename(_deviceFile.path);
-    } catch (_) {}
-    return generated;
+      });
+      await _replaceFile(_deviceFile, utf8.encode(identity));
+      final confirmed = await _readDeviceId();
+      if (confirmed == null) {
+        throw FileSystemException('无法确认已保存的设备标识', _deviceFile.path);
+      }
+      return confirmed;
+    } finally {
+      await handle.close();
+    }
   }
 
   Future<AppConfig> load() async {
@@ -409,29 +510,11 @@ class StorageService {
   Future<void> save(AppConfig config) {
     final snapshot = const JsonEncoder.withIndent('  ')
         .convert(config.toJson());
-    final write = _writeChain.then((_) => _writeAtomically(snapshot));
+    final write = _writeChain.then(
+      (_) => _replaceFile(file, utf8.encode(snapshot)),
+    );
     // Keep the chain alive after a failure so later saves still run.
     _writeChain = write.catchError((_) {});
     return write;
-  }
-
-  Future<void> _writeAtomically(String snapshot) async {
-    await file.parent.create(recursive: true);
-    final tmp = File('${file.path}.tmp');
-    final sink = tmp.openWrite();
-    try {
-      sink.write(snapshot);
-      await sink.flush();
-      await sink.close();
-    } catch (_) {
-      try {
-        await sink.close();
-      } catch (_) {}
-      try {
-        await tmp.delete();
-      } catch (_) {}
-      rethrow;
-    }
-    await tmp.rename(file.path);
   }
 }

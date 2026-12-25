@@ -47,9 +47,10 @@ try {
     if (-not (Test-Path -LiteralPath $assetsPath -PathType Container)) {
         throw "Flutter assemble did not produce the release assets: $assetsPath"
     }
-    Copy-Item -LiteralPath $snapshotPath -Destination "$releaseDir\data\app.so" -Force
-    Copy-Item -Path (Join-Path $assetsPath '*') -Destination "$releaseDir\data\flutter_assets\" -Recurse -Force
-    Write-Host "      Synced: app.so and flutter_assets to release bundle." -ForegroundColor Green
+    $firstAsset = Get-ChildItem -LiteralPath $assetsPath -Recurse -File | Where-Object { $_.Length -gt 0 } | Select-Object -First 1
+    if (-not $firstAsset) {
+        throw "Flutter assemble produced empty release assets: $assetsPath"
+    }
 } finally {
     Pop-Location
 }
@@ -70,7 +71,6 @@ New-Item -ItemType Directory -Path $stageDataDir -Force | Out-Null
 $requiredFiles = @(
     "easy_tunnel.exe",
     "flutter_windows.dll",
-    "data\app.so",
     "data\icudtl.dat"
 )
 foreach ($rel in $requiredFiles) {
@@ -80,19 +80,13 @@ foreach ($rel in $requiredFiles) {
         exit 1
     }
 }
-$flutterAssetsSrc = Join-Path $releaseDir "data\flutter_assets"
-if (-not (Test-Path $flutterAssetsSrc)) {
-    Write-Error "Required release directory missing: $flutterAssetsSrc"
-    exit 1
-}
-
 Copy-Item -Path (Join-Path $releaseDir "easy_tunnel.exe") -Destination $stageDir -Force
 Get-ChildItem -Path $releaseDir -Filter "*.dll" -File | ForEach-Object {
     Copy-Item -Path $_.FullName -Destination $stageDir -Force
 }
-Copy-Item -Path (Join-Path $releaseDir "data\app.so") -Destination $stageDataDir -Force
+Copy-Item -LiteralPath $snapshotPath -Destination $stageDataDir -Force
 Copy-Item -Path (Join-Path $releaseDir "data\icudtl.dat") -Destination $stageDataDir -Force
-Copy-Item -Path $flutterAssetsSrc -Destination $stageDataDir -Recurse -Force
+Copy-Item -LiteralPath $assetsPath -Destination $stageDataDir -Recurse -Force
 
 # Sanity guard: ensure no sensitive runtime state entered staging
 $forbiddenPatterns = @("config.json", "usage_history.json", "device.json", "*.token", "*.local.json", "tunnel.conf", "tunnel.*.pid", "*.tmp", "extracted_icon.png")
@@ -105,6 +99,8 @@ foreach ($pattern in $forbiddenPatterns) {
 }
 
 Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
+Copy-Item -LiteralPath $snapshotPath -Destination "$releaseDir\data\app.so" -Force
+Copy-Item -LiteralPath $assetsPath -Destination "$releaseDir\data" -Recurse -Force
 Remove-Item -LiteralPath $stageDir -Recurse -Force
 $zipSize = (Get-Item $zipPath).Length / 1MB
 Write-Host "      Created package: app_package.zip ($([math]::Round($zipSize, 2)) MB)" -ForegroundColor Green

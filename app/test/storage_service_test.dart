@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:path/path.dart' as path;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:easy_tunnel/models/tunnel_model.dart';
@@ -144,6 +146,204 @@ void main() {
                 ),
       );
 
+  test('恢复安装目录写权限后沿用回退配置和统计，已清除的旧凭据不复活', () async {
+    final legacy = StorageService(
+      File(path.join(tmp.path, 'appdata', 'EasyTunnel', 'data', 'config.json')),
+    );
+    await legacy.save(
+      AppConfig(settings: AppSettings(cloudflareApiToken: 'legacy-account')),
+    );
+    await legacy.usageHistoryFile.writeAsString('old-history');
+    final executable = await installationExecutable('permissions');
+    final fallback = await installationStorage(executable);
+    expect(
+      (await fallback.load()).settings.cloudflareApiToken,
+      'legacy-account',
+    );
+    await fallback.save(
+      AppConfig(settings: AppSettings(cloudflareAccountId: 'new-account')),
+    );
+    await fallback.usageHistoryFile.writeAsString('new-history');
+
+    final elevated = await installationStorage(executable, writable: true);
+    final settings = (await elevated.load()).settings;
+    expect(settings.cloudflareApiToken, isEmpty);
+    expect(settings.cloudflareAccountId, 'new-account');
+    expect(await elevated.usageHistoryFile.readAsString(), 'new-history');
+    expect(elevated.file.path, fallback.file.path);
+    expect((await legacy.load()).settings.cloudflareApiToken, 'legacy-account');
+    expect(await legacy.usageHistoryFile.readAsString(), 'old-history');
+  });
+
+  test('便携目录变为只读时携带本安装的配置和统计，此后忽略旧副本的时间戳', () async {
+    final executable = await installationExecutable('portable');
+    final portable = await installationStorage(executable, writable: true);
+    await portable.save(AppConfig(settings: AppSettings(ngrokToken: 'old')));
+    await portable.usageHistoryFile.writeAsString('portable-history');
+    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json')))
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'unrelated')));
+
+    final fallback = await installationStorage(executable);
+    expect(fallback.file.path, isNot(portable.file.path));
+    expect((await fallback.load()).settings.ngrokToken, 'old');
+    expect(await fallback.usageHistoryFile.readAsString(), 'portable-history');
+    await fallback.save(AppConfig(settings: AppSettings(metricsPort: 21999)));
+    await fallback.usageHistoryFile.writeAsString('fallback-history');
+    await portable.file.setLastModified(
+      DateTime.now().add(const Duration(days: 1)),
+    );
+
+    for (final writable in [true, false, true]) {
+      final reopened = await installationStorage(
+        executable,
+        writable: writable,
+      );
+      expect(reopened.file.path, fallback.file.path);
+      expect((await reopened.load()).settings.metricsPort, 21999);
+      expect((await reopened.load()).settings.ngrokToken, isEmpty);
+      expect(
+        await reopened.usageHistoryFile.readAsString(),
+        'fallback-history',
+      );
+    }
+    expect((await portable.load()).settings.ngrokToken, 'old');
+  });
+
+  for (final newerPortable in [true, false]) {
+    test('升级时两处已有配置按较新副本恢复并记录选择 portable=$newerPortable', () async {
+      final executable = await installationExecutable('upgrade');
+      final fallbackBase = getPreferredBaseDir(
+        executablePath: executable,
+        appDataPath: path.join(tmp.path, 'appdata'),
+        writeProbe: (directory) => throw const FileSystemException('read-only'),
+      );
+      final portable = StorageService(
+        File(path.join(path.dirname(executable), 'data', 'config.json')),
+      );
+      final fallback = StorageService(
+        File(path.join(fallbackBase.path, 'data', 'config.json')),
+      );
+      final older = newerPortable ? fallback : portable;
+      final newer = newerPortable ? portable : fallback;
+      await older.save(AppConfig(settings: AppSettings(ngrokToken: 'stale')));
+      await older.file.setLastModified(DateTime(2020));
+      await newer.save(AppConfig(settings: AppSettings(metricsPort: 22222)));
+      await newer.usageHistoryFile.writeAsString('current-history');
+
+      final migrated = await installationStorage(executable, writable: true);
+      expect(migrated.file.path, newer.file.path);
+      await older.file.setLastModified(
+        DateTime.now().add(const Duration(days: 1)),
+      );
+      final reopened = await installationStorage(executable, writable: true);
+      expect(reopened.file.path, newer.file.path);
+      expect((await reopened.load()).settings.ngrokToken, isEmpty);
+      expect((await reopened.load()).settings.metricsPort, 22222);
+      expect(await reopened.usageHistoryFile.readAsString(), 'current-history');
+    });
+  }
+
+  test('成功迁移后删除本安装的配置也不再导入旧凭据', () async {
+    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json')))
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'old-token')));
+    final executable = await installationExecutable('first');
+    final imported = await installationStorage(executable);
+    expect((await imported.load()).settings.ngrokToken, 'old-token');
+    await imported.save(AppConfig());
+    await imported.file.delete();
+    final reopened = await installationStorage(executable, writable: true);
+    expect((await reopened.load()).settings.ngrokToken, isEmpty);
+    expect(await reopened.file.exists(), isFalse);
+  });
+
+  test('目录切换中写入失败保留原选择，修复后能重新迁移配置和统计', () async {
+    final executable = await installationExecutable('portable');
+    final source = await installationStorage(executable, writable: true);
+    await source.save(AppConfig(settings: AppSettings(metricsPort: 20101)));
+    final fallback = getPreferredBaseDir(
+      executablePath: executable,
+      appDataPath: path.join(tmp.path, 'appdata'),
+      writeProbe: (directory) => throw const FileSystemException('read-only'),
+    );
+    final conflict = Directory(path.join(fallback.path, 'data', 'config.json'));
+    await conflict.create(recursive: true);
+    await expectLater(
+      installationStorage(executable),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(
+      await conflict.parent
+          .list()
+          .where((item) => item.path.endsWith('.tmp'))
+          .length,
+      0,
+    );
+    final reopened = await installationStorage(executable, writable: true);
+    expect(reopened.file.path, source.file.path);
+    expect((await reopened.load()).settings.metricsPort, 20101);
+    await reopened.save(AppConfig(settings: AppSettings(metricsPort: 20102)));
+    await reopened.usageHistoryFile.writeAsString('updated');
+    await conflict.delete();
+
+    final recovered = await installationStorage(executable);
+    expect(recovered.file.path, conflict.path);
+    expect((await recovered.load()).settings.metricsPort, 20102);
+    expect(await recovered.usageHistoryFile.readAsString(), 'updated');
+  });
+
+  test('多安装同时初始化设备时各调用均返回磁盘上的同一 ID', () async {
+    final first = await installationStorage(
+      await installationExecutable('first'),
+    );
+    final second = await installationStorage(
+      await installationExecutable('second'),
+    );
+    final device = first.deviceIdentityFile;
+    await device.parent.create(recursive: true);
+    final previousTemporary = File(
+      path.join(device.parent.path, 'device.json.tmp'),
+    );
+    await previousTemporary.writeAsString('unrelated');
+    final ids = await Future.wait([
+      for (var attempt = 0; attempt < 12; attempt++)
+        (attempt.isEven ? first : second).loadOrCreateDeviceId(),
+    ]);
+    final persisted = jsonDecode(await device.readAsString())['deviceId'];
+    expect(persisted, isNotEmpty);
+    expect(ids, everyElement(persisted));
+    expect(await previousTemporary.readAsString(), 'unrelated');
+  });
+
+  test('Windows 多个独立 isolate 首次创建设备 ID 时共享同一个文件锁', () async {
+    final devicePath = path.join(tmp.path, 'shared', 'device.json');
+    final ids = await Future.wait([
+      for (var attempt = 0; attempt < 6; attempt++)
+        Isolate.run(() => _readDeviceInIsolate(devicePath)),
+    ]);
+    final persisted = jsonDecode(
+      await File(devicePath).readAsString(),
+    )['deviceId'];
+    expect(persisted, isNotEmpty);
+    expect(ids, everyElement(persisted));
+  }, skip: !Platform.isWindows);
+
+  test('设备文件无法写入时不返回临时 ID，恢复写入后可重试', () async {
+    final blocked = File(path.join(tmp.path, 'machine'));
+    await blocked.writeAsString('occupied');
+    final storage = StorageService(
+      File(path.join(tmp.path, 'config.json')),
+      deviceFile: File(path.join(blocked.path, 'device.json')),
+    );
+    await expectLater(
+      storage.loadOrCreateDeviceId(),
+      throwsA(isA<FileSystemException>()),
+    );
+    await blocked.delete();
+    final id = await storage.loadOrCreateDeviceId();
+    expect(id, isNotEmpty);
+    expect(await storage.loadOrCreateDeviceId(), id);
+  });
+
   test('不可写安装目录的回退配置按安装路径隔离', () async {
     final first = await installationStorage(
       await installationExecutable('first'),
@@ -254,13 +454,20 @@ void main() {
         'fallback-token');
   });
 
-  test('旧配置迁移归属跨重新打开保留，只有同一安装可重试迁移', () async {
-    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json'))).save(
-      AppConfig(settings: AppSettings(ngrokToken: 'legacy-token')),
-    );
+  test('取得旧配置归属后首次导入中断，只有同一安装可重试迁移', () async {
+    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json')))
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'legacy-token')));
     final executablePath = await installationExecutable('first');
-    final first = await installationStorage(executablePath);
-    await first.file.delete();
+    final fallback = getPreferredBaseDir(
+      executablePath: executablePath,
+      appDataPath: path.join(tmp.path, 'appdata'),
+      writeProbe: (directory) => throw const FileSystemException('read-only'),
+    );
+    final claim = File(
+      path.join(tmp.path, 'appdata', 'EasyTunnel', 'legacy-config-owner'),
+    );
+    await claim.parent.create(recursive: true);
+    await claim.writeAsString(path.basename(fallback.path));
     final other = await installationStorage(
       await installationExecutable('second'),
     );
@@ -337,3 +544,8 @@ void main() {
     }
   });
 }
+
+Future<String> _readDeviceInIsolate(String devicePath) => StorageService(
+  File(path.join(path.dirname(devicePath), 'config.json')),
+  deviceFile: File(devicePath),
+).loadOrCreateDeviceId();
