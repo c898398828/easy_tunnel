@@ -234,20 +234,39 @@ class AppConfig {
       };
 }
 
-Directory getPreferredBaseDir() {
+Directory getPreferredBaseDir({
+  String? executablePath,
+  String? appDataPath,
+  void Function(Directory)? writeProbe,
+}) {
+  final exeFile = File(executablePath ?? Platform.resolvedExecutable);
+  final exeDir = Directory(p.normalize(exeFile.absolute.parent.path));
   try {
-    final exeFile = File(Platform.resolvedExecutable);
-    final exeDir = exeFile.parent;
-    final testDir = Directory(p.join(exeDir.path, '.write_test'));
-    testDir.createSync();
-    testDir.deleteSync();
+    (writeProbe ?? _probeWritableDirectory)(exeDir);
     return exeDir;
   } catch (_) {
     return Directory(p.join(
-      Platform.environment['APPDATA'] ?? '.',
+      appDataPath ?? Platform.environment['APPDATA'] ?? '.',
       'EasyTunnel',
+      'installations',
+      _installationId(exeFile.path),
     ));
   }
+}
+
+void _probeWritableDirectory(Directory directory) {
+  final testDir = directory.createTempSync('.easy_tunnel_write_test_');
+  testDir.deleteSync();
+}
+
+String _installationId(String executablePath) {
+  final directory = File(executablePath).absolute.parent;
+  var installationPath = p.normalize(directory.path);
+  try {
+    installationPath = p.normalize(directory.resolveSymbolicLinksSync());
+  } catch (_) {}
+  if (Platform.isWindows) installationPath = installationPath.toLowerCase();
+  return const Uuid().v5(Namespace.url.value, installationPath);
 }
 
 class StorageService {
@@ -279,26 +298,73 @@ class StorageService {
       return StorageService(f);
     }
 
-    final baseDir = getPreferredBaseDir();
+    return createForInstallation(
+      executablePath: Platform.resolvedExecutable,
+      appDataPath: Platform.environment['APPDATA'] ?? '.',
+    );
+  }
+
+  static Future<StorageService> createForInstallation({
+    required String executablePath,
+    required String appDataPath,
+    Future<Directory> Function()? legacyDirectoryProvider,
+    File? deviceFile,
+    void Function(Directory)? writeProbe,
+  }) async {
+    final baseDir = getPreferredBaseDir(
+      executablePath: executablePath,
+      appDataPath: appDataPath,
+      writeProbe: writeProbe,
+    );
     final dataDir = Directory(p.join(baseDir.path, 'data'));
     await dataDir.create(recursive: true);
     final targetFile = File(p.join(dataDir.path, 'config.json'));
 
-    // 如果新目录不存在配置，但旧 AppData 目录存在，自动平滑迁移
     if (!await targetFile.exists()) {
       try {
-        final oldSupport = await getApplicationSupportDirectory();
-        final oldFile = File(p.join(oldSupport.path, 'config.json'));
+        final legacyRoot = Directory(p.join(appDataPath, 'EasyTunnel'));
+        var oldFile = File(p.join(legacyRoot.path, 'data', 'config.json'));
+        if (!await oldFile.exists()) {
+          final oldSupport = await (legacyDirectoryProvider ??
+              getApplicationSupportDirectory)();
+          oldFile = File(p.join(oldSupport.path, 'config.json'));
+        }
         if (await oldFile.exists()) {
-          await oldFile.copy(targetFile.path);
+          final ownerFile = File(p.join(legacyRoot.path, 'legacy-config-owner'));
+          final installationId = _installationId(executablePath);
+          if (await _claimLegacyConfiguration(ownerFile, installationId)) {
+            await oldFile.copy(targetFile.path);
+            final oldUsageFile = File(
+              p.join(oldFile.parent.path, 'usage_history.json'),
+            );
+            final usageFile = File(p.join(dataDir.path, 'usage_history.json'));
+            if (await oldUsageFile.exists() && !await usageFile.exists()) {
+              await oldUsageFile.copy(usageFile.path);
+            }
+          }
         }
       } catch (_) {}
     }
 
     return StorageService(
       targetFile,
-      deviceFile: _defaultMachineDeviceFile(dataDir),
+      deviceFile: deviceFile ?? _defaultMachineDeviceFile(dataDir),
     );
+  }
+
+  static Future<bool> _claimLegacyConfiguration(
+    File ownerFile,
+    String installationId,
+  ) async {
+    await ownerFile.parent.create(recursive: true);
+    try {
+      await ownerFile.create(exclusive: true);
+    } on FileSystemException {
+      if (!await ownerFile.exists()) rethrow;
+      return (await ownerFile.readAsString()).trim() == installationId;
+    }
+    await ownerFile.writeAsString(installationId, flush: true);
+    return true;
   }
 
   /// 读取或生成当前设备的持久化 UUID，主机名仅作辅助记录。

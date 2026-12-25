@@ -2414,6 +2414,7 @@ class TunnelProvider extends ChangeNotifier {
             tunnel.status == TunnelStatus.starting ||
             (restartRunning && tunnel.status == TunnelStatus.running));
     if (!needsRestart ||
+        _manualStop.contains(tunnel.id) ||
         !_canAutoStart(tunnel.id, stopGeneration, userActionVersion)) {
       return;
     }

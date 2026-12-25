@@ -35,13 +35,21 @@ if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
 Push-Location "$projectDir\app"
 try {
     & $flutterCmd assemble --output="build" -dTargetPlatform="windows-x64" -dBuildMode="release" -dTargetFile="lib/main.dart" release_bundle_windows-x64_assets
-    if (Test-Path "$projectDir\app\build\windows\app.so") {
-        Copy-Item "$projectDir\app\build\windows\app.so" "$releaseDir\data\app.so" -Force
-        Copy-Item "$projectDir\app\build\flutter_assets\*" "$releaseDir\data\flutter_assets\" -Recurse -Force
-        Write-Host "      Synced: app.so and flutter_assets to release bundle." -ForegroundColor Green
+    $flutterExitCode = $LASTEXITCODE
+    if ($flutterExitCode -ne 0) {
+        throw "Flutter assemble failed with exit code $flutterExitCode. Refusing to package existing binaries."
     }
-} catch {
-    Write-Warning "Flutter assemble failed or skipped, packing existing binaries: $_"
+    $snapshotPath = "$projectDir\app\build\windows\app.so"
+    $assetsPath = "$projectDir\app\build\flutter_assets"
+    if (-not (Test-Path -LiteralPath $snapshotPath -PathType Leaf) -or (Get-Item -LiteralPath $snapshotPath).Length -le 0) {
+        throw "Flutter assemble did not produce a valid release snapshot: $snapshotPath"
+    }
+    if (-not (Test-Path -LiteralPath $assetsPath -PathType Container)) {
+        throw "Flutter assemble did not produce the release assets: $assetsPath"
+    }
+    Copy-Item -LiteralPath $snapshotPath -Destination "$releaseDir\data\app.so" -Force
+    Copy-Item -Path (Join-Path $assetsPath '*') -Destination "$releaseDir\data\flutter_assets\" -Recurse -Force
+    Write-Host "      Synced: app.so and flutter_assets to release bundle." -ForegroundColor Green
 } finally {
     Pop-Location
 }

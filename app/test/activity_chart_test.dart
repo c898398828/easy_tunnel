@@ -100,6 +100,28 @@ Future<int> _chartTotal(
 }
 
 void main() {
+  for (final option in [TimeRangeOption.oneHour, TimeRangeOption.fourHours]) {
+    testWidgets('近期区间立即显示当前分钟且裁剪前后边界 option=$option', (tester) async {
+      final provider = _ChartProvider();
+      addTearDown(provider.dispose);
+      final now = DateTime(2026, 12, 25, 2, 30);
+      final minutes = option == TimeRangeOption.oneHour ? 60 : 240;
+      final oldest = now.subtract(Duration(minutes: minutes - 1));
+      provider.usage.add(5, at: now.subtract(Duration(minutes: minutes)));
+      provider.usage.add(7, at: oldest);
+      provider.usage.add(3, at: now);
+      provider.usage.add(11, at: now.add(const Duration(minutes: 1)));
+      final total = await _chartTotal(
+        tester,
+        provider,
+        oldest,
+        now,
+        option: option,
+      );
+      expect(total, 10);
+    });
+  }
+
   testWidgets('自定义分钟区间不计入截止时间后的流量', (tester) async {
     final provider = _ChartProvider();
     addTearDown(provider.dispose);

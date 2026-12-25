@@ -289,6 +289,13 @@ class _ActivityChartState extends State<ActivityChart> {
 
   _ChartConfig _getChartConfig(TimeRangeOption option, TunnelProvider provider) {
     final now = widget.now?.call() ?? DateTime.now();
+    final currentMinute = now.subtract(
+      Duration(
+        seconds: now.second,
+        milliseconds: now.millisecond,
+        microseconds: now.microsecond,
+      ),
+    );
     switch (option) {
       case TimeRangeOption.tenMinutes:
         // 最近 10 个自然分钟，最后一格为当前分钟。
@@ -305,7 +312,7 @@ class _ActivityChartState extends State<ActivityChart> {
 
       case TimeRangeOption.oneHour:
         // 最近 12 个五分钟区间。
-        final end = DateTime(now.year, now.month, now.day, now.hour, now.minute);
+        final end = currentMinute.add(const Duration(minutes: 1));
         final start = end.subtract(const Duration(minutes: 60));
         return _buildConfig(
           provider,
@@ -347,7 +354,7 @@ class _ActivityChartState extends State<ActivityChart> {
 
       case TimeRangeOption.fourHours:
         // 最近 16 个十五分钟区间。
-        final end = DateTime(now.year, now.month, now.day, now.hour, now.minute);
+        final end = currentMinute.add(const Duration(minutes: 1));
         final start = end.subtract(const Duration(hours: 4));
         return _buildConfig(
           provider,

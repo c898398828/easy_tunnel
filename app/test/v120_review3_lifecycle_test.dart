@@ -13,6 +13,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _MemoryStorage extends StorageService {
   AppConfig stored = AppConfig();
+  Completer<void>? saveGate;
+  Completer<void>? activeSaveGate;
+  final saveEntered = Completer<void>();
 
   _MemoryStorage(super.file);
 
@@ -21,7 +24,19 @@ class _MemoryStorage extends StorageService {
 
   @override
   Future<void> save(AppConfig config) async {
-    stored = AppConfig.fromJson(config.toJson());
+    final snapshot = AppConfig.fromJson(config.toJson());
+    final gate = saveGate;
+    saveGate = null;
+    if (gate != null) {
+      saveEntered.complete();
+      activeSaveGate = gate;
+      try {
+        await gate.future;
+      } finally {
+        activeSaveGate = null;
+      }
+    }
+    stored = snapshot;
   }
 
   @override
@@ -284,6 +299,12 @@ void main() {
     if (stopping != null && !stopping.isCompleted) stopping.complete();
     final inspecting = monitor.inspectGate;
     if (inspecting != null && !inspecting.isCompleted) inspecting.complete();
+    final saving = storage.saveGate;
+    if (saving != null && !saving.isCompleted) saving.complete();
+    final activeSaving = storage.activeSaveGate;
+    if (activeSaving != null && !activeSaving.isCompleted) {
+      activeSaving.complete();
+    }
     engine.stopResults.clear();
     for (final handle in engine.handles.values) {
       handle.process.finish();
@@ -310,6 +331,66 @@ void main() {
     customDomain: '$id.ngrok.app',
     token: 'test-token',
   );
+
+  group('3365271 先停止后编辑', () {
+    for (final cloudSync in [true, false]) {
+      test('先停止再改端口不能隐式重启，手动启动仍可恢复 cloudSync=$cloudSync', () async {
+        final tunnel = ngrokTunnel('stopped-edit');
+        await provider.addTunnel(tunnel);
+        final gate = Completer<void>();
+        engine.startGate = gate;
+        final starting = provider.startTunnel(tunnel.id);
+        await engine.firstStart.future;
+        expect(await provider.stopTunnel(tunnel.id), isFalse);
+        final updated = tunnel.copyWith(targetPort: 9090);
+        final editing = cloudSync
+            ? provider.updateTunnelWithCloudSync(updated)
+            : provider.updateTunnel(updated);
+        await _waitUntil(
+          () => storage.stored.tunnels.single.targetPort == 9090,
+        );
+        gate.complete();
+        await starting;
+        await editing;
+        expect(engine.startCount, 1);
+        expect(tunnel.status, TunnelStatus.stopped);
+        expect(tunnel.processPid, isNull);
+        expect(engine.handles[tunnel.id]!.process.hasExited, isTrue);
+        await provider.startTunnel(tunnel.id);
+        expect(engine.startCount, 2);
+        expect(engine.startedModels.last.targetPort, 9090);
+        expect(tunnel.processPid, engine.handles[tunnel.id]!.process.pid);
+        expect(engine.handles[tunnel.id]!.process.hasExited, isFalse);
+      });
+    }
+
+    test('先停止后排队编辑也不能在原启动结束后自动上线', () async {
+      final tunnel = ngrokTunnel('queued-stopped-edit');
+      await provider.addTunnel(tunnel);
+      final startGate = Completer<void>();
+      engine.startGate = startGate;
+      final starting = provider.startTunnel(tunnel.id);
+      await engine.firstStart.future;
+      expect(await provider.stopTunnel(tunnel.id), isFalse);
+      final saveGate = Completer<void>();
+      storage.saveGate = saveGate;
+      final settings = provider.saveSettings();
+      await storage.saveEntered.future;
+      final editing = provider.updateTunnelWithCloudSync(
+        tunnel.copyWith(targetPort: 9090),
+      );
+      saveGate.complete();
+      await _waitUntil(() => storage.stored.tunnels.single.targetPort == 9090);
+      startGate.complete();
+      await settings;
+      await starting;
+      await editing;
+      expect(engine.startCount, 1);
+      expect(tunnel.targetPort, 9090);
+      expect(tunnel.processPid, isNull);
+      expect(tunnel.status, TunnelStatus.stopped);
+    });
+  });
 
   group('74f74de 审核生命周期与端口安全', () {
     test('旧进程退出但停止仍在等待时不能启动并丢失新 PID', () async {
