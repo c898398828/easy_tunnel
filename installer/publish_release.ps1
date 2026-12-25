@@ -450,7 +450,7 @@ catch {
 }
 
 Write-Host 'Release published and verified.' -ForegroundColor Green
-Write-Host "Download: $base/"
+Write-Host "Download: $base/index.html"
 Write-Host "Manifest: $base/latest.json"
 Write-Host "Installer: $base/$releaseRelative"
 Write-Host "SHA256: $installerHash"

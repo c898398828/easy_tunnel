@@ -4,13 +4,13 @@ Easy Tunnel 使用 Cloudflare R2 作为主下载源，GitHub Releases 作为备�
 
 ## 公网入口
 
-- 下载页：`https://tunnel.0uu0.xyz/`
+- 下载页：`https://tunnel.0uu0.xyz/index.html`
 - 版本清单：`https://tunnel.0uu0.xyz/latest.json`
 - 健康检查：`https://tunnel.0uu0.xyz/health.txt`
 - R2 存储桶：`easy-tunnel-r2`
 - 自定义域：`tunnel.0uu0.xyz`
 
-R2 设置页的 `https://<account>.r2.cloudflarestorage.com/easy-tunnel-r2` 是 S3 API 地址，只用于上传，不提供给客户端下载。
+R2 设置页的 `https://<account>.r2.cloudflarestorage.com/easy-tunnel-r2` 是 S3 API 地址，只用于上传，不提供给客户端下载。公共存储桶不会自动把目录根路径映射到 `index.html`，因此下载页应使用 `/index.html`。
 
 ## 存储布局
 

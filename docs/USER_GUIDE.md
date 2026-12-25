@@ -47,7 +47,7 @@
 软件提供两种运行与部署方式，用户可根据自身使用习惯自由选择：
 
 ### 2.1 方式一：独立现代安装包（推荐）
-- 从 [主下载页](https://tunnel.0uu0.xyz/) 下载 `EasyTunnel-Setup-v1.2.0.exe`；无法访问主站时使用 [GitHub Releases](https://github.com/c898398828/easy_tunnel/releases) 备用地址。
+- 从 [主下载页](https://tunnel.0uu0.xyz/index.html) 下载 `EasyTunnel-Setup-v1.2.0.exe`；无法访问主站时使用 [GitHub Releases](https://github.com/c898398828/easy_tunnel/releases) 备用地址。
 - 当前本地构建产物位于 `dist/EasyTunnel-Setup-v1.2.0.exe`。
 - **特点**：
   - **无需管理员 UAC 权限**：默认安装至用户程序目录 `%LOCALAPPDATA%\Programs\EasyTunnel`；
