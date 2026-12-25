@@ -39,17 +39,20 @@ bin/SHA256SUMS.txt
 ## R2 准备
 
 1. 在 R2 存储桶的“设置”中为 `easy-tunnel-r2` 绑定自定义域 `tunnel.0uu0.xyz`，等待状态为 Active。
-2. 在存储桶根目录上传 `health.txt`，内容为 `EasyTunnel OK`。
-3. 创建仅允许 Object Read & Write、且只作用于 `easy-tunnel-r2` 的 R2 API 令牌。
-4. 保管 Access Key ID 和 Secret Access Key，不写入仓库、聊天记录或截图。
+2. 在 `0uu0.xyz` 的“重定向规则”中创建单一重定向：自定义筛选表达式为 `(http.host eq "tunnel.0uu0.xyz" and http.request.uri.path eq "/")`，目标为 `https://tunnel.0uu0.xyz/index.html`，状态码 `301`，并保留查询字符串。
+3. 在存储桶根目录上传 `health.txt`，内容为 `EasyTunnel OK`。
+4. 创建仅允许 Object Read & Write、且只作用于 `easy-tunnel-r2` 的 R2 API 令牌。
+5. 保管 Access Key ID 和 Secret Access Key，不写入仓库、聊天记录或截图。
 
 验证公网入口：
 
 ```powershell
 curl.exe -fsS --connect-timeout 8 --max-time 20 "https://tunnel.0uu0.xyz/health.txt"
+curl.exe -fsSI --connect-timeout 8 --max-time 20 "https://tunnel.0uu0.xyz/"
+curl.exe -fsSL --connect-timeout 8 --max-time 20 --output NUL --write-out "%{http_code}\n" "https://tunnel.0uu0.xyz/"
 ```
 
-预期输出 `EasyTunnel OK`。
+预期分别返回 `EasyTunnel OK`、`301` 且 `Location` 指向 `/index.html`，以及最终 HTTP `200`。
 
 ## 构建安装包
 
