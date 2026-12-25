@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'stored_json.dart';
+
 /// 单个时间桶的累计值。
 class UsageBucket {
   int total;
@@ -16,12 +18,20 @@ class UsageBucket {
   List<int> toJson() => [total, success];
 
   static UsageBucket fromJson(dynamic raw) {
-    final b = UsageBucket();
-    if (raw is List && raw.length >= 2) {
-      b.total = (raw[0] as num?)?.toInt() ?? 0;
-      b.success = (raw[1] as num?)?.toInt() ?? 0;
+    if (raw is! List || raw.length < 2) {
+      throw const FormatException('统计桶必须包含请求数和成功数');
     }
-    return b;
+    final total = raw[0];
+    final success = raw[1];
+    if (total is! num ||
+        !total.isFinite ||
+        total % 1 != 0 ||
+        success is! num ||
+        !success.isFinite ||
+        success % 1 != 0) {
+      throw const FormatException('统计桶中的计数必须为有限整数');
+    }
+    return UsageBucket(total: total.toInt(), success: success.toInt());
   }
 }
 
@@ -33,7 +43,7 @@ class UsageHistory {
   final Map<String, UsageBucket> _minutes = {};
   final Map<String, UsageBucket> _hours = {};
   final Map<String, UsageBucket> _days = {};
-  Future<void> _writeChain = Future<void>.value();
+  final _history = StoredJson<void>();
 
   static const Duration _minuteRetention = Duration(hours: 5);
   static const Duration _hourRetention = Duration(days: 8);
@@ -155,23 +165,25 @@ class UsageHistory {
   }
 
   Map<String, dynamic> toJson() => {
-        'minutes': _minutes.map((k, v) => MapEntry(k, v.toJson())),
-        'hours': _hours.map((k, v) => MapEntry(k, v.toJson())),
-        'days': _days.map((k, v) => MapEntry(k, v.toJson())),
-      };
-
-  static void _fill(Map<String, UsageBucket> target, dynamic raw) {
-    if (raw is! Map) return;
-    raw.forEach((k, v) {
-      if (k is String) target[k] = UsageBucket.fromJson(v);
-    });
-  }
+    'minutes': _minutes.map((k, v) => MapEntry(k, v.toJson())),
+    'hours': _hours.map((k, v) => MapEntry(k, v.toJson())),
+    'days': _days.map((k, v) => MapEntry(k, v.toJson())),
+  };
 
   static UsageHistory fromJson(Map<String, dynamic> json) {
+    void fill(String field, Map<String, UsageBucket> target) {
+      if (!json.containsKey(field)) return;
+      final raw = json[field];
+      if (raw is! Map<String, dynamic>) {
+        throw FormatException('统计字段 $field 必须为对象');
+      }
+      raw.forEach((key, value) => target[key] = UsageBucket.fromJson(value));
+    }
+
     final result = UsageHistory();
-    _fill(result._minutes, json['minutes']);
-    _fill(result._hours, json['hours']);
-    _fill(result._days, json['days']);
+    fill('minutes', result._minutes);
+    fill('hours', result._hours);
+    fill('days', result._days);
     return result;
   }
 
@@ -181,23 +193,21 @@ class UsageHistory {
       (_hours, other._hours),
       (_days, other._days),
     ]) {
-      source.forEach((k, v) => target.putIfAbsent(k, UsageBucket.new).add(v.total, v.success));
+      source.forEach(
+        (k, v) =>
+            target.putIfAbsent(k, UsageBucket.new).add(v.total, v.success),
+      );
     }
   }
 
-  Future<void> loadFrom(File file) async {
-    try {
-      if (!await file.exists()) return;
-      final json = jsonDecode(await file.readAsString());
-      if (json is Map<String, dynamic>) absorb(fromJson(json));
-    } catch (_) {}
-  }
+  Future<void> loadFrom(File file) =>
+      _history.read(file, (json) => absorb(fromJson(json)));
+
+  void checkRead() => _history.checkRead();
 
   Future<void> saveTo(File file) async {
     final snapshot = jsonEncode(toJson());
-    final saving = _writeChain.then((_) => _writeSnapshot(file, snapshot));
-    _writeChain = saving.catchError((_) {});
-    await saving;
+    await _history.write(() => _writeSnapshot(file, snapshot));
   }
 
   Future<void> _writeSnapshot(File file, String snapshot) async {

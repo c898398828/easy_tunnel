@@ -33,23 +33,38 @@ Future<void> main() async {
     await LocalNotifier.instance.setup(appName: 'Easy Tunnel');
   } catch (_) {}
 
+  await _loadClient();
+}
+
+Future<void> _loadClient() async {
   try {
     await _startClient();
   } on FileSystemException catch (error) {
+    var retrying = false;
     runApp(
       MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         home: Scaffold(
-          body: AlertDialog(
-            title: const Text('无法打开 Easy Tunnel 的数据目录'),
-            content: Text('请检查磁盘空间和目录权限后重新启动。\n\n$error'),
-            actions: [
-              TextButton(
-                onPressed: windowManager.destroy,
-                child: const Text('退出'),
-              ),
-            ],
+          body: StatefulBuilder(
+            builder: (context, setState) => AlertDialog(
+              title: const Text('无法读取 Easy Tunnel 数据'),
+              content: Text('已暂停写入。请检查文件占用、磁盘空间和目录权限后重试。\n\n$error'),
+              actions: [
+                TextButton(
+                  onPressed: windowManager.destroy,
+                  child: const Text('退出'),
+                ),
+                TextButton(
+                  onPressed: retrying ? null : () async {
+                    if (retrying) return;
+                    setState(() => retrying = true);
+                    await _loadClient();
+                  },
+                  child: Text(retrying ? '读取中…' : '重试'),
+                ),
+              ],
+            ),
           ),
         ),
       ),

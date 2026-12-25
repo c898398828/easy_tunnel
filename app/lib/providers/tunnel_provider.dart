@@ -100,6 +100,7 @@ class TunnelProvider extends ChangeNotifier {
 
   /// 历史统计写盘节流：最多每 20 秒落盘一次（退出时会强制保存）。
   void _persistUsage() {
+    if (_dataReadIncomplete) return;
     final now = DateTime.now();
     final last = _usageSavedAt;
     if (last != null && now.difference(last) < const Duration(seconds: 20)) {
@@ -115,6 +116,9 @@ class TunnelProvider extends ChangeNotifier {
   }
 
   Future<void> flushUsageHistory() async {
+    if (_dataReadIncomplete) {
+      throw FileSystemException('启动数据尚未成功读取', storage.usageHistoryFile.path);
+    }
     try {
       await usage.saveTo(storage.usageHistoryFile);
       _usageSavedAt = _now();
@@ -288,6 +292,7 @@ class TunnelProvider extends ChangeNotifier {
   final Map<String, Future<void>> _inFlightStarts = {};
   final Map<String, Future<bool>> _inFlightStops = {};
   Future<void>? _initializationFuture;
+  bool _dataReadIncomplete = false;
   Future<List<int>>? _inFlightStopAll;
   final Set<Future<void>> _inFlightMutations = {};
   int get pendingMutationCount => _inFlightMutations.length;
@@ -1011,7 +1016,11 @@ class TunnelProvider extends ChangeNotifier {
   }
 
   Future<void> _initialize() async {
+    _dataReadIncomplete = true;
     final config = await storage.load();
+    storage.checkRead();
+    await usage.loadFrom(storage.usageHistoryFile);
+    usage.checkRead();
     try {
       deviceId = await storage.loadOrCreateDeviceId();
     } on FileSystemException {
@@ -1039,7 +1048,7 @@ class TunnelProvider extends ChangeNotifier {
       t.metricsUrl = null;
     }
     tunnels = config.tunnels;
-    await usage.loadFrom(storage.usageHistoryFile);
+    _dataReadIncomplete = false;
     _restartInspectTimer();
     _dockerTimer = Timer.periodic(
       const Duration(seconds: 15),
@@ -3176,8 +3185,12 @@ class TunnelProvider extends ChangeNotifier {
 
   int get conflictCount => tunnels.where(isOrphanOccupied).length;
 
-  Future<void> _persist() =>
-      storage.save(AppConfig(tunnels: tunnels, settings: settings));
+  Future<void> _persist() {
+    if (_dataReadIncomplete) {
+      return Future.error(FileSystemException('启动数据尚未成功读取', storage.file.path));
+    }
+    return storage.save(AppConfig(tunnels: tunnels, settings: settings));
+  }
 
   Future<void> addTunnel(TunnelModel t) => _trackConfigMutation(() async {
     tunnels.add(t);
@@ -4822,11 +4835,13 @@ class TunnelProvider extends ChangeNotifier {
     _quickQueue.clear();
     _ngrokReservations.clear();
     _usageSavedAt = null;
-    unawaited(
-      usage.saveTo(storage.usageHistoryFile).catchError((Object error) {
-        _notify('请求统计保存失败', '$error');
-      }),
-    );
+    if (!_dataReadIncomplete) {
+      unawaited(
+        usage.saveTo(storage.usageHistoryFile).catchError((Object error) {
+          _notify('请求统计保存失败', '$error');
+        }),
+      );
+    }
     super.dispose();
   }
 

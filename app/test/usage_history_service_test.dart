@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:easy_tunnel/services/usage_history_service.dart';
 
@@ -42,6 +43,79 @@ class _HeldFile implements File {
 }
 
 void main() {
+  group('统计读取保护', () {
+    late File file;
+    final time = DateTime(2026, 12, 24);
+    const original = '{"days":{"2026-12-24":[5,3]}}';
+
+    setUp(() async {
+      final dir = await Directory.systemTemp.createTemp('usage-read-');
+      addTearDown(() => dir.delete(recursive: true));
+      file = File('${dir.path}/usage_history.json');
+    });
+
+    for (final invalid in [
+      '{broken',
+      '[]',
+      '{"minutes":[]}',
+      '{"hours":null}',
+      '{"days":"broken"}',
+      '{"minutes":{"2026-12-24 00:00":[9,7]},"days":{"2026-12-24":{}}}',
+      '{"hours":{"2026-12-24 00":[3]}}',
+      '{"days":{"2026-12-24":[2,null]}}',
+      '{"days":{"2026-12-24":[2.5,1]}}',
+      '{"days":{"2026-12-24":[1e999,0]}}',
+    ]) {
+      test('备份损坏数据、阻止写入，修复后重读 $invalid', () async {
+        await file.writeAsString(invalid);
+        final history = UsageHistory()..add(2, at: time);
+        await history.loadFrom(file);
+        expect(history.checkRead, throwsA(isA<FileSystemException>()));
+        expect(history.minuteCount(time), 2);
+        expect(await File('${file.path}.bak').readAsString(), invalid);
+        await expectLater(
+          history.saveTo(file),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await file.readAsString(), invalid);
+        await file.writeAsString(original);
+        await history.loadFrom(file);
+        history.checkRead();
+        await history.saveTo(file);
+        final reopened = UsageHistory();
+        await reopened.loadFrom(file);
+        expect(reopened.dayCount(time), 7);
+        expect(reopened.day(time)!.success, 3);
+      });
+    }
+
+    test('读取异常和重读期间均禁止写入，恢复后可以保存', () async {
+      final occupied = await Directory(file.path).create();
+      final history = UsageHistory();
+      await expectLater(
+        history.loadFrom(file),
+        throwsA(isA<FileSystemException>()),
+      );
+      await occupied.delete();
+      await file.writeAsString(original);
+      await expectLater(
+        history.saveTo(file),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await file.readAsString(), original);
+      expect(await File('${file.path}.bak').exists(), isFalse);
+      final reading = history.loadFrom(file);
+      final concurrent = history.loadFrom(file);
+      await expectLater(
+        history.saveTo(file),
+        throwsA(isA<FileSystemException>()),
+      );
+      await Future.wait([reading, concurrent]);
+      expect(history.dayCount(time), 5);
+      await history.saveTo(file);
+    });
+  });
+
   group('74f74de 统计边界和落盘', () {
     test('小时范围的部分边界只读取区间内分钟', () {
       final history = UsageHistory();
@@ -180,11 +254,7 @@ void main() {
     h.add(7, success: 7, at: DateTime(2026, 11, 15, 15, 40));
     h.add(5, success: 5, at: DateTime(2026, 11, 15, 21, 10));
 
-    final day = h.range(
-      DateTime(2026, 11, 15),
-      DateTime(2026, 11, 16),
-      'hour',
-    );
+    final day = h.range(DateTime(2026, 11, 15), DateTime(2026, 11, 16), 'hour');
     expect(day.total, 22);
 
     expect(h.hourCount(DateTime(2026, 11, 15, 9)), 10);
@@ -198,11 +268,7 @@ void main() {
     for (var d = 1; d <= 5; d++) {
       h.add(d * 10, success: d * 10, at: DateTime(2026, 11, d, 12));
     }
-    final bucket = h.range(
-      DateTime(2026, 11, 1),
-      DateTime(2026, 11, 6),
-      'day',
-    );
+    final bucket = h.range(DateTime(2026, 11, 1), DateTime(2026, 11, 6), 'day');
     expect(bucket.total, 10 + 20 + 30 + 40 + 50);
   });
 

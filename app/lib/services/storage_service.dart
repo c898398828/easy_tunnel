@@ -6,11 +6,13 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/tunnel_model.dart';
+import 'stored_json.dart';
 
 class PendingCloudCleanup {
   final String id;
   final String resourceType; // 'tunnel' | 'dns' | 'dns_restore'
-  final String status; // 'cleanup_failed' | 'needs_verification' | 'needs_manual_review'
+  final String
+  status; // 'cleanup_failed' | 'needs_verification' | 'needs_manual_review'
   final String? accountId;
   final String? tunnelId;
   final String? zoneId;
@@ -205,33 +207,39 @@ class AppConfig {
   AppSettings settings;
 
   AppConfig({List<TunnelModel>? tunnels, AppSettings? settings})
-      : tunnels = tunnels ?? [],
-        settings = settings ?? AppSettings();
+    : tunnels = tunnels ?? [],
+      settings = settings ?? AppSettings();
 
   factory AppConfig.fromJson(Map<String, dynamic> json) {
+    final rawTunnels = json.containsKey('tunnels') ? json['tunnels'] : const [];
+    if (rawTunnels is! List) {
+      throw const FormatException('配置字段 tunnels 必须为数组');
+    }
+    final rawSettings = json.containsKey('settings')
+        ? json['settings']
+        : const <String, dynamic>{};
+    if (rawSettings is! Map<String, dynamic>) {
+      throw const FormatException('配置字段 settings 必须为对象');
+    }
+
     final tunnels = <TunnelModel>[];
-    final rawTunnels = json['tunnels'];
-    if (rawTunnels is List) {
-      for (final entry in rawTunnels) {
-        try {
-          tunnels.add(TunnelModel.fromJson(entry as Map<String, dynamic>));
-        } catch (_) {
-          // Skip malformed tunnel entries, keep the rest of the config.
-        }
+    for (final entry in rawTunnels) {
+      try {
+        tunnels.add(TunnelModel.fromJson(entry as Map<String, dynamic>));
+      } catch (_) {
+        // Skip malformed tunnel entries, keep the rest of the config.
       }
     }
-    final rawSettings = json['settings'];
     return AppConfig(
       tunnels: tunnels,
-      settings: AppSettings.fromJson(
-          rawSettings is Map<String, dynamic> ? rawSettings : {}),
+      settings: AppSettings.fromJson(rawSettings),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'tunnels': tunnels.map((t) => t.toJson()).toList(),
-        'settings': settings.toJson(),
-      };
+    'tunnels': tunnels.map((t) => t.toJson()).toList(),
+    'settings': settings.toJson(),
+  };
 }
 
 Directory getPreferredBaseDir({
@@ -332,13 +340,14 @@ class StorageService {
   static final _deviceInitializations = <String, Future<String>>{};
   final File file;
   final File _deviceFile;
-  Future<void> _writeChain = Future.value();
+  final _config = StoredJson<AppConfig>();
 
   StorageService(this.file, {File? deviceFile})
-      : _deviceFile = deviceFile ?? File(p.join(file.parent.path, 'device.json'));
+    : _deviceFile = deviceFile ?? File(p.join(file.parent.path, 'device.json'));
 
   /// 使用历史统计文件与配置同目录存放，随配置目录一起迁移。
-  File get usageHistoryFile => File(p.join(file.parent.path, 'usage_history.json'));
+  File get usageHistoryFile =>
+      File(p.join(file.parent.path, 'usage_history.json'));
 
   /// 本机设备唯一标识文件（与便携配置分离，避免拷贝便携目录到另一台电脑后冲突）。
   File get deviceIdentityFile => _deviceFile;
@@ -493,28 +502,14 @@ class StorageService {
     }
   }
 
-  Future<AppConfig> load() async {
-    try {
-      if (!await file.exists()) return AppConfig();
-      final text = await file.readAsString();
-      final json = jsonDecode(text) as Map<String, dynamic>;
-      return AppConfig.fromJson(json);
-    } catch (_) {
-      try {
-        await file.copy('${file.path}.bak');
-      } catch (_) {}
-      return AppConfig();
-    }
-  }
+  Future<AppConfig> load() async =>
+      await _config.read(file, AppConfig.fromJson) ?? AppConfig();
+
+  void checkRead() => _config.checkRead();
 
   Future<void> save(AppConfig config) {
     final snapshot = const JsonEncoder.withIndent('  ')
         .convert(config.toJson());
-    final write = _writeChain.then(
-      (_) => _replaceFile(file, utf8.encode(snapshot)),
-    );
-    // Keep the chain alive after a failure so later saves still run.
-    _writeChain = write.catchError((_) {});
-    return write;
+    return _config.write(() => _replaceFile(file, utf8.encode(snapshot)));
   }
 }

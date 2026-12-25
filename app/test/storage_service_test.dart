@@ -90,6 +90,111 @@ void main() {
     expect(await bak.readAsString(), '{not json');
   });
 
+  test('合法 JSON 的顶层字段类型错误时备份并拒绝覆盖', () async {
+    final file = File('${tmp.path}/wrong-shape.json');
+    const original = '{"tunnels":"broken","settings":[]}';
+    await file.writeAsString(original);
+    final service = StorageService(file);
+
+    final config = await service.load();
+    expect(config.tunnels, isEmpty);
+    expect(await File('${file.path}.bak').readAsString(), original);
+    await expectLater(
+      service.save(AppConfig()),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await file.readAsString(), original);
+  });
+
+  test('配置根节点和两个字段分别校验，缺少字段时兼容旧配置', () async {
+    final file = File(path.join(tmp.path, 'config.json'));
+    final service = StorageService(file);
+    for (final original in ['[]', '{"settings":[]}', '{"tunnels":null}']) {
+      await file.writeAsString(original);
+      await service.load();
+      expect(service.checkRead, throwsA(isA<FileSystemException>()));
+      await expectLater(service.save(AppConfig()), throwsA(isA<FileSystemException>()));
+      expect(await file.readAsString(), original);
+    }
+    expect(await File('${file.path}.bak').readAsString(), '[]');
+    final backups = await tmp.list().where((entry) => entry.path.endsWith('.bak')).toList();
+    expect(await Future.wait(backups.whereType<File>().map((f) => f.readAsString())),
+        unorderedEquals(['[]', '{"settings":[]}', '{"tunnels":null}']));
+
+    await file.writeAsString('{}');
+    final config = await service.load();
+    service.checkRead();
+    expect(config.tunnels, isEmpty);
+    await service.save(config);
+  });
+
+  test('配置读取出现 I/O 错误时暂停保存，直至重读成功', () async {
+    final file = File(path.join(tmp.path, 'config.json'));
+    final occupied = await Directory(file.path).create();
+    final service = StorageService(file);
+    await expectLater(service.load(), throwsA(isA<FileSystemException>()));
+    await occupied.delete();
+    const original = '{"settings":{"detailedLogs":true}}';
+    await file.writeAsString(original);
+    await expectLater(service.save(AppConfig()), throwsA(isA<FileSystemException>()));
+    expect(await file.readAsString(), original);
+    expect(await File('${file.path}.bak').exists(), isFalse);
+    final config = await service.load();
+    expect(config.settings.detailedLogs, isTrue);
+    config.settings.detailedLogs = false;
+    await service.save(config);
+    expect((await service.load()).settings.detailedLogs, isFalse);
+  });
+
+  test('备份无法创建时仍然阻止默认配置覆盖原文件', () async {
+    final file = File(path.join(tmp.path, 'config.json'));
+    await file.writeAsBytes([0xff, 0xfe]);
+    final occupied = await Directory('${file.path}.bak').create();
+    final service = StorageService(file);
+    await expectLater(service.load(), throwsA(isA<FileSystemException>()));
+    await occupied.delete();
+    await expectLater(service.save(AppConfig()), throwsA(isA<FileSystemException>()));
+    expect(await file.readAsBytes(), [0xff, 0xfe]);
+    await service.load();
+    expect(await File('${file.path}.bak').readAsBytes(), [0xff, 0xfe]);
+  });
+
+  test('已有备份内容不匹配时另存新备份', () async {
+    final file = File(path.join(tmp.path, 'existing-backup.json'));
+    const original = '{"settings":[]}';
+    await file.writeAsString(original);
+    await File('${file.path}.bak').writeAsString('previous backup');
+    final service = StorageService(file);
+
+    await service.load();
+
+    expect(await File('${file.path}.bak').readAsString(), 'previous backup');
+    final backups = await tmp
+        .list()
+        .where((entry) => entry.path.endsWith('.bak'))
+        .where((entry) => entry is File)
+        .cast<File>()
+        .toList();
+    expect(backups, hasLength(2));
+    expect(
+      await Future.wait(backups.map((backup) => backup.readAsString())),
+      contains(original),
+    );
+    expect(service.checkRead, throwsA(isA<FileSystemException>()));
+  });
+
+  test('修复配置并重新读取后恢复保存', () async {
+    final file = File('${tmp.path}/repair.json');
+    await file.writeAsString('{"tunnels":"broken"}');
+    final service = StorageService(file);
+    await service.load();
+
+    await file.writeAsString('{"tunnels":[],"settings":{}}');
+    await service.load();
+    await service.save(AppConfig(settings: AppSettings(detailedLogs: true)));
+    expect(jsonDecode(await file.readAsString())['settings']['detailedLogs'], isTrue);
+  });
+
   test('旧配置按凭证自动推断 cloudflareAuthMode', () {
     final manualCfg = AppSettings.fromJson({
       'cloudflareToken': 'manual-tok',

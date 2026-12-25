@@ -25,6 +25,11 @@ class _FakeStorage extends StorageService {
   Future<AppConfig> load() async => stored;
 
   @override
+  File get usageHistoryFile => File(
+        '${Directory.systemTemp.path}/easy-tunnel-test-usage-$pid-${identityHashCode(this)}.json',
+      );
+
+  @override
   Future<void> save(AppConfig config) async {
     if (failNextSave) {
       failNextSave = false;
