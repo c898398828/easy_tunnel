@@ -17,9 +17,9 @@ class UsageBucket {
 
   List<int> toJson() => [total, success];
 
-  static UsageBucket fromJson(dynamic raw) {
+  static UsageBucket fromJson(dynamic raw, {String field = '统计桶'}) {
     if (raw is! List || raw.length < 2) {
-      throw const FormatException('统计桶必须包含请求数和成功数');
+      throw FormatException('$field 必须包含请求数和成功数');
     }
     final total = raw[0];
     final success = raw[1];
@@ -29,7 +29,10 @@ class UsageBucket {
         success is! num ||
         !success.isFinite ||
         success % 1 != 0) {
-      throw const FormatException('统计桶中的计数必须为有限整数');
+      throw FormatException('$field 中的计数必须为有限整数');
+    }
+    if (total < 0 || success < 0 || success > total) {
+      throw FormatException('$field 中的计数必须满足 0 <= success <= total');
     }
     return UsageBucket(total: total.toInt(), success: success.toInt());
   }
@@ -177,7 +180,9 @@ class UsageHistory {
       if (raw is! Map<String, dynamic>) {
         throw FormatException('统计字段 $field 必须为对象');
       }
-      raw.forEach((key, value) => target[key] = UsageBucket.fromJson(value));
+      raw.forEach((key, value) {
+        target[key] = UsageBucket.fromJson(value, field: '$field[$key]');
+      });
     }
 
     final result = UsageHistory();

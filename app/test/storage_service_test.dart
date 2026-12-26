@@ -192,7 +192,92 @@ void main() {
     await file.writeAsString('{"tunnels":[],"settings":{}}');
     await service.load();
     await service.save(AppConfig(settings: AppSettings(detailedLogs: true)));
-    expect(jsonDecode(await file.readAsString())['settings']['detailedLogs'], isTrue);
+    expect(
+      jsonDecode(await file.readAsString())['settings']['detailedLogs'],
+      isTrue,
+    );
+  });
+
+  const broken = <String, String>{
+    '部分隧道的端口类型错误':
+        '{"tunnels":[{"id":"a","name":"one","targetPort":8787},'
+        '{"id":"b","name":"two","targetPort":"8080"}]}',
+    '清理任务容器类型错误': '{"settings":{"pendingCloudCleanups":{"id":"pending"}}}',
+    '任务列表含无法解析的条目': '{"settings":{"pendingCloudCleanups":[null]}}',
+    '恢复任务内的 DNS 快照含异常条目':
+        '{"settings":{"pendingCloudCleanups":[{"id":"backup",'
+        '"resourceType":"dns_restore","previousDnsRecords":[42]}]}}',
+    '任务端口的数值溢出':
+        '{"settings":{"pendingCloudCleanups":[{"id":"job",'
+        '"resourceType":"tunnel","targetPort":1e999}]}}',
+  };
+  for (final item in broken.entries) {
+    test('嵌套配置异常时阻止有损回写，修复后恢复：${item.key}', () async {
+      final file = File(path.join(tmp.path, 'config.json'));
+      await file.writeAsString(item.value);
+      final store = StorageService(file);
+      try {
+        await store.load();
+      } on FileSystemException {
+        // Immediate read errors and deferred checkRead failures are both safe.
+      }
+      expect(store.checkRead, throwsA(isA<FileSystemException>()));
+      await expectLater(
+        store.save(AppConfig()),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await file.readAsString(), item.value);
+      expect(await File('${file.path}.bak').readAsString(), item.value);
+
+      await file.writeAsString('{"tunnels":[],"settings":{}}');
+      final repaired = await store.load();
+      store.checkRead();
+      repaired.settings.metricsPort = 21234;
+      await store.save(repaired);
+      expect((await store.load()).settings.metricsPort, 21234);
+    });
+  }
+
+  test('旧备份冲突后反复重试相同坏文件不重复生成副本', () async {
+    final file = File(path.join(tmp.path, 'config.json'));
+    const current = '{"settings":[]}';
+    await file.writeAsString(current);
+    await File('${file.path}.bak').writeAsString('earlier');
+    for (var i = 0; i < 3; i++) {
+      final store = StorageService(file);
+      await store.load();
+      expect(store.checkRead, throwsA(isA<FileSystemException>()));
+    }
+    final files = (await tmp.list().toList()).whereType<File>();
+    final copies = files.where((entry) => entry.path.endsWith('.bak'));
+    expect(
+      await Future.wait(copies.map((entry) => entry.readAsString())),
+      unorderedEquals(['earlier', current]),
+    );
+  });
+
+  test('字段类型错误和预览跳过的隧道条目均报告具体路径', () async {
+    final file = File(path.join(tmp.path, 'config.json'));
+    for (final entry in {
+      '{"settings":{"ngrokToken":42}}': 'settings.ngrokToken',
+      '{"tunnels":[{"id":"a","name":"valid","targetPort":8080},{"id":"b","name":"broken","targetPort":"8080"}]}':
+          'tunnels[1].targetPort',
+    }.entries) {
+      await file.writeAsString(entry.key);
+      final storage = StorageService(file);
+      await storage.load();
+      expect(
+        storage.checkRead,
+        throwsA(
+          isA<FileSystemException>().having(
+            (error) => error.message,
+            'field path',
+            contains(entry.value),
+          ),
+        ),
+      );
+      expect(await file.readAsString(), entry.key);
+    }
   });
 
   test('旧配置按凭证自动推断 cloudflareAuthMode', () {
@@ -258,7 +343,9 @@ void main() {
     await legacy.save(
       AppConfig(settings: AppSettings(cloudflareApiToken: 'legacy-account')),
     );
-    await legacy.usageHistoryFile.writeAsString('old-history');
+    await legacy.usageHistoryFile.writeAsString(
+      '{"days":{"2026-12-24":[1,1]}}',
+    );
     final executable = await installationExecutable('permissions');
     final fallback = await installationStorage(executable);
     expect(
@@ -268,32 +355,47 @@ void main() {
     await fallback.save(
       AppConfig(settings: AppSettings(cloudflareAccountId: 'new-account')),
     );
-    await fallback.usageHistoryFile.writeAsString('new-history');
+    await fallback.usageHistoryFile.writeAsString(
+      '{"days":{"2026-12-24":[2,1]}}',
+    );
 
     final elevated = await installationStorage(executable, writable: true);
     final settings = (await elevated.load()).settings;
     expect(settings.cloudflareApiToken, isEmpty);
     expect(settings.cloudflareAccountId, 'new-account');
-    expect(await elevated.usageHistoryFile.readAsString(), 'new-history');
+    expect(
+      await elevated.usageHistoryFile.readAsString(),
+      '{"days":{"2026-12-24":[2,1]}}',
+    );
     expect(elevated.file.path, fallback.file.path);
     expect((await legacy.load()).settings.cloudflareApiToken, 'legacy-account');
-    expect(await legacy.usageHistoryFile.readAsString(), 'old-history');
+    expect(
+      await legacy.usageHistoryFile.readAsString(),
+      '{"days":{"2026-12-24":[1,1]}}',
+    );
   });
 
   test('便携目录变为只读时携带本安装的配置和统计，此后忽略旧副本的时间戳', () async {
     final executable = await installationExecutable('portable');
     final portable = await installationStorage(executable, writable: true);
     await portable.save(AppConfig(settings: AppSettings(ngrokToken: 'old')));
-    await portable.usageHistoryFile.writeAsString('portable-history');
+    await portable.usageHistoryFile.writeAsString(
+      '{"days":{"2026-12-24":[3,2]}}',
+    );
     await StorageService(File(path.join(tmp.path, 'legacy', 'config.json')))
         .save(AppConfig(settings: AppSettings(ngrokToken: 'unrelated')));
 
     final fallback = await installationStorage(executable);
     expect(fallback.file.path, isNot(portable.file.path));
     expect((await fallback.load()).settings.ngrokToken, 'old');
-    expect(await fallback.usageHistoryFile.readAsString(), 'portable-history');
+    expect(
+      await fallback.usageHistoryFile.readAsString(),
+      '{"days":{"2026-12-24":[3,2]}}',
+    );
     await fallback.save(AppConfig(settings: AppSettings(metricsPort: 21999)));
-    await fallback.usageHistoryFile.writeAsString('fallback-history');
+    await fallback.usageHistoryFile.writeAsString(
+      '{"days":{"2026-12-24":[4,3]}}',
+    );
     await portable.file.setLastModified(
       DateTime.now().add(const Duration(days: 1)),
     );
@@ -308,7 +410,7 @@ void main() {
       expect((await reopened.load()).settings.ngrokToken, isEmpty);
       expect(
         await reopened.usageHistoryFile.readAsString(),
-        'fallback-history',
+        '{"days":{"2026-12-24":[4,3]}}',
       );
     }
     expect((await portable.load()).settings.ngrokToken, 'old');
@@ -333,7 +435,9 @@ void main() {
       await older.save(AppConfig(settings: AppSettings(ngrokToken: 'stale')));
       await older.file.setLastModified(DateTime(2020));
       await newer.save(AppConfig(settings: AppSettings(metricsPort: 22222)));
-      await newer.usageHistoryFile.writeAsString('current-history');
+      await newer.usageHistoryFile.writeAsString(
+        '{"days":{"2026-12-24":[5,4]}}',
+      );
 
       final migrated = await installationStorage(executable, writable: true);
       expect(migrated.file.path, newer.file.path);
@@ -344,7 +448,10 @@ void main() {
       expect(reopened.file.path, newer.file.path);
       expect((await reopened.load()).settings.ngrokToken, isEmpty);
       expect((await reopened.load()).settings.metricsPort, 22222);
-      expect(await reopened.usageHistoryFile.readAsString(), 'current-history');
+      expect(
+        await reopened.usageHistoryFile.readAsString(),
+        '{"days":{"2026-12-24":[5,4]}}',
+      );
     });
   }
 
@@ -360,6 +467,52 @@ void main() {
     expect((await reopened.load()).settings.ngrokToken, isEmpty);
     expect(await reopened.file.exists(), isFalse);
   });
+
+  for (final badConfig in [true, false]) {
+    final label = badConfig ? '配置' : '统计';
+    test('便携目录只读时应保护回退目录，源文件损坏 $label', () async {
+      final exe = await installationExecutable('migration');
+      final source = await installationStorage(exe, writable: true);
+      final appData = path.join(tmp.path, 'appdata');
+      final fallbackDir = getPreferredBaseDir(
+        executablePath: exe,
+        appDataPath: appData,
+        writeProbe: (_) => throw const FileSystemException('read-only'),
+      );
+      final fallback = StorageService(
+        File(path.join(fallbackDir.path, 'data', 'config.json')),
+      );
+      await fallback.save(AppConfig(settings: AppSettings(metricsPort: 22001)));
+      await fallback.usageHistoryFile.writeAsString(
+        '{"days":{"2026-12-24":[123,111]}}',
+      );
+      final beforeConfig = await fallback.file.readAsBytes();
+      final beforeHistory = await fallback.usageHistoryFile.readAsBytes();
+      await source.file.writeAsString(
+        badConfig ? '{"tunnels":false}' : '{"settings":{"metricsPort":22002}}',
+      );
+      await source.usageHistoryFile.writeAsString(
+        badConfig ? '{"days":{"2026-12-24":[8,7]}}' : '{"days":[]}',
+      );
+
+      await expectLater(
+        installationStorage(exe),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await fallback.file.readAsBytes(), beforeConfig);
+      expect(await fallback.usageHistoryFile.readAsBytes(), beforeHistory);
+      final marker = File(path.join(fallbackDir.path, 'active-data'));
+      expect((await marker.readAsString()).trim(), 'portable');
+
+      await source.file.writeAsString('{"settings":{"metricsPort":22003}}');
+      const fixedHistory = '{"days":{"2026-12-24":[9,8]}}';
+      await source.usageHistoryFile.writeAsString(fixedHistory);
+      final migrated = await installationStorage(exe);
+      expect((await migrated.load()).settings.metricsPort, 22003);
+      expect(await migrated.usageHistoryFile.readAsString(), fixedHistory);
+      expect((await marker.readAsString()).trim(), 'appdata');
+    });
+  }
 
   test('目录切换中写入失败保留原选择，修复后能重新迁移配置和统计', () async {
     final executable = await installationExecutable('portable');
@@ -387,13 +540,18 @@ void main() {
     expect(reopened.file.path, source.file.path);
     expect((await reopened.load()).settings.metricsPort, 20101);
     await reopened.save(AppConfig(settings: AppSettings(metricsPort: 20102)));
-    await reopened.usageHistoryFile.writeAsString('updated');
+    await reopened.usageHistoryFile.writeAsString(
+      '{"days":{"2026-12-24":[6,5]}}',
+    );
     await conflict.delete();
 
     final recovered = await installationStorage(executable);
     expect(recovered.file.path, conflict.path);
     expect((await recovered.load()).settings.metricsPort, 20102);
-    expect(await recovered.usageHistoryFile.readAsString(), 'updated');
+    expect(
+      await recovered.usageHistoryFile.readAsString(),
+      '{"days":{"2026-12-24":[6,5]}}',
+    );
   });
 
   test('多安装同时初始化设备时各调用均返回磁盘上的同一 ID', () async {
@@ -544,19 +702,23 @@ void main() {
     final oldHistory = File(
       path.join(legacyFile.parent.path, 'usage_history.json'),
     );
-    await oldHistory.writeAsString('legacy-history');
-    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json'))).save(
-      AppConfig(settings: AppSettings(ngrokToken: 'older-token')),
-    );
+    await oldHistory.writeAsString('{"days":{"2026-12-24":[7,6]}}');
+    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json')))
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'older-token')));
     final storage = await installationStorage(
       await installationExecutable('first'),
     );
 
     expect((await storage.load()).settings.ngrokToken, 'fallback-token');
-    expect(await storage.usageHistoryFile.readAsString(), 'legacy-history');
-    expect(await oldHistory.readAsString(), 'legacy-history');
-    expect((await StorageService(legacyFile).load()).settings.ngrokToken,
-        'fallback-token');
+    expect(
+      await storage.usageHistoryFile.readAsString(),
+      '{"days":{"2026-12-24":[7,6]}}',
+    );
+    expect(await oldHistory.readAsString(), '{"days":{"2026-12-24":[7,6]}}');
+    expect(
+      (await StorageService(legacyFile).load()).settings.ngrokToken,
+      'fallback-token',
+    );
   });
 
   test('取得旧配置归属后首次导入中断，只有同一安装可重试迁移', () async {

@@ -54,6 +54,38 @@ void main() {
       file = File('${dir.path}/usage_history.json');
     });
 
+    test('有效计数边界和旧版缺少的粒度保持兼容', () async {
+      await file.writeAsString(
+        '{"days":{"2026-12-24":[0,0],"2026-12-25":[3.0,3.0]}}',
+      );
+      final history = UsageHistory();
+      await history.loadFrom(file);
+      history.checkRead();
+
+      expect(history.dayCount(time), 0);
+      expect(history.dayCount(DateTime(2026, 12, 25)), 3);
+      expect(history.day(DateTime(2026, 12, 25))!.success, 3);
+      await history.saveTo(file);
+      expect(await File('${file.path}.bak').exists(), isFalse);
+    });
+
+    test('计数范围错误指出统计粒度和桶位置', () async {
+      await file.writeAsString('{"days":{"2026-12-24":[3,4]}}');
+      final history = UsageHistory();
+      await history.loadFrom(file);
+
+      expect(
+        history.checkRead,
+        throwsA(
+          isA<FileSystemException>().having(
+            (error) => error.message,
+            'message',
+            contains('days[2026-12-24]'),
+          ),
+        ),
+      );
+    });
+
     for (final invalid in [
       '{broken',
       '[]',
@@ -65,6 +97,9 @@ void main() {
       '{"days":{"2026-12-24":[2,null]}}',
       '{"days":{"2026-12-24":[2.5,1]}}',
       '{"days":{"2026-12-24":[1e999,0]}}',
+      '{"days":{"2026-12-24":[-1,0]}}',
+      '{"days":{"2026-12-24":[3,-1]}}',
+      '{"days":{"2026-12-24":[3,4]}}',
     ]) {
       test('备份损坏数据、阻止写入，修复后重读 $invalid', () async {
         await file.writeAsString(invalid);

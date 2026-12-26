@@ -7,6 +7,33 @@ import 'package:uuid/uuid.dart';
 
 import '../models/tunnel_model.dart';
 import 'stored_json.dart';
+import 'usage_history_service.dart';
+
+void _checkFields<T>(
+  Map<String, dynamic> json,
+  List<String> fields,
+  String path, {
+  bool required = false,
+}) {
+  for (final field in fields) {
+    final value = json[field];
+    if ((required || value != null) && value is! T) {
+      throw FormatException('$path.$field 的类型必须为 $T');
+    }
+  }
+}
+
+int? _readCleanupPort(dynamic value, String path) {
+  if (value == null) return null;
+  if (value is! num ||
+      !value.isFinite ||
+      value % 1 != 0 ||
+      value < 1 ||
+      value > 65535) {
+    throw FormatException('$path 必须为 1–65535 之间的整数');
+  }
+  return value.toInt();
+}
 
 class PendingCloudCleanup {
   final String id;
@@ -44,28 +71,63 @@ class PendingCloudCleanup {
     this.writtenTunnelConfiguration,
   });
 
-  factory PendingCloudCleanup.fromJson(Map<String, dynamic> json) =>
-      PendingCloudCleanup(
-        id: (json['id'] as String?) ?? '',
-        resourceType: (json['resourceType'] as String?) ?? 'tunnel',
-        status: (json['status'] as String?) ?? 'cleanup_failed',
-        accountId: json['accountId'] as String?,
-        tunnelId: json['tunnelId'] as String?,
-        zoneId: json['zoneId'] as String?,
-        dnsRecordId: json['dnsRecordId'] as String?,
-        hostname: json['hostname'] as String?,
-        ownerDeviceId: json['ownerDeviceId'] as String?,
-        targetPort: (json['targetPort'] as num?)?.toInt(),
-        reason: (json['reason'] as String?) ?? '',
-        createdAt: (json['createdAt'] as String?) ?? '',
-        previousDnsRecords: (json['previousDnsRecords'] as List? ?? [])
-            .whereType<Map<String, dynamic>>()
-            .toList(),
-        previousTunnelConfiguration:
-            json['previousTunnelConfiguration'] as Map<String, dynamic>?,
-        writtenTunnelConfiguration:
-            json['writtenTunnelConfiguration'] as Map<String, dynamic>?,
-      );
+  factory PendingCloudCleanup.fromJson(
+    Map<String, dynamic> json, {
+    bool strict = false,
+    String path = 'settings.pendingCloudCleanups',
+  }) {
+    _checkFields<String>(json, [
+      'id',
+      'resourceType',
+      'status',
+      'accountId',
+      'tunnelId',
+      'zoneId',
+      'dnsRecordId',
+      'hostname',
+      'ownerDeviceId',
+      'reason',
+      'createdAt',
+    ], path);
+    _checkFields<Map<String, dynamic>>(json, [
+      'previousTunnelConfiguration',
+      'writtenTunnelConfiguration',
+    ], path);
+    if (strict) {
+      final records = json['previousDnsRecords'];
+      if (json.containsKey('previousDnsRecords')) {
+        if (records is! List) {
+          throw FormatException('$path.previousDnsRecords 必须为数组');
+        }
+        for (var index = 0; index < records.length; index++) {
+          if (records[index] is! Map<String, dynamic>) {
+            throw FormatException('$path.previousDnsRecords[$index] 必须为对象');
+          }
+        }
+      }
+    }
+    return PendingCloudCleanup(
+      id: (json['id'] as String?) ?? '',
+      resourceType: (json['resourceType'] as String?) ?? 'tunnel',
+      status: (json['status'] as String?) ?? 'cleanup_failed',
+      accountId: json['accountId'] as String?,
+      tunnelId: json['tunnelId'] as String?,
+      zoneId: json['zoneId'] as String?,
+      dnsRecordId: json['dnsRecordId'] as String?,
+      hostname: json['hostname'] as String?,
+      ownerDeviceId: json['ownerDeviceId'] as String?,
+      targetPort: _readCleanupPort(json['targetPort'], '$path.targetPort'),
+      reason: (json['reason'] as String?) ?? '',
+      createdAt: (json['createdAt'] as String?) ?? '',
+      previousDnsRecords: (json['previousDnsRecords'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .toList(),
+      previousTunnelConfiguration:
+          json['previousTunnelConfiguration'] as Map<String, dynamic>?,
+      writtenTunnelConfiguration:
+          json['writtenTunnelConfiguration'] as Map<String, dynamic>?,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -142,7 +204,30 @@ class AppSettings {
     List<PendingCloudCleanup>? pendingCloudCleanups,
   }) : pendingCloudCleanups = pendingCloudCleanups ?? [];
 
-  factory AppSettings.fromJson(Map<String, dynamic> json) {
+  factory AppSettings.fromJson(
+    Map<String, dynamic> json, {
+    bool strict = false,
+  }) {
+    _checkFields<String>(json, [
+      'cloudflareAuthMode',
+      'cloudflareToken',
+      'cloudflareApiToken',
+      'cloudflareAccountId',
+      'cloudflareTunnelId',
+      'ngrokToken',
+      'quickCooldownUntilIso',
+    ], 'settings');
+    _checkFields<bool>(json, [
+      'detailedLogs',
+      'launchAtStartup',
+      'closeToTray',
+      'quickQueuePaused',
+    ], 'settings');
+    _checkFields<int>(json, [
+      'metricsPort',
+      'inspectIntervalSeconds',
+      'quickRateLimitStreak',
+    ], 'settings');
     final cfToken = (json['cloudflareToken'] as String?) ?? '';
     final cfApiToken = (json['cloudflareApiToken'] as String?) ?? '';
     final rawMode = json['cloudflareAuthMode'] as String?;
@@ -152,10 +237,24 @@ class AppSettings {
 
     final cleanups = <PendingCloudCleanup>[];
     final rawCleanups = json['pendingCloudCleanups'];
+    if (strict &&
+        json.containsKey('pendingCloudCleanups') &&
+        rawCleanups is! List) {
+      throw const FormatException('settings.pendingCloudCleanups 必须为数组');
+    }
     if (rawCleanups is List) {
-      for (final item in rawCleanups) {
+      for (var index = 0; index < rawCleanups.length; index++) {
+        final item = rawCleanups[index];
         if (item is Map<String, dynamic>) {
-          cleanups.add(PendingCloudCleanup.fromJson(item));
+          cleanups.add(
+            PendingCloudCleanup.fromJson(
+              item,
+              strict: strict,
+              path: 'settings.pendingCloudCleanups[$index]',
+            ),
+          );
+        } else if (strict) {
+          throw FormatException('settings.pendingCloudCleanups[$index] 必须为对象');
         }
       }
     }
@@ -210,7 +309,7 @@ class AppConfig {
     : tunnels = tunnels ?? [],
       settings = settings ?? AppSettings();
 
-  factory AppConfig.fromJson(Map<String, dynamic> json) {
+  factory AppConfig.fromJson(Map<String, dynamic> json, {bool strict = false}) {
     final rawTunnels = json.containsKey('tunnels') ? json['tunnels'] : const [];
     if (rawTunnels is! List) {
       throw const FormatException('配置字段 tunnels 必须为数组');
@@ -223,16 +322,55 @@ class AppConfig {
     }
 
     final tunnels = <TunnelModel>[];
-    for (final entry in rawTunnels) {
+    for (var index = 0; index < rawTunnels.length; index++) {
+      final entry = rawTunnels[index];
       try {
+        if (strict) {
+          if (entry is! Map<String, dynamic>) {
+            throw FormatException('tunnels[$index] 必须为对象');
+          }
+          _checkFields<String>(
+            entry,
+            ['id', 'name'],
+            'tunnels[$index]',
+            required: true,
+          );
+          _checkFields<int>(
+            entry,
+            ['targetPort'],
+            'tunnels[$index]',
+            required: true,
+          );
+          _readCleanupPort(entry['targetPort'], 'tunnels[$index].targetPort');
+          _checkFields<String>(entry, [
+            'dockerContainerName',
+            'provider',
+            'mode',
+            'customDomain',
+            'token',
+            'cloudflareTunnelId',
+            'cloudflareTunnelName',
+            'cloudflareAccountId',
+            'zoneId',
+            'dnsRecordId',
+            'bindingMode',
+            'ownerDeviceId',
+            'status',
+          ], 'tunnels[$index]');
+          _checkFields<bool>(entry, [
+            'managedByApp',
+            'autoGeneratedDomain',
+          ], 'tunnels[$index]');
+        }
         tunnels.add(TunnelModel.fromJson(entry as Map<String, dynamic>));
       } catch (_) {
+        if (strict) rethrow;
         // Skip malformed tunnel entries, keep the rest of the config.
       }
     }
     return AppConfig(
       tunnels: tunnels,
-      settings: AppSettings.fromJson(rawSettings),
+      settings: AppSettings.fromJson(rawSettings, strict: strict),
     );
   }
 
@@ -336,8 +474,173 @@ Future<void> _replaceFile(File destination, List<int> bytes) async {
   }
 }
 
+Future<List<int>?> _readOptionalBytes(File file) async {
+  try {
+    return await file.readAsBytes();
+  } on PathNotFoundException {
+    return null;
+  }
+}
+
+Future<void> _deleteFileIfPresent(File file) async {
+  try {
+    await file.delete();
+  } on PathNotFoundException {
+    // The destination did not exist before this migration.
+  }
+}
+
+/// Keeps the old files until the configuration, history and directory marker commit.
+class _DataMigration {
+  final _InstallationData installation;
+  late final Directory directory = Directory(
+    p.join(installation.fallback.path, 'data-migration'),
+  );
+  late final File journal = File(p.join(directory.path, 'state.json'));
+
+  _DataMigration(this.installation);
+
+  Map<String, File> _targets(String base) {
+    final destination = base == 'appdata'
+        ? installation.fallback
+        : installation.portable;
+    final config = installation.configIn(destination);
+    return {
+      'config': config,
+      'history': File(p.join(config.parent.path, 'usage_history.json')),
+      'location': installation.location,
+    };
+  }
+
+  Future<void> recover() async {
+    final bytes = await _readOptionalBytes(journal);
+    if (bytes != null) {
+      final dynamic state;
+      try {
+        state = jsonDecode(utf8.decode(bytes));
+      } on FormatException {
+        throw FileSystemException('无法读取数据迁移记录，请保留恢复副本后重试', journal.path);
+      }
+      if (state is! Map<String, dynamic> ||
+          !['portable', 'appdata'].contains(state['base']) ||
+          state['committed'] is! bool ||
+          state['files'] is! Map<String, dynamic> ||
+          state['metadata'] is! Map<String, dynamic>) {
+        throw FileSystemException('数据迁移记录格式错误，请保留恢复副本后重试', journal.path);
+      }
+      final targets = _targets(state['base'] as String);
+      final files = state['files'] as Map<String, dynamic>;
+      final metadata = state['metadata'] as Map<String, dynamic>;
+      if (!files.containsKey('location') ||
+          files.keys.any((key) => !targets.containsKey(key)) ||
+          files.values.any((value) => value is! bool)) {
+        throw FileSystemException('数据迁移记录包含未知文件，请保留恢复副本后重试', journal.path);
+      }
+      if (!(state['committed'] as bool)) {
+        // Validate every recovery copy before restoring any destination.
+        final originals = <String, (List<int>?, DateTime?)>{};
+        for (final key in ['history', 'config', 'location']) {
+          if (!files.containsKey(key)) continue;
+          if (files[key] as bool) {
+            final info = metadata[key];
+            if (info is! Map<String, dynamic> ||
+                info['length'] is! int ||
+                info['modified'] is! int) {
+              throw FileSystemException('数据迁移原件记录不完整，请保留恢复副本后重试', journal.path);
+            }
+            final original = await File(p.join(directory.path, '$key.old'))
+                .readAsBytes();
+            if (original.length != info['length']) {
+              throw FileSystemException('数据迁移原件大小不符，请保留恢复副本后重试', journal.path);
+            }
+            final DateTime modified;
+            try {
+              modified = DateTime.fromMicrosecondsSinceEpoch(
+                info['modified'] as int,
+              );
+            } on RangeError {
+              throw FileSystemException('数据迁移原件时间无效，请保留恢复副本后重试', journal.path);
+            }
+            originals[key] = (original, modified);
+          } else {
+            originals[key] = (null, null);
+          }
+        }
+        for (final entry in originals.entries) {
+          final target = targets[entry.key]!;
+          final (original, modified) = entry.value;
+          if (original == null) {
+            await _deleteFileIfPresent(target);
+          } else {
+            await _replaceFile(target, original);
+            await target.setLastModified(modified!);
+          }
+        }
+      }
+      // Retire the recovery record before deleting snapshots so cleanup can resume.
+      await journal.delete();
+    }
+    if (await directory.exists()) await directory.delete(recursive: true);
+  }
+
+  Future<void> commit(
+    Directory base,
+    Map<String, List<int>?> replacements,
+  ) async {
+    final name = base == installation.fallback ? 'appdata' : 'portable';
+    final targets = _targets(name);
+    final existed = <String, bool>{};
+    final metadata = <String, Map<String, int>>{};
+    try {
+      await directory.create(recursive: true);
+      for (final entry in replacements.entries) {
+        final original = await _readOptionalBytes(targets[entry.key]!);
+        existed[entry.key] = original != null;
+        if (original != null) {
+          metadata[entry.key] = {
+            'length': original.length,
+            'modified': (await targets[entry.key]!.lastModified())
+                .microsecondsSinceEpoch,
+          };
+          await File(p.join(directory.path, '${entry.key}.old'))
+              .writeAsBytes(original, flush: true);
+        }
+        if (entry.value != null) {
+          await File(p.join(directory.path, '${entry.key}.new'))
+              .writeAsBytes(entry.value!, flush: true);
+        }
+      }
+      final state = {
+        'base': name,
+        'files': existed,
+        'metadata': metadata,
+        'committed': false,
+      };
+      await _replaceFile(journal, utf8.encode(jsonEncode(state)));
+      for (final entry in replacements.entries) {
+        final replacement = entry.value;
+        if (replacement == null) {
+          await _deleteFileIfPresent(targets[entry.key]!);
+        } else {
+          final prepared = await File(
+            p.join(directory.path, '${entry.key}.new'),
+          ).readAsBytes();
+          await _replaceFile(targets[entry.key]!, prepared);
+        }
+      }
+      state['committed'] = true;
+      await _replaceFile(journal, utf8.encode(jsonEncode(state)));
+    } catch (_) {
+      await recover();
+      rethrow;
+    }
+    await recover();
+  }
+}
+
 class StorageService {
   static final _deviceInitializations = <String, Future<String>>{};
+  static final _installationInitializations = <String, Future<void>>{};
   final File file;
   final File _deviceFile;
   final _config = StoredJson<AppConfig>();
@@ -379,28 +682,66 @@ class StorageService {
     Future<Directory> Function()? legacyDirectoryProvider,
     File? deviceFile,
     void Function(Directory)? writeProbe,
-  }) async {
+  }) {
     final installation = _InstallationData(executablePath, appDataPath);
-    final baseDir = installation.preferredBase(writeProbe);
-    final targetFile = installation.configIn(baseDir);
-    await targetFile.parent.create(recursive: true);
-    final storage = StorageService(
-      targetFile,
-      deviceFile: deviceFile ?? _defaultMachineDeviceFile(targetFile.parent),
+    final key = p.canonicalize(installation.fallback.path);
+    final previousInitialization =
+        _installationInitializations[key] ?? Future.value();
+    final initializing = previousInitialization.then((_) async {
+      final lock = File('${installation.location.path}.lock');
+      await lock.parent.create(recursive: true);
+      final handle = await lock.open(mode: FileMode.append);
+      try {
+        await handle.lock(FileLock.blockingExclusive);
+        final migration = _DataMigration(installation);
+        await migration.recover();
+        final baseDir = installation.preferredBase(writeProbe);
+        final targetFile = installation.configIn(baseDir);
+        await targetFile.parent.create(recursive: true);
+        final storage = StorageService(
+          targetFile,
+          deviceFile:
+              deviceFile ?? _defaultMachineDeviceFile(targetFile.parent),
+        );
+        final previous = installation.previous;
+        var imported = false;
+        if (previous != null && previous != baseDir) {
+          imported = await storage._importData(
+            installation.configIn(previous),
+            migration,
+            baseDir,
+          );
+        } else if (previous == null && installation.recorded == null) {
+          imported = await storage._importLegacy(
+            installation,
+            legacyDirectoryProvider,
+            migration,
+            baseDir,
+          );
+        }
+        if (!imported) await installation.remember(baseDir);
+        return storage;
+      } finally {
+        await handle.close();
+      }
+    });
+    final completed = initializing.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
     );
-    final previous = installation.previous;
-    if (previous != null && previous != baseDir) {
-      await storage._importData(installation.configIn(previous));
-    } else if (previous == null && installation.recorded == null) {
-      await storage._importLegacy(installation, legacyDirectoryProvider);
-    }
-    await installation.remember(baseDir);
-    return storage;
+    _installationInitializations[key] = completed;
+    return initializing.whenComplete(() {
+      if (identical(_installationInitializations[key], completed)) {
+        _installationInitializations.remove(key);
+      }
+    });
   }
 
-  Future<void> _importLegacy(
+  Future<bool> _importLegacy(
     _InstallationData installation,
     Future<Directory> Function()? legacyDirectoryProvider,
+    _DataMigration migration,
+    Directory baseDir,
   ) async {
     var source = installation.configIn(installation.shared);
     if (!await source.exists()) {
@@ -409,31 +750,67 @@ class StorageService {
             await (legacyDirectoryProvider ?? getApplicationSupportDirectory)();
         source = File(p.join(support.path, 'config.json'));
       } on Exception {
-        return;
+        return false;
       }
     }
-    if (!await source.exists()) return;
+    if (!await source.exists()) return false;
     final owner = File(p.join(installation.shared.path, 'legacy-config-owner'));
     if (await _claimLegacyConfiguration(owner, installation.id)) {
-      await _importData(source, legacy: true);
+      return _importData(source, migration, baseDir, legacy: true);
     }
+    return false;
   }
 
-  Future<void> _importData(File source, {bool legacy = false}) async {
-    final hasConfig = await source.exists();
-    if (!hasConfig && await file.exists()) {
+  Future<List<int>?> _validatedBytes(
+    File source,
+    void Function(Map<String, dynamic>) decode,
+  ) async {
+    final bytes = await _readOptionalBytes(source);
+    if (bytes == null) return null;
+    try {
+      final json = jsonDecode(utf8.decode(bytes));
+      if (json is! Map<String, dynamic>) {
+        throw const FormatException('数据根节点必须为对象');
+      }
+      decode(json);
+    } on FormatException catch (error) {
+      final backup = await backupStoredJson(source, bytes);
+      throw FileSystemException('$error。原始数据已备份到 ${backup.path}', source.path);
+    } on TypeError catch (error) {
+      final backup = await backupStoredJson(source, bytes);
+      throw FileSystemException('$error。原始数据已备份到 ${backup.path}', source.path);
+    }
+    return bytes;
+  }
+
+  Future<bool> _importData(
+    File source,
+    _DataMigration migration,
+    Directory baseDir, {
+    bool legacy = false,
+  }) async {
+    final config = await _validatedBytes(
+      source,
+      (json) => AppConfig.fromJson(json, strict: true),
+    );
+    if (config == null && await file.exists()) {
       throw FileSystemException('上次使用的配置已丢失，已暂停切换到旧副本', source.path);
     }
     final sourceHistory = File(
       p.join(source.parent.path, 'usage_history.json'),
     );
-    if (await sourceHistory.exists() &&
-        (!legacy || !await usageHistoryFile.exists())) {
-      await _replaceFile(usageHistoryFile, await sourceHistory.readAsBytes());
+    final history = await _validatedBytes(sourceHistory, UsageHistory.fromJson);
+    final replacements = <String, List<int>?>{};
+    if (!legacy || (history != null && !await usageHistoryFile.exists())) {
+      replacements['history'] = history;
     }
-    if (hasConfig) {
-      await _replaceFile(file, await source.readAsBytes());
-    }
+    if (config != null) replacements['config'] = config;
+    final location = baseDir == migration.installation.fallback
+        ? 'appdata'
+        : 'portable';
+    replacements['location'] = utf8.encode(location);
+    await migration.commit(baseDir, replacements);
+    return true;
   }
 
   static Future<bool> _claimLegacyConfiguration(
@@ -503,7 +880,12 @@ class StorageService {
   }
 
   Future<AppConfig> load() async =>
-      await _config.read(file, AppConfig.fromJson) ?? AppConfig();
+      await _config.read(
+        file,
+        AppConfig.fromJson,
+        validate: (json) => AppConfig.fromJson(json, strict: true),
+      ) ??
+      AppConfig();
 
   void checkRead() => _config.checkRead();
 

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 /// 配置和统计共用读写保护。已入队的保存先完成，读取期间及失败后暂停新的保存。
@@ -14,11 +15,23 @@ class StoredJson<T> {
     if (error != null) throw error;
   }
 
-  Future<T?> read(File file, T Function(Map<String, dynamic>) decode) {
-    return _reading ??= _load(file, decode).whenComplete(() => _reading = null);
+  Future<T?> read(
+    File file,
+    T Function(Map<String, dynamic>) decode, {
+    void Function(Map<String, dynamic>)? validate,
+  }) {
+    return _reading ??= _load(
+      file,
+      decode,
+      validate,
+    ).whenComplete(() => _reading = null);
   }
 
-  Future<T?> _load(File file, T Function(Map<String, dynamic>) decode) async {
+  Future<T?> _load(
+    File file,
+    T Function(Map<String, dynamic>) decode,
+    void Function(Map<String, dynamic>)? validate,
+  ) async {
     _writeBlock = FileSystemException('数据尚未成功读取，已暂停写入', file.path);
     await _writes;
     final List<int> bytes;
@@ -29,24 +42,29 @@ class StoredJson<T> {
       return null;
     }
 
+    T? preview;
+    Object? parseError;
     try {
-      final json = jsonDecode(utf8.decode(bytes));
-      final data = decode(json as Map<String, dynamic>);
+      final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      preview = decode(json);
+      validate?.call(json);
       _writeBlock = null;
-      return data;
-    } on FormatException {
+      return preview;
+    } on FormatException catch (error) {
       // UTF-8、JSON 语法或顶层结构错误。
-    } on TypeError {
+      parseError = error;
+    } on TypeError catch (error) {
       // 已知字段的类型不匹配。
+      parseError = error;
     }
 
-    final backup = await _backup(file, bytes);
+    final backup = await backupStoredJson(file, bytes);
     _writeBlock = FileSystemException(
-      '数据格式错误，请修复原文件后重试。原始数据已备份到 ${backup.path}',
+      '数据格式错误，请修复原文件后重试。$parseError。原始数据已备份到 ${backup.path}',
       file.path,
     );
     // 兼容直接读取时的默认值。启动及保存必须先通过 checkRead。
-    return null;
+    return preview;
   }
 
   Future<void> write(Future<void> Function() save) async {
@@ -57,17 +75,55 @@ class StoredJson<T> {
   }
 }
 
-Future<File> _backup(File file, List<int> bytes) async {
-  var backup = File('${file.path}.bak');
-  if (await backup.exists()) {
-    final previous = await backup.readAsBytes();
-    if (previous.length == bytes.length &&
-        bytes.asMap().entries.every((e) => previous[e.key] == e.value)) {
-      return backup;
-    }
-    backup = File('${file.path}.${const Uuid().v4()}.bak');
+final _backupTasks = <String, Future<void>>{};
+
+Future<File> backupStoredJson(File file, List<int> bytes) async {
+  final key = p.canonicalize(file.path);
+  final previous = _backupTasks[key] ?? Future<void>.value();
+  final saving = previous.then((_) => _saveBackup(file, bytes));
+  final completed = saving.then<void>((_) {}).catchError((_) {});
+  _backupTasks[key] = completed;
+  try {
+    return await saving;
+  } finally {
+    if (identical(_backupTasks[key], completed)) _backupTasks.remove(key);
   }
+}
+
+Future<File> _saveBackup(File file, List<int> bytes) async {
+  final baseBackup = File('${file.path}.bak');
+  final sourceName = p.basename(file.path);
+  final prefix =
+      '${Platform.isWindows ? sourceName.toLowerCase() : sourceName}.';
+  await for (final entry in file.parent.list()) {
+    if (entry is! File) continue;
+    final entryName = p.basename(entry.path);
+    final name = Platform.isWindows ? entryName.toLowerCase() : entryName;
+    if (!name.startsWith(prefix) || !name.endsWith('.bak')) continue;
+    final previous = await entry.readAsBytes();
+    if (_sameBytes(previous, bytes)) return entry;
+  }
+  final backup = await baseBackup.exists()
+      ? File('${file.path}.${const Uuid().v4()}.bak')
+      : baseBackup;
   await backup.create(exclusive: true);
-  await backup.writeAsBytes(bytes, flush: true);
+  try {
+    await backup.writeAsBytes(bytes, flush: true);
+  } on FileSystemException {
+    try {
+      await backup.delete();
+    } on FileSystemException {
+      // 后续读取只复用字节完整的备份。
+    }
+    rethrow;
+  }
   return backup;
+}
+
+bool _sameBytes(List<int> first, List<int> second) {
+  if (first.length != second.length) return false;
+  for (var index = 0; index < first.length; index++) {
+    if (first[index] != second[index]) return false;
+  }
+  return true;
 }
