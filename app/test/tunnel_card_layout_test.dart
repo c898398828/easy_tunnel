@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -29,6 +30,46 @@ TunnelProvider _provider() => TunnelProvider(
       docker: _DockerStub(),
     );
 
+class _CardProvider extends TunnelProvider {
+  bool queued = false;
+  bool paused = false;
+  bool snapshot = false;
+  bool pendingConfiguration = false;
+  int? runtimePort;
+  bool stopped = false;
+
+  _CardProvider()
+      : super(
+          storage: _FakeStorage(),
+          deps: DependencyService(Directory.systemTemp),
+          portMonitor: _PortMonitorStub(),
+          docker: _DockerStub(),
+        );
+
+  @override
+  bool isQuickTunnelQueued(String id) => queued;
+
+  @override
+  bool get quickQueuePaused => paused;
+
+  @override
+  bool get hasCurrentCloudflareSnapshot => snapshot;
+
+  @override
+  bool hasPendingTunnelConfiguration(TunnelModel tunnel) => pendingConfiguration;
+
+  @override
+  int activeTargetPort(TunnelModel tunnel) => runtimePort ?? tunnel.targetPort;
+
+  @override
+  Future<bool> stopTunnel(String id) async {
+    stopped = true;
+    queued = false;
+    notifyListeners();
+    return true;
+  }
+}
+
 class _PortMonitorStub extends PortMonitorService {
   _PortMonitorStub()
       : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
@@ -42,11 +83,13 @@ Future<void> _pumpCard(
   WidgetTester tester,
   TunnelModel tunnel, {
   double width = 620,
+  TunnelProvider? provider,
 }) async {
-  final provider = _provider();
+  final cardProvider = provider ?? _provider();
+  addTearDown(cardProvider.dispose);
   await tester.pumpWidget(
     ChangeNotifierProvider<TunnelProvider>.value(
-      value: provider,
+      value: cardProvider,
       child: MaterialApp(
         home: Scaffold(
           body: Center(
@@ -138,6 +181,98 @@ void main() {
     );
     await _pumpCard(tester, dedicated, width: 520);
     expect(tester.takeException(), isNull);
+    expect(find.text('待核对'), findsOneWidget);
+  });
+
+  testWidgets('运行中的待生效配置显示并复制实际端口与公网地址', (tester) async {
+    final provider = _CardProvider()
+      ..runtimePort = 3000
+      ..pendingConfiguration = true;
+    final tunnel = TunnelModel(
+      id: 'pending-config',
+      name: 'pending-config',
+      targetPort: 4000,
+      status: TunnelStatus.running,
+      publicUrl: 'https://active.example.com',
+    );
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+    await _pumpCard(tester, tunnel, provider: provider);
+    expect(find.text('127.0.0.1:3000'), findsOneWidget);
+    expect(find.text('127.0.0.1:4000'), findsNothing);
+    expect(find.text('修改待生效，下次启动使用已保存的配置'), findsOneWidget);
+    expect(find.text('https://active.example.com'), findsOneWidget);
+    tester.widget<PopupMenuButton<String>>(find.byType(PopupMenuButton<String>))
+        .onSelected!('copy_port');
+    await tester.pump();
+    expect(copied, '127.0.0.1:3000');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('已暂停的 Quick 队列保留取消入口', (tester) async {
+    final provider = _CardProvider()
+      ..queued = true
+      ..paused = true;
+    final tunnel = TunnelModel(
+      id: 'queued-error',
+      name: 'queued-error',
+      targetPort: 8787,
+      status: TunnelStatus.error,
+    );
+    expect(tunnel.isQueued, isFalse);
+    await _pumpCard(tester, tunnel, provider: provider);
+    expect(find.text('排队已暂停'), findsOneWidget);
+    expect(find.text('取消排队'), findsOneWidget);
+    expect(find.text('启动'), findsNothing);
+    await tester.tap(find.text('取消排队'));
+    await tester.pump();
+    expect(provider.stopped, isTrue);
+    expect(find.text('启动'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('绑定标识使用当前账号的完整同步快照', (tester) async {
+    final tunnel = TunnelModel(
+      id: 'account-bound',
+      name: 'account-bound',
+      targetPort: 8787,
+      provider: 'cloudflare',
+      mode: 'custom',
+      token: 'test-tunnel-token',
+      cloudflareTunnelId: 'tunnel-a',
+      cloudflareAccountId: 'account-a',
+      managedByApp: true,
+    );
+    final unverified = _CardProvider();
+    unverified.settings.cloudflareAccountId = 'account-a';
+    await _pumpCard(tester, tunnel, provider: unverified);
+    expect(find.text('待核对'), findsOneWidget);
+    expect(find.text('独立托管'), findsNothing);
+
+    final verified = _CardProvider()..snapshot = true;
+    verified.settings.cloudflareAccountId = 'account-a';
+    await _pumpCard(tester, tunnel, provider: verified);
     expect(find.text('独立托管'), findsOneWidget);
+
+    final other = _CardProvider()..snapshot = true;
+    other.settings.cloudflareAccountId = 'account-b';
+    await _pumpCard(tester, tunnel, provider: other);
+    expect(find.text('属于其他账号'), findsOneWidget);
+    expect(find.text('独立托管'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

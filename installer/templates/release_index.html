@@ -890,7 +890,7 @@
                       <span class="m-panel-title">版本与软件更新</span>
                       <button type="button" class="m-action-btn" id="mock-check-btn" onclick="mockCheckUpdate()">检查更新</button>
                     </div>
-                    <div class="m-kv"><span>当前版本</span><b class="mono">v__VERSION__</b></div>
+                    <div class="m-kv"><span>当前版本</span><b class="mono">v__VERSION__ (Build __BUILD_NUMBER__)</b></div>
                     <div class="m-kv"><span>更新状态</span><b id="mock-update-status" style="color:var(--w-gold);">演示 · 发现可用更新</b></div>
                     <div class="m-kv">
                       <span>更新频道</span>
@@ -1146,9 +1146,9 @@
             </div>
 
             <div class="release-actions" id="api">
-              <button type="button" class="release-link-btn mono" onclick="openSheet('latest')">/__PREFIX__latest.json</button>
+              <button type="button" class="release-link-btn mono" onclick="openSheet('latest')">/__MANIFEST_KEY__</button>
               <button type="button" class="release-link-btn mono" onclick="openSheet('sums')">SHA256SUMS.txt</button>
-              <button type="button" class="release-link-btn mono" onclick="probeR2()">/__PREFIX__health.txt</button>
+              <button type="button" class="release-link-btn mono" onclick="probeR2()">/__HEALTH_KEY__</button>
               <a class="release-link-btn" href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">完整更新说明 ↗</a>
             </div>
           </aside>
@@ -1168,7 +1168,7 @@
         <div class="dep-card reveal">
           <div class="dep-head">
             <span class="dep-title" id="dep-box-title">引擎依赖文件（放入数据目录 <code class="mono">bin/</code> 自动识别）</span>
-            <button type="button" class="mini-btn mono" onclick="copyInline('SHA256SUMS.txt', this, 'bin/SHA256SUMS.txt')">bin/SHA256SUMS.txt</button>
+            <button type="button" id="dependency-sums-btn" class="mini-btn mono" onclick="copyInline(DATA.dependencySumsUrl, this, '依赖校验文件')">SHA256SUMS.txt</button>
           </div>
           <div id="dep-content">__DEPENDENCIES__</div>
           <p id="dep-note" class="dep-note">客户端首次启动时会优先从本域名下载 cloudflared / ngrok；下载失败会自动尝试官方源。离线环境可提前把两个 exe 放到程序的 bin 目录。</p>
@@ -1217,7 +1217,7 @@
         </div>
         <div class="footer-links">
           <a href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">版本说明</a>
-          <a href="/__PREFIX__latest.json" target="_blank" rel="noopener noreferrer">latest.json</a>
+          <a href="__MANIFEST_URL__" target="_blank" rel="noopener noreferrer">latest.json</a>
           <a href="https://github.com/c898398828/easy_tunnel" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a href="https://github.com/c898398828/easy_tunnel/releases" target="_blank" rel="noopener noreferrer">Releases</a>
         </div>
@@ -1229,7 +1229,7 @@
   <div id="sheet-mask" class="sheet-mask" role="dialog" aria-modal="true" aria-labelledby="sheet-title" onclick="if(event.target===this)closeSheet()">
     <div class="sheet-box">
       <div class="sheet-head">
-        <strong id="sheet-title" class="mono sheet-title">/__PREFIX__latest.json</strong>
+        <strong id="sheet-title" class="mono sheet-title">/__MANIFEST_KEY__</strong>
         <div class="sheet-actions">
           <a id="sheet-raw-link" class="mini-btn mono" target="_blank" rel="noopener noreferrer">原始文件 ↗</a>
           <button type="button" id="sheet-close-btn" onclick="closeSheet()" class="mini-btn">关闭</button>
@@ -1248,29 +1248,25 @@
       publishedAt: '__PUBLISHED_AT__',
       installerName: '__INSTALLER_NAME__',
       installerSize: '__INSTALLER_SIZE__',
+      installerBytes: __INSTALLER_BYTES__,
       installerSha: '__INSTALLER_SHA256__',
-      r2Url: '__INSTALLER_URL__',
-      ghUrl: '__GITHUB_URL__',
-      changelogUrl: '__CHANGELOG_URL__',
-      baseUrl: '__BASE_URL__'
+      r2Url: __INSTALLER_URL_JSON__,
+      ghUrl: __GITHUB_URL_JSON__,
+      changelogUrl: __CHANGELOG_URL_JSON__,
+      baseUrl: __BASE_URL_JSON__,
+      manifestUrl: __MANIFEST_URL_JSON__,
+      healthUrl: __HEALTH_URL_JSON__,
+      releaseSumsUrl: __RELEASE_SUMS_URL_JSON__,
+      dependencySumsUrl: __DEPENDENCY_SUMS_URL_JSON__,
+      dependencies: __DEPENDENCIES_JSON__
     };
 
     const PS_VERIFY_CMD = 'Get-FileHash .\\' + DATA.installerName + ' -Algorithm SHA256';
 
-    function resolveRelative(relPath, fallbackBase) {
-      if (location.protocol === 'file:') {
-        return new URL(relPath, fallbackBase).href;
-      }
-      return new URL(relPath, location.href).href;
-    }
-
     const URLS = {
-      manifest: resolveRelative('/__PREFIX__latest.json', DATA.baseUrl),
-      health: resolveRelative('/__PREFIX__health.txt', DATA.baseUrl),
-      sums: (() => {
-        try { return new URL('SHA256SUMS.txt', DATA.r2Url).href; }
-        catch (_) { return `${DATA.baseUrl}/releases/v${DATA.version}/SHA256SUMS.txt`; }
-      })()
+      manifest: DATA.manifestUrl,
+      health: DATA.healthUrl,
+      sums: DATA.releaseSumsUrl
     };
 
     const state = {
@@ -1660,7 +1656,7 @@
         btn.disabled = false;
         state.mockUpdateAvailable = !state.mockUpdateAvailable;
         renderMockUpdate();
-        toast(state.mockUpdateAvailable ? '演示 · 发现可用更新' : '演示 · 当前已是最新版本');
+        toast(state.mockUpdateAvailable ? '演示 · 发现可用更新' : `当前已是最新版本 v${DATA.version}`);
       }, 650);
     }
 
@@ -1754,7 +1750,7 @@
     }
 
     function buildFallbackManifest() {
-      return {
+      const manifest = {
         schemaVersion: 1,
         channel: channelCode(),
         version: DATA.version,
@@ -1764,13 +1760,15 @@
         downloads: {
           'windows-x64': {
             fileName: DATA.installerName,
-            url: activeInstallerUrl(),
-            size: Math.round(parseFloat(DATA.installerSize) * 1048576),
+            url: DATA.r2Url,
+            size: DATA.installerBytes,
             sha256: DATA.installerSha
           }
         },
         mirrors: [DATA.ghUrl]
       };
+      if (Object.keys(DATA.dependencies).length) manifest.dependencies = DATA.dependencies;
+      return manifest;
     }
 
     function openSheet(kind) {
@@ -1779,7 +1777,7 @@
       const rawLink = document.getElementById('sheet-raw-link');
 
       if (kind === 'latest') {
-        title.textContent = '/__PREFIX__latest.json';
+        title.textContent = '/__MANIFEST_KEY__';
         rawLink.href = URLS.manifest;
         openSheetModal();
         pre.textContent = '正在加载 latest.json ...';
@@ -1808,12 +1806,9 @@
       if (!silent && textEl) textEl.textContent = '探测中...';
 
       if (location.protocol === 'file:') {
-        setTimeout(() => {
-          const ms = 24 + Math.floor(Math.random() * 15);
-          if (textEl) textEl.textContent = `R2 · ${ms}ms`;
-          if (dotEl) dotEl.className = 'dot';
-          if (!silent) toast(`R2 节点连接正常 (${ms}ms)`);
-        }, 280);
+        if (textEl) textEl.textContent = 'R2 · 待验证';
+        if (dotEl) dotEl.style.background = 'var(--ink-3)';
+        if (!silent) toast('请在发布站点核对当前渠道的健康状态');
         return;
       }
 
@@ -1821,8 +1816,16 @@
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       fetch(URLS.health, { cache: 'no-store', signal: controller.signal })
-        .then(response => {
-          if (!response.ok) throw new Error('Health check failed');
+        .then(res => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.text();
+        })
+        .then(text => {
+          if (!text.includes('EasyTunnel OK') ||
+              !text.includes(`version=${DATA.version}`) ||
+              !text.includes(`channel=${channelCode()}`)) {
+            throw new Error('Release health metadata mismatch');
+          }
           clearTimeout(timer);
           const ms = Math.max(1, Math.round(performance.now() - start));
           if (textEl) textEl.textContent = `R2 · ${ms}ms`;
@@ -1848,6 +1851,8 @@
     }
 
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+    const dependencySumsButton = document.getElementById('dependency-sums-btn');
+    if (dependencySumsButton && !DATA.dependencySumsUrl) dependencySumsButton.style.display = 'none';
     applyThemeMode(currentThemeMode());
     initScrollHeader();
     initReveal();

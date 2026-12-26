@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+
 import 'package:path/path.dart' as path;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:easy_tunnel/models/tunnel_model.dart';
@@ -113,13 +114,21 @@ void main() {
       await file.writeAsString(original);
       await service.load();
       expect(service.checkRead, throwsA(isA<FileSystemException>()));
-      await expectLater(service.save(AppConfig()), throwsA(isA<FileSystemException>()));
+      await expectLater(
+        service.save(AppConfig()),
+        throwsA(isA<FileSystemException>()),
+      );
       expect(await file.readAsString(), original);
     }
     expect(await File('${file.path}.bak').readAsString(), '[]');
-    final backups = await tmp.list().where((entry) => entry.path.endsWith('.bak')).toList();
-    expect(await Future.wait(backups.whereType<File>().map((f) => f.readAsString())),
-        unorderedEquals(['[]', '{"settings":[]}', '{"tunnels":null}']));
+    final backups = await tmp
+        .list()
+        .where((entry) => entry.path.endsWith('.bak'))
+        .toList();
+    expect(
+      await Future.wait(backups.whereType<File>().map((f) => f.readAsString())),
+      unorderedEquals(['[]', '{"settings":[]}', '{"tunnels":null}']),
+    );
 
     await file.writeAsString('{}');
     final config = await service.load();
@@ -136,7 +145,10 @@ void main() {
     await occupied.delete();
     const original = '{"settings":{"detailedLogs":true}}';
     await file.writeAsString(original);
-    await expectLater(service.save(AppConfig()), throwsA(isA<FileSystemException>()));
+    await expectLater(
+      service.save(AppConfig()),
+      throwsA(isA<FileSystemException>()),
+    );
     expect(await file.readAsString(), original);
     expect(await File('${file.path}.bak').exists(), isFalse);
     final config = await service.load();
@@ -153,7 +165,10 @@ void main() {
     final service = StorageService(file);
     await expectLater(service.load(), throwsA(isA<FileSystemException>()));
     await occupied.delete();
-    await expectLater(service.save(AppConfig()), throwsA(isA<FileSystemException>()));
+    await expectLater(
+      service.save(AppConfig()),
+      throwsA(isA<FileSystemException>()),
+    );
     expect(await file.readAsBytes(), [0xff, 0xfe]);
     await service.load();
     expect(await File('${file.path}.bak').readAsBytes(), [0xff, 0xfe]);
@@ -303,7 +318,10 @@ void main() {
 
   test('loadOrCreateDeviceId 在指定设备文件上持久化稳定 UUID', () async {
     final deviceFile = File('${tmp.path}/device.json');
-    final svc = StorageService(File('${tmp.path}/config.json'), deviceFile: deviceFile);
+    final svc = StorageService(
+      File('${tmp.path}/config.json'),
+      deviceFile: deviceFile,
+    );
     final id1 = await svc.loadOrCreateDeviceId();
     final id2 = await svc.loadOrCreateDeviceId();
     expect(id1, isNotEmpty);
@@ -320,21 +338,19 @@ void main() {
   Future<StorageService> installationStorage(
     String executablePath, {
     bool writable = false,
-  }) =>
-      StorageService.createForInstallation(
-        executablePath: executablePath,
-        appDataPath: path.join(tmp.path, 'appdata'),
-        legacyDirectoryProvider: () async => Directory(
-          path.join(tmp.path, 'legacy'),
-        ),
-        deviceFile: File(path.join(tmp.path, 'machine', 'device.json')),
-        writeProbe: writable
-            ? null
-            : (directory) => throw FileSystemException(
-                  'Simulated access denied',
-                  directory.path,
-                ),
-      );
+  }) => StorageService.createForInstallation(
+    executablePath: executablePath,
+    appDataPath: path.join(tmp.path, 'appdata'),
+    legacyDirectoryProvider: () async =>
+        Directory(path.join(tmp.path, 'legacy')),
+    deviceFile: File(path.join(tmp.path, 'machine', 'device.json')),
+    writeProbe: writable
+        ? null
+        : (directory) => throw FileSystemException(
+            'Simulated access denied',
+            directory.path,
+          ),
+  );
 
   test('恢复安装目录写权限后沿用回退配置和统计，已清除的旧凭据不复活', () async {
     final legacy = StorageService(
@@ -455,7 +471,7 @@ void main() {
     });
   }
 
-  test('成功迁移后删除本安装的配置也不再导入旧凭据', () async {
+  test('成功迁移后配置丢失会阻止读取并保留旧凭据', () async {
     await StorageService(File(path.join(tmp.path, 'legacy', 'config.json')))
         .save(AppConfig(settings: AppSettings(ngrokToken: 'old-token')));
     final executable = await installationExecutable('first');
@@ -464,7 +480,7 @@ void main() {
     await imported.save(AppConfig());
     await imported.file.delete();
     final reopened = await installationStorage(executable, writable: true);
-    expect((await reopened.load()).settings.ngrokToken, isEmpty);
+    await expectLater(reopened.load(), throwsA(isA<FileSystemException>()));
     expect(await reopened.file.exists(), isFalse);
   });
 
@@ -611,21 +627,27 @@ void main() {
     final first = await installationStorage(
       await installationExecutable('first'),
     );
-    await first.save(AppConfig(settings: AppSettings(ngrokToken: 'first-token')));
+    await first.save(
+      AppConfig(settings: AppSettings(ngrokToken: 'first-token')),
+    );
     final second = await installationStorage(
       await installationExecutable('second'),
     );
 
     expect(second.file.path, isNot(first.file.path));
     expect((await second.load()).settings.ngrokToken, isEmpty);
-    await second.save(AppConfig(settings: AppSettings(ngrokToken: 'second-token')));
+    await second.save(
+      AppConfig(settings: AppSettings(ngrokToken: 'second-token')),
+    );
     expect((await first.load()).settings.ngrokToken, 'first-token');
   });
 
   test('不可写安装目录重新打开时保留自己的配置和机器设备标识', () async {
     final executablePath = await installationExecutable('first');
     final first = await installationStorage(executablePath);
-    await first.save(AppConfig(settings: AppSettings(ngrokToken: 'first-token')));
+    await first.save(
+      AppConfig(settings: AppSettings(ngrokToken: 'first-token')),
+    );
     final deviceId = await first.loadOrCreateDeviceId();
     final reopened = await installationStorage(executablePath);
     final other = await installationStorage(
@@ -670,19 +692,20 @@ void main() {
     );
 
     expect(equivalent.file.path, first.file.path);
-    expect(path.basename(first.file.parent.parent.parent.path), 'installations');
+    expect(
+      path.basename(first.file.parent.parent.parent.path),
+      'installations',
+    );
   });
 
   test('可写安装继续使用便携配置，不覆盖已有凭据', () async {
     final portable = Directory(path.join(tmp.path, 'portable'));
     await portable.create(recursive: true);
     final existing = File(path.join(portable.path, 'data', 'config.json'));
-    await StorageService(existing).save(
-      AppConfig(settings: AppSettings(ngrokToken: 'portable-token')),
-    );
-    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json'))).save(
-      AppConfig(settings: AppSettings(ngrokToken: 'legacy-token')),
-    );
+    await StorageService(existing)
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'portable-token')));
+    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json')))
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'legacy-token')));
     final storage = await installationStorage(
       path.join(portable.path, 'easy_tunnel.exe'),
       writable: true,
@@ -696,9 +719,8 @@ void main() {
     final legacyFile = File(
       path.join(tmp.path, 'appdata', 'EasyTunnel', 'data', 'config.json'),
     );
-    await StorageService(legacyFile).save(
-      AppConfig(settings: AppSettings(ngrokToken: 'fallback-token')),
-    );
+    await StorageService(legacyFile)
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'fallback-token')));
     final oldHistory = File(
       path.join(legacyFile.parent.path, 'usage_history.json'),
     );
@@ -745,9 +767,8 @@ void main() {
   });
 
   test('两个安装并发迁移共享配置时仅一个取得凭据', () async {
-    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json'))).save(
-      AppConfig(settings: AppSettings(ngrokToken: 'legacy-token')),
-    );
+    await StorageService(File(path.join(tmp.path, 'legacy', 'config.json')))
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'legacy-token')));
     final firstExecutable = await installationExecutable('first');
     final secondExecutable = await installationExecutable('second');
     final installations = await Future.wait([
@@ -758,7 +779,10 @@ void main() {
       installations.map((storage) => storage.load()),
     );
 
-    expect(installations.map((storage) => storage.file.path).toSet(), hasLength(2));
+    expect(
+      installations.map((storage) => storage.file.path).toSet(),
+      hasLength(2),
+    );
     expect(
       configurations.where(
         (config) => config.settings.ngrokToken == 'legacy-token',
@@ -783,17 +807,20 @@ void main() {
       );
 
       expect(preferred.path, directory.path);
-      expect(await FileSystemEntity.type(existingPath),
-          asDirectory ? FileSystemEntityType.directory : FileSystemEntityType.file);
+      expect(
+        await FileSystemEntity.type(existingPath),
+        asDirectory
+            ? FileSystemEntityType.directory
+            : FileSystemEntityType.file,
+      );
       expect(await directory.list().length, 1);
     }
   });
 
   test('迁移归属未完整写入时保守跳过，不更改共享凭据或归属', () async {
     final legacyFile = File(path.join(tmp.path, 'legacy', 'config.json'));
-    await StorageService(legacyFile).save(
-      AppConfig(settings: AppSettings(ngrokToken: 'legacy-token')),
-    );
+    await StorageService(legacyFile)
+        .save(AppConfig(settings: AppSettings(ngrokToken: 'legacy-token')));
     final ownerFile = File(
       path.join(tmp.path, 'appdata', 'EasyTunnel', 'legacy-config-owner'),
     );
@@ -806,8 +833,10 @@ void main() {
       expect((await storage.load()).settings.ngrokToken, isEmpty);
       expect(await storage.file.exists(), isFalse);
       expect(await ownerFile.readAsString(), owner);
-      expect((await StorageService(legacyFile).load()).settings.ngrokToken,
-          'legacy-token');
+      expect(
+        (await StorageService(legacyFile).load()).settings.ngrokToken,
+        'legacy-token',
+      );
     }
   });
 }

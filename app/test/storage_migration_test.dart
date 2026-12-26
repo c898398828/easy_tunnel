@@ -6,6 +6,7 @@ import 'package:easy_tunnel/services/storage_service.dart';
 import 'package:easy_tunnel/services/usage_history_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
+import 'package:crypto/crypto.dart';
 
 void main() {
   late Directory temporary;
@@ -72,23 +73,37 @@ void main() {
       'location': marker,
     };
     final files = <String, bool>{};
-    final metadata = <String, Map<String, int>>{};
+    final metadata = <String, Map<String, dynamic>>{};
+    final replacements = {
+      'history': utf8.encode(portableHistory),
+      'config': utf8.encode(portableConfig),
+      'location': utf8.encode('appdata'),
+    };
     for (final entry in originals.entries) {
       final exists = await entry.value.exists();
       files[entry.key] = exists;
+      final bytes = exists ? await entry.value.readAsBytes() : null;
+      metadata[entry.key] = {
+        'length': bytes?.length ?? 0,
+        'modified': exists
+            ? (await entry.value.lastModified()).microsecondsSinceEpoch
+            : null,
+        'sha256': bytes == null ? null : sha256.convert(bytes).toString(),
+        'newSha256': sha256.convert(replacements[entry.key]!).toString(),
+      };
       if (exists) {
-        final bytes = await entry.value.readAsBytes();
-        metadata[entry.key] = {
-          'length': bytes.length,
-          'modified': (await entry.value.lastModified()).microsecondsSinceEpoch,
-        };
         await File(path.join(staging.path, '${entry.key}.old'))
-            .writeAsBytes(bytes, flush: true);
+            .writeAsBytes(bytes!, flush: true);
       }
+      await File(path.join(staging.path, '${entry.key}.new'))
+          .writeAsBytes(replacements[entry.key]!, flush: true);
     }
     final journal = File(path.join(staging.path, 'state.json'));
     await journal.writeAsString(
       jsonEncode({
+        'version': 2,
+        'id': '00000000-0000-4000-8000-000000000001',
+        'phase': committed ? 'committed' : 'prepared',
         'base': 'appdata',
         'files': files,
         'metadata': metadata,
@@ -186,7 +201,7 @@ void main() {
     expect(await journal.parent.exists(), isFalse);
   });
 
-  test('恢复记录已退役时重启可清理剩余副本', () async {
+  test('回滚状态已提交时重启可清理剩余副本', () async {
     final journal = await prepareInterruptedMigration();
     final state =
         jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
@@ -205,7 +220,8 @@ void main() {
         ),
       );
     }
-    await journal.delete();
+    state['phase'] = 'rolled_back';
+    await journal.writeAsString(jsonEncode(state));
     await File(path.join(journal.parent.path, 'history.old')).delete();
     final reopened = await reopen(writable: true);
     expect(path.equals(reopened.file.path, portable.file.path), isTrue);
@@ -272,7 +288,7 @@ void main() {
       expect(
         await File(path.join(fallback.path, 'data-migration', 'state.json'))
             .exists(),
-        isTrue,
+        isFalse,
       );
     } finally {
       process.stdin.writeln('release');
@@ -304,6 +320,216 @@ void main() {
     }
     expect(await marker.readAsString(), 'appdata');
   });
+
+  test('等长恢复原件被改写时摘要检查保留两边与日志', () async {
+    final journal = await prepareInterruptedMigration();
+    final original = File(path.join(journal.parent.path, 'config.old'));
+    final corrupted = fallbackConfig.replaceFirst('23002', '23009');
+    expect(utf8.encode(corrupted).length, utf8.encode(fallbackConfig).length);
+    await original.writeAsString(corrupted);
+    await expectLater(
+      reopen(writable: true),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await target.file.readAsString(), portableConfig);
+    expect(await target.usageHistoryFile.readAsString(), portableHistory);
+    expect(await original.readAsString(), corrupted);
+    expect(await journal.exists(), isTrue);
+  });
+
+  test('原件不存在标志与多余原件冲突时在恢复前拒绝', () async {
+    final journal = await prepareInterruptedMigration();
+    final state =
+        jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
+    state['files']['config'] = false;
+    state['metadata']['config']['sha256'] = null;
+    state['metadata']['config']['length'] = 0;
+    state['metadata']['config']['modified'] = null;
+    await journal.writeAsString(jsonEncode(state));
+    await expectLater(
+      reopen(writable: true),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await target.file.readAsString(), portableConfig);
+    expect(
+      await File(path.join(journal.parent.path, 'config.old')).readAsString(),
+      fallbackConfig,
+    );
+    expect(await journal.exists(), isTrue);
+  });
+
+  for (final unexpectedOld in [true, false]) {
+    test('提交后残留原件或准备文件有冲突时保留证据 old=$unexpectedOld', () async {
+      final journal = await prepareInterruptedMigration(committed: true);
+      final state =
+          jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
+      final evidence = File(
+        path.join(
+          journal.parent.path,
+          unexpectedOld ? 'config.old' : 'history.new',
+        ),
+      );
+      if (unexpectedOld) {
+        state['files']['config'] = false;
+        state['metadata']['config']['sha256'] = null;
+        state['metadata']['config']['length'] = 0;
+        state['metadata']['config']['modified'] = null;
+      } else {
+        state['metadata']['history']['newSha256'] = null;
+        await target.usageHistoryFile.delete();
+      }
+      await journal.writeAsString(jsonEncode(state));
+      final bytes = await evidence.readAsBytes();
+      await expectLater(
+        reopen(writable: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await evidence.readAsBytes(), bytes);
+      expect(await journal.exists(), isTrue);
+      expect(await target.file.readAsString(), portableConfig);
+    });
+  }
+
+  Future<void> restoreOriginalTargets(File journal) async {
+    final state =
+        jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
+    for (final entry in {
+      'history': target.usageHistoryFile,
+      'config': target.file,
+      'location': marker,
+    }.entries) {
+      await entry.value.writeAsBytes(
+        await File(path.join(journal.parent.path, '${entry.key}.old'))
+            .readAsBytes(),
+      );
+      await entry.value.setLastModified(
+        DateTime.fromMicrosecondsSinceEpoch(
+          state['metadata'][entry.key]['modified'] as int,
+        ),
+      );
+    }
+  }
+
+  test('准备中的完整 next 日志在主日志缺失时可恢复旧状态', () async {
+    final journal = await prepareInterruptedMigration();
+    await restoreOriginalTargets(journal);
+    final state =
+        jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
+    state['phase'] = 'preparing';
+    await journal.writeAsString(jsonEncode(state));
+    await journal.rename(path.join(journal.parent.path, 'state.next.json'));
+    final reopened = await reopen(writable: true);
+    expect(path.equals(reopened.file.path, portable.file.path), isTrue);
+    expect(await target.file.readAsString(), fallbackConfig);
+    expect(await marker.readAsString(), 'portable');
+    expect(await journal.parent.exists(), isFalse);
+  });
+
+  test('只有恢复快照而缺失两份日志时保留材料并阻止猜测', () async {
+    final journal = await prepareInterruptedMigration();
+    await journal.delete();
+    await expectLater(
+      reopen(writable: true),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(
+      await File(path.join(journal.parent.path, 'config.old')).readAsString(),
+      fallbackConfig,
+    );
+    expect(await target.file.readAsString(), portableConfig);
+  });
+
+  for (final committed in [true, false]) {
+    test('另一事务的 next 日志在恢复写入前被拒绝 committed=$committed', () async {
+      final journal = await prepareInterruptedMigration(committed: committed);
+      final pending =
+          jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
+      pending['id'] = '00000000-0000-4000-8000-000000000002';
+      final next = File(path.join(journal.parent.path, 'state.next.json'));
+      await next.writeAsString(jsonEncode(pending));
+      final original = await journal.readAsBytes();
+      await expectLater(
+        reopen(writable: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await journal.readAsBytes(), original);
+      expect(await next.exists(), isTrue);
+      expect(await target.file.readAsString(), portableConfig);
+      expect(await target.usageHistoryFile.readAsString(), portableHistory);
+    });
+  }
+
+  test('旧版提交日志的残留原件截断时保留全部材料', () async {
+    final journal = await prepareInterruptedMigration(committed: true);
+    final state =
+        jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
+    state.remove('version');
+    state.remove('id');
+    state.remove('phase');
+    await journal.writeAsString(jsonEncode(state));
+    final original = File(path.join(journal.parent.path, 'config.old'));
+    await original.writeAsString('truncated');
+    await expectLater(
+      reopen(writable: true),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await original.readAsString(), 'truncated');
+    expect(await journal.exists(), isTrue);
+    expect(await target.file.readAsString(), portableConfig);
+  });
+
+  for (final changedTime in [false, true]) {
+    test('旧日志只在目标原件和时间均一致时自动收尾 changed=$changedTime', () async {
+      final journal = await prepareInterruptedMigration();
+      await restoreOriginalTargets(journal);
+      final state =
+          jsonDecode(await journal.readAsString()) as Map<String, dynamic>;
+      state.remove('version');
+      state.remove('id');
+      state.remove('phase');
+      await journal.writeAsString(jsonEncode(state));
+      if (changedTime) {
+        await target.file.setLastModified(DateTime.utc(2022));
+        await expectLater(
+          reopen(writable: true),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await journal.exists(), isTrue);
+        expect((await target.file.lastModified()).toUtc(), DateTime.utc(2022));
+      } else {
+        final reopened = await reopen(writable: true);
+        expect(path.equals(reopened.file.path, portable.file.path), isTrue);
+        expect(await journal.parent.exists(), isFalse);
+      }
+    });
+  }
+
+  test('Windows 数据目录联接越界时保留外部数据并停止初始化', () async {
+    final outside = await Directory(path.join(temporary.path, 'outside'))
+        .create();
+    final evidence = File(path.join(outside.path, 'config.json'));
+    await evidence.writeAsString('external-user-data');
+    await portable.file.delete();
+    await portable.usageHistoryFile.delete();
+    await portable.file.parent.delete();
+    final directoryPath = portable.file.parent.path;
+    final result = await Process.run('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      'New-Item -ItemType Junction -Path \u0027${directoryPath.replaceAll("'", "''")}\u0027 -Target \u0027${outside.path.replaceAll("'", "''")}\u0027 | Out-Null',
+    ]);
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+    try {
+      await expectLater(
+        reopen(writable: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await evidence.readAsString(), 'external-user-data');
+      expect(await marker.readAsString(), 'portable');
+    } finally {
+      await Link(directoryPath).delete();
+    }
+  }, skip: !Platform.isWindows);
 
   test('Windows 独立 isolate 初始化使用同一迁移锁', () async {
     final executablePath = executable;

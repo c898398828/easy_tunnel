@@ -34,9 +34,7 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
     _tokenCtrl = TextEditingController(
       text: _isCf ? settings.cloudflareToken : settings.ngrokToken,
     );
-    _apiTokenCtrl = TextEditingController(
-      text: settings.cloudflareApiToken,
-    );
+    _apiTokenCtrl = TextEditingController(text: settings.cloudflareApiToken);
     if (_isCf) {
       _activeMode = settings.cloudflareAuthMode == 'manual' ? 1 : 0;
     }
@@ -63,8 +61,7 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
         );
         if (!saved) return;
       } else {
-        provider.settings.ngrokToken = val;
-        await provider.saveSettings();
+        await provider.updateSettings({'ngrokToken': val});
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -82,7 +79,10 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('凭据保存失败，$error', style: const TextStyle(fontSize: 12)),
+          content: Text(
+            '凭据保存失败，${provider.describeError(error)}',
+            style: const TextStyle(fontSize: 12),
+          ),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -94,11 +94,15 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
   Future<void> _syncCloudflare() async {
     final token = _apiTokenCtrl.text.trim();
     if (token.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('请输入有效 Cloudflare API Token',
-            style: TextStyle(fontSize: 12)),
-        behavior: SnackBarBehavior.floating,
-      ));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            '请输入有效 Cloudflare API Token',
+            style: TextStyle(fontSize: 12),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
       return;
     }
     setState(() => _syncingApi = true);
@@ -118,10 +122,12 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('同步失败: $e', style: const TextStyle(fontSize: 12)),
-        behavior: SnackBarBehavior.floating,
-      ));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('同步失败: $e', style: const TextStyle(fontSize: 12)),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     } finally {
       if (mounted) setState(() => _syncingApi = false);
     }
@@ -133,11 +139,13 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
     await provider.recheckDependencies();
     if (!mounted) return;
     setState(() => _rechecking = false);
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-      content: Text('依赖二进制检测完毕', style: TextStyle(fontSize: 12)),
-      behavior: SnackBarBehavior.floating,
-      duration: Duration(seconds: 1),
-    ));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('依赖二进制检测完毕', style: TextStyle(fontSize: 12)),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 1),
+      ),
+    );
   }
 
   String _mask(String token) {
@@ -149,8 +157,9 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
   Widget build(BuildContext context) {
     final provider = context.watch<TunnelProvider>();
     final ready = _isCf ? provider.cloudflaredReady : provider.ngrokReady;
-    final binPath =
-        _isCf ? provider.deps.cloudflaredPath : provider.deps.ngrokPath;
+    final binPath = _isCf
+        ? provider.deps.cloudflaredPath
+        : provider.deps.ngrokPath;
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -201,8 +210,11 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                     borderRadius: BorderRadius.circular(4),
                     child: const Padding(
                       padding: EdgeInsets.all(4),
-                      child: Icon(Icons.close_rounded,
-                          size: 16, color: AppColors.textMuted),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: AppColors.textMuted,
+                      ),
                     ),
                   ),
                 ],
@@ -217,8 +229,10 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                 children: [
                   // 二进制组件状态行
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
                     decoration: BoxDecoration(
                       color: const Color(0xFF141414),
                       borderRadius: BorderRadius.circular(8),
@@ -267,7 +281,9 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                           borderRadius: BorderRadius.circular(6),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
                             decoration: BoxDecoration(
                               color: const Color(0xFF222222),
                               borderRadius: BorderRadius.circular(6),
@@ -276,7 +292,9 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                             child: Text(
                               _rechecking ? '检测中...' : '重新检测',
                               style: const TextStyle(
-                                  fontSize: 10.5, color: AppColors.textSub),
+                                fontSize: 10.5,
+                                color: AppColors.textSub,
+                              ),
                             ),
                           ),
                         ),
@@ -309,18 +327,23 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                     if (_activeMode == 0) ...[
                       Row(
                         children: [
-                          const Text('Cloudflare API Token',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textMain)),
+                          const Text(
+                            'Cloudflare API Token',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textMain,
+                            ),
+                          ),
                           const Spacer(),
                           Text(
-                              '当前: ${_mask(provider.settings.cloudflareApiToken)}',
-                              style: const TextStyle(
-                                  fontSize: 11,
-                                  fontFamily: 'Consolas',
-                                  color: AppColors.textMuted)),
+                            '当前: ${_mask(provider.settings.cloudflareApiToken)}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontFamily: 'Consolas',
+                              color: AppColors.textMuted,
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 6),
@@ -331,14 +354,15 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                               controller: _apiTokenCtrl,
                               obscureText: _obscureApi,
                               style: const TextStyle(
-                                  fontSize: 12,
-                                  fontFamily: 'Consolas',
-                                  color: Colors.white),
+                                fontSize: 12,
+                                fontFamily: 'Consolas',
+                                color: Colors.white,
+                              ),
                               decoration: _inputDecoration(
                                 hint: '粘贴拥有 DNS:Edit + Cloudflare Tunnel:Edit 权限的 API 令牌',
                                 obscure: _obscureApi,
-                                onToggle: () => setState(
-                                    () => _obscureApi = !_obscureApi),
+                                onToggle: () =>
+                                    setState(() => _obscureApi = !_obscureApi),
                               ),
                             ),
                           ),
@@ -361,9 +385,10 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                               child: Text(
                                 _syncingApi ? '同步中...' : '同步账号与域名',
                                 style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                           ),
@@ -386,22 +411,27 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                             color: const Color(0xFF141414),
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
-                                color: AppColors.green.withValues(alpha: 0.3)),
+                              color: AppColors.green.withValues(alpha: 0.3),
+                            ),
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Row(
                                 children: [
-                                  const Icon(Icons.check_circle_rounded,
-                                      size: 13, color: AppColors.green),
+                                  const Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 13,
+                                    color: AppColors.green,
+                                  ),
                                   const SizedBox(width: 6),
                                   Text(
                                     '账号已连接 · 本机标识 ${provider.deviceShortId} · 已有 ${provider.cloudflareTunnels.length} 个云端 Tunnel',
                                     style: const TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppColors.green),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.green,
+                                    ),
                                   ),
                                 ],
                               ),
@@ -409,9 +439,10 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                               Text(
                                 '托管域名: ${provider.activeAccountCloudflareZones.map((z) => z.name).join('、')}',
                                 style: const TextStyle(
-                                    fontSize: 11,
-                                    fontFamily: 'Consolas',
-                                    color: AppColors.textMain),
+                                  fontSize: 11,
+                                  fontFamily: 'Consolas',
+                                  color: AppColors.textMain,
+                                ),
                               ),
                             ],
                           ),
@@ -421,18 +452,23 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                       // 手动 Token 模式
                       Row(
                         children: [
-                          const Text('默认 Tunnel Token (eyJh...)',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textMain)),
+                          const Text(
+                            '默认 Tunnel Token (eyJh...)',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textMain,
+                            ),
+                          ),
                           const Spacer(),
                           Text(
-                              '当前: ${_mask(provider.settings.cloudflareToken)}',
-                              style: const TextStyle(
-                                  fontSize: 11,
-                                  fontFamily: 'Consolas',
-                                  color: AppColors.textMuted)),
+                            '当前: ${_mask(provider.settings.cloudflareToken)}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontFamily: 'Consolas',
+                              color: AppColors.textMuted,
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 6),
@@ -440,14 +476,14 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                         controller: _tokenCtrl,
                         obscureText: _obscure,
                         style: const TextStyle(
-                            fontSize: 12,
-                            fontFamily: 'Consolas',
-                            color: Colors.white),
+                          fontSize: 12,
+                          fontFamily: 'Consolas',
+                          color: Colors.white,
+                        ),
                         decoration: _inputDecoration(
                           hint: '粘贴 Cloudflare Tunnel 的运行长 Token',
                           obscure: _obscure,
-                          onToggle: () =>
-                              setState(() => _obscure = !_obscure),
+                          onToggle: () => setState(() => _obscure = !_obscure),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -464,17 +500,23 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                     // ngrok 模式
                     Row(
                       children: [
-                        const Text('ngrok Authtoken',
-                            style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textMain)),
+                        const Text(
+                          'ngrok Authtoken',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textMain,
+                          ),
+                        ),
                         const Spacer(),
-                        Text('当前: ${_mask(provider.settings.ngrokToken)}',
-                            style: const TextStyle(
-                                fontSize: 11,
-                                fontFamily: 'Consolas',
-                                color: AppColors.textMuted)),
+                        Text(
+                          '当前: ${_mask(provider.settings.ngrokToken)}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontFamily: 'Consolas',
+                            color: AppColors.textMuted,
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -482,9 +524,10 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
                       controller: _tokenCtrl,
                       obscureText: _obscure,
                       style: const TextStyle(
-                          fontSize: 12,
-                          fontFamily: 'Consolas',
-                          color: Colors.white),
+                        fontSize: 12,
+                        fontFamily: 'Consolas',
+                        color: Colors.white,
+                      ),
                       decoration: _inputDecoration(
                         hint: '输入 ngrok 个人控制台提供的 Authtoken',
                         obscure: _obscure,
@@ -501,8 +544,9 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
               decoration: const BoxDecoration(
                 color: Color(0xFF161616),
-                borderRadius:
-                    BorderRadius.vertical(bottom: Radius.circular(14)),
+                borderRadius: BorderRadius.vertical(
+                  bottom: Radius.circular(14),
+                ),
                 border: Border(top: BorderSide(color: AppColors.border)),
               ),
               child: Row(
@@ -551,35 +595,34 @@ class _EngineConfigDialogState extends State<EngineConfigDialog> {
     required String hint,
     required bool obscure,
     required VoidCallback onToggle,
-  }) =>
-      InputDecoration(
-        hintText: hint,
-        hintStyle: const TextStyle(fontSize: 11, color: AppColors.textMuted),
-        isDense: true,
-        filled: true,
-        fillColor: const Color(0xFF141414),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-        suffixIcon: IconButton(
-          icon: Icon(
-            obscure ? Icons.visibility_off_rounded : Icons.visibility_rounded,
-            size: 15,
-            color: AppColors.textMuted,
-          ),
-          onPressed: onToggle,
-        ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(6),
-          borderSide: const BorderSide(color: AppColors.border),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(6),
-          borderSide: const BorderSide(color: AppColors.border),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(6),
-          borderSide: const BorderSide(color: AppColors.blue),
-        ),
-      );
+  }) => InputDecoration(
+    hintText: hint,
+    hintStyle: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+    isDense: true,
+    filled: true,
+    fillColor: const Color(0xFF141414),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+    suffixIcon: IconButton(
+      icon: Icon(
+        obscure ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+        size: 15,
+        color: AppColors.textMuted,
+      ),
+      onPressed: onToggle,
+    ),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(6),
+      borderSide: const BorderSide(color: AppColors.border),
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(6),
+      borderSide: const BorderSide(color: AppColors.border),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(6),
+      borderSide: const BorderSide(color: AppColors.blue),
+    ),
+  );
 }
 
 class _ModeChip extends StatelessWidget {
@@ -587,8 +630,11 @@ class _ModeChip extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
-  const _ModeChip(
-      {required this.label, required this.selected, required this.onTap});
+  const _ModeChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {

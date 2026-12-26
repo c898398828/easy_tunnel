@@ -19,7 +19,9 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
   void initState() {
     super.initState();
     final settings = context.read<TunnelProvider>().settings;
-    _metricsPortCtrl = TextEditingController(text: settings.metricsPort.toString());
+    _metricsPortCtrl = TextEditingController(
+      text: settings.metricsPort.toString(),
+    );
     _selectedInterval = settings.inspectIntervalSeconds;
   }
 
@@ -32,24 +34,43 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
   Future<void> _save() async {
     final port = int.tryParse(_metricsPortCtrl.text.trim());
     if (port == null || port < 1024 || port > 65535) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('请输入合法的非保留端口 (1024 - 65535)', style: TextStyle(fontSize: 12)),
-        behavior: SnackBarBehavior.floating,
-      ));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            '请输入合法的非保留端口 (1024 - 65535)',
+            style: TextStyle(fontSize: 12),
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
       return;
     }
 
     final provider = context.read<TunnelProvider>();
-    provider.settings.metricsPort = port;
-    provider.settings.inspectIntervalSeconds = _selectedInterval;
-    await provider.saveSettings();
+    try {
+      await provider.updateSettings({
+        'metricsPort': port,
+        'inspectIntervalSeconds': _selectedInterval,
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('端口设置保存失败，${provider.describeError(error)}'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
 
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-      content: Text('端口设置已更新', style: TextStyle(fontSize: 12)),
-      behavior: SnackBarBehavior.floating,
-      duration: Duration(seconds: 1),
-    ));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('端口设置已更新', style: TextStyle(fontSize: 12)),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 1),
+      ),
+    );
     Navigator.pop(context);
   }
 
@@ -84,7 +105,11 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.tune_rounded, size: 16, color: AppColors.sky),
+                  const Icon(
+                    Icons.tune_rounded,
+                    size: 16,
+                    color: AppColors.sky,
+                  ),
                   const SizedBox(width: 8),
                   const Text(
                     '端口与健康巡检设置',
@@ -100,7 +125,11 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
                     borderRadius: BorderRadius.circular(4),
                     child: const Padding(
                       padding: EdgeInsets.all(4),
-                      child: Icon(Icons.close_rounded, size: 16, color: AppColors.textMuted),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: AppColors.textMuted,
+                      ),
                     ),
                   ),
                 ],
@@ -115,20 +144,34 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
                 children: [
                   const Text(
                     '指标代理端口 (Metrics Port)',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textMain),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textMain,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   TextField(
                     controller: _metricsPortCtrl,
                     keyboardType: TextInputType.number,
-                    style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas', color: Colors.white),
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontFamily: 'Consolas',
+                      color: Colors.white,
+                    ),
                     decoration: InputDecoration(
                       hintText: '默认 20241',
-                      hintStyle: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                      hintStyle: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textMuted,
+                      ),
                       isDense: true,
                       filled: true,
                       fillColor: const Color(0xFF141414),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(6),
                         borderSide: const BorderSide(color: AppColors.border),
@@ -148,7 +191,11 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
 
                   const Text(
                     '健康巡检频率',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textMain),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textMain,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   DropdownButtonFormField<int>(
@@ -160,7 +207,10 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
                       isDense: true,
                       filled: true,
                       fillColor: const Color(0xFF141414),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(6),
                         borderSide: const BorderSide(color: AppColors.border),
@@ -194,7 +244,11 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
                     ),
                     child: const Text(
                       '端口被占用时会自动选择新的随机端口并保存。修改后需要重启软件才会生效。',
-                      style: TextStyle(fontSize: 10.5, height: 1.4, color: AppColors.textMuted),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        height: 1.4,
+                        color: AppColors.textMuted,
+                      ),
                     ),
                   ),
                 ],
@@ -206,7 +260,9 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
               decoration: const BoxDecoration(
                 color: Color(0xFF161616),
-                borderRadius: BorderRadius.vertical(bottom: Radius.circular(14)),
+                borderRadius: BorderRadius.vertical(
+                  bottom: Radius.circular(14),
+                ),
                 border: Border(top: BorderSide(color: AppColors.border)),
               ),
               child: Row(
@@ -214,21 +270,31 @@ class _PortConfigDialogState extends State<PortConfigDialog> {
                 children: [
                   TextButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('取消', style: TextStyle(fontSize: 12, color: AppColors.textSub)),
+                    child: const Text(
+                      '取消',
+                      style: TextStyle(fontSize: 12, color: AppColors.textSub),
+                    ),
                   ),
                   const SizedBox(width: 8),
                   InkWell(
                     onTap: _save,
                     borderRadius: BorderRadius.circular(6),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 7,
+                      ),
                       decoration: BoxDecoration(
                         color: AppColors.blue,
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: const Text(
                         '保存配置',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
                       ),
                     ),
                   ),

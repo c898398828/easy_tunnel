@@ -20,8 +20,14 @@ function Get-EasyTunnelInstallRoot {
     if ($resolved -eq [IO.Path]::GetPathRoot($resolved).TrimEnd([char[]]'\/')) {
         throw '不能将磁盘或共享根目录作为卸载目标。'
     }
-    if ([IO.Directory]::Exists($resolved) -and ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw '安装目录是重解析点，无法确认安全卸载范围。'
+    $current = $resolved
+    while ($current) {
+        if ((Test-Path -LiteralPath $current) -and ((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw '安装目录经过重解析点，无法确认安全卸载范围。'
+        }
+        $parent = [IO.Path]::GetDirectoryName($current)
+        if ($parent -eq $current) { break }
+        $current = $parent
     }
     return $resolved
 }
@@ -108,10 +114,13 @@ function Get-EasyTunnelRemovalPaths {
     foreach ($entry in $Entries) {
         if ([string]::IsNullOrWhiteSpace($entry)) { continue }
         if ([IO.Path]::IsPathRooted($entry)) { throw '安装清单包含绝对路径。' }
+        foreach ($part in $entry.Replace('/', '\').Split('\')) {
+            if ($part.Length -eq 0 -or $part -in @('.','..') -or $part.TrimEnd([char[]]' .') -ne $part -or $part.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) { throw '安装清单包含不安全路径。' }
+        }
         $candidate = [IO.Path]::GetFullPath((Join-Path $root $entry))
         if (-not $candidate.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw '安装清单超出安装目录。' }
         $name = [IO.Path]::GetFileName($candidate)
-        if ($name -in @('config.json', 'device.json', 'usage_history.json', 'state.xml') -or $name -like '*.token' -or $name -like '*.local.json' -or $name -like '*.conf' -or $name -like '*.bak' -or $name -like '*.log' -or $entry -like '.easy_tunnel_upgrade\*' -or $entry -like 'data\data-migration\*') { continue }
+        if ($name -in @('config.json', 'device.json', 'usage_history.json', 'config.json.present', 'usage_history.json.present', 'state.xml') -or $name -like '*.token' -or $name -like '*.local.json' -or $name -like '*.conf' -or $name -like '*.bak' -or $name -like '*.log' -or $entry -like '.easy_tunnel_upgrade\*' -or $entry -like 'data\data-migration\*') { continue }
         $relative = $candidate.Substring($prefix.Length).Replace('/', '\')
         $managed = $relative -eq 'easy_tunnel.exe' -or
             ($relative.IndexOf('\') -lt 0 -and $relative.EndsWith('.dll', [StringComparison]::OrdinalIgnoreCase)) -or
@@ -238,7 +247,10 @@ function Invoke-EasyTunnelUninstall {
     try { $digest = ([BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))).Replace('-', '').ToLowerInvariant() }
     finally { $algorithm.Dispose() }
     $mutex = New-Object Threading.Mutex($false, ('Local\EasyTunnelInstall_' + $digest))
-    $registrationMutex = New-Object Threading.Mutex($false, 'Local\EasyTunnelInstallRegistration')
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { $registrationDigest = ([BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes('software\microsoft\windows\currentversion\uninstall\easytunnel')))).Replace('-', '').ToLowerInvariant() }
+    finally { $algorithm.Dispose() }
+    $registrationMutex = New-Object Threading.Mutex($false, ('Local\EasyTunnelInstallRegistration_' + $registrationDigest))
     $held = $false
     $registrationHeld = $false
     try {

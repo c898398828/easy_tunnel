@@ -1,5 +1,6 @@
 // window_manager 0.7.0 moved the 0.5.x-compatible API to legacy.dart.
 // ignore_for_file: deprecated_member_use
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -9,8 +10,20 @@ import 'package:window_manager/legacy.dart';
 import 'app.dart';
 import 'providers/tunnel_provider.dart';
 import 'theme.dart';
+import 'services/safe_errors.dart';
+import 'services/update_service.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> arguments) async {
+  if (arguments.contains('--installer-self-check')) {
+    stdout.writeln(
+      jsonEncode({
+        'version': UpdateService.appVersion,
+        'buildNumber': UpdateService.appBuildNumber,
+      }),
+    );
+    await stdout.flush();
+    exit(0);
+  }
   WidgetsFlutterBinding.ensureInitialized();
 
   await windowManager.ensureInitialized();
@@ -49,18 +62,22 @@ Future<void> _loadClient() async {
           body: StatefulBuilder(
             builder: (context, setState) => AlertDialog(
               title: const Text('无法读取 Easy Tunnel 数据'),
-              content: Text('已暂停写入。请检查文件占用、磁盘空间和目录权限后重试。\n\n$error'),
+              content: Text(
+                '已暂停写入。请检查文件占用、磁盘空间和目录权限后重试。\n\n${safeUserError(error)}',
+              ),
               actions: [
                 TextButton(
                   onPressed: windowManager.destroy,
                   child: const Text('退出'),
                 ),
                 TextButton(
-                  onPressed: retrying ? null : () async {
-                    if (retrying) return;
-                    setState(() => retrying = true);
-                    await _loadClient();
-                  },
+                  onPressed: retrying
+                      ? null
+                      : () async {
+                          if (retrying) return;
+                          setState(() => retrying = true);
+                          await _loadClient();
+                        },
                   child: Text(retrying ? '读取中…' : '重试'),
                 ),
               ],

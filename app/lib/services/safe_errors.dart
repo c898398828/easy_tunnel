@@ -3,7 +3,7 @@ import 'dart:convert';
 String storageParseReason(Object error) {
   if (error is! FormatException) return '已知字段的类型错误';
   final field = RegExp(
-    r'^(tunnels(?:\[\d+\])?(?:\.[A-Za-z]+)?|settings(?:\.[A-Za-z]+(?:\[\d+\])?)*(?:\.[A-Za-z]+(?:\[\d+\])?)?|deviceId|minutes|hours|days)\b',
+    r'^(tunnels(?:\[\d+\])?(?:\.[A-Za-z]+)?|settings(?:\.[A-Za-z]+(?:\[\d+\])?)*(?:\.[A-Za-z]+(?:\[\d+\])?)?|deviceId|(?:minutes|hours|days)(?:\[\d{4}-\d{2}-\d{2}(?: \d{2}(?::\d{2})?)?\])?)(?=$|[\s.,，。])',
   ).firstMatch(error.message.toString())?.group(1);
   if (field != null) return '字段 $field 无效';
   final source = error.source;

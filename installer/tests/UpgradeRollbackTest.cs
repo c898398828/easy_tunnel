@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Xml;
+using Microsoft.Win32;
 
 namespace EasyTunnelInstaller
 {
@@ -43,6 +44,8 @@ namespace EasyTunnelInstaller
             File.WriteAllLines(Path.Combine(root, "install_manifest.txt"), OldProgram, new UTF8Encoding(true));
             Put(Path.Combine(root, "data", "config.json"), "{\"token\":\"fixture-only\"}");
             Put(Path.Combine(root, "data", "usage_history.json"), "{\"days\":{}}");
+            Put(Path.Combine(root, "data", "config.json.present"), "presence-config");
+            Put(Path.Combine(root, "data", "flutter_assets", "usage_history.json.present"), "presence-history");
             Put(Path.Combine(root, "data", "config.json.bak"), "user-backup");
             Put(Path.Combine(root, "notes.txt"), "user-notes");
             foreach (string name in OldProgram)
@@ -66,7 +69,8 @@ namespace EasyTunnelInstaller
         }
 
         private static void Install(string root, Action<string> checkpoint, Action<string> startup = null,
-            Dictionary<string, string> custom = null, Action<string> stop = null)
+            Dictionary<string, string> custom = null, Action<string> stop = null,
+            InstallerEnvironment environment = null, string version = Version)
         {
             Dictionary<string, string> files = custom ?? NewProgram();
             using (MemoryStream archiveStream = new MemoryStream())
@@ -85,8 +89,8 @@ namespace EasyTunnelInstaller
                 }
                 archiveStream.Position = 0;
                 using (MemoryStream manifestStream = new MemoryStream(Encoding.UTF8.GetBytes(manifest.ToString())))
-                    InstallerTransaction.Install(root, archiveStream, manifestStream, Version,
-                        "Write-Output \"fixture-maintenance\"", false, false, stop, null, checkpoint, startup);
+                    InstallerTransaction.Install(root, archiveStream, manifestStream, version,
+                        "Write-Output \"fixture-maintenance\"", environment != null, environment != null, stop, null, checkpoint, startup, environment);
             }
         }
 
@@ -101,6 +105,8 @@ namespace EasyTunnelInstaller
         {
             Check(File.ReadAllText(Path.Combine(root, "data", "config.json")) == "{\"token\":\"fixture-only\"}", "Configuration changed");
             Check(File.ReadAllText(Path.Combine(root, "data", "usage_history.json")) == "{\"days\":{}}", "History changed");
+            Check(File.ReadAllText(Path.Combine(root, "data", "config.json.present")) == "presence-config", "Configuration presence changed");
+            Check(File.ReadAllText(Path.Combine(root, "data", "flutter_assets", "usage_history.json.present")) == "presence-history", "History presence changed");
             Check(File.ReadAllText(Path.Combine(root, "data", "config.json.bak")) == "user-backup", "User backup changed");
             Check(File.ReadAllText(Path.Combine(root, "notes.txt")) == "user-notes", "User file changed");
         }
@@ -167,6 +173,42 @@ namespace EasyTunnelInstaller
             return document;
         }
 
+        private static InstallerEnvironment MaintenanceEnvironment(string root)
+        {
+            return new InstallerEnvironment("Software\\EasyTunnelInstallerTests\\" + Digest(Encoding.UTF8.GetBytes(root.ToLowerInvariant())),
+                Path.Combine(root + ".maintenance", "desktop"), Path.Combine(root + ".maintenance", "startmenu"));
+        }
+
+        private static void PrepareMaintenance(InstallerEnvironment environment)
+        {
+            Put(Path.Combine(environment.DesktopDirectory, "Easy Tunnel.lnk"), "old-desktop");
+            Put(Path.Combine(environment.StartMenuDirectory, "Easy Tunnel.lnk"), "old-startmenu");
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(environment.RegistryPath))
+            {
+                key.SetValue("DisplayName", "old-display", RegistryValueKind.String);
+                key.SetValue("InstallLocation", "old-location", RegistryValueKind.String);
+                key.SetValue("DisplayIcon", "%TEMP%\\old.exe,0", RegistryValueKind.ExpandString);
+                key.SetValue("NoModify", 17, RegistryValueKind.DWord);
+                key.SetValue("FixtureOnly", "retained", RegistryValueKind.String);
+            }
+        }
+
+        private static void OldMaintenance(InstallerEnvironment environment)
+        {
+            Check(File.ReadAllText(Path.Combine(environment.DesktopDirectory, "Easy Tunnel.lnk")) == "old-desktop", "Desktop link not restored");
+            Check(File.ReadAllText(Path.Combine(environment.StartMenuDirectory, "Easy Tunnel.lnk")) == "old-startmenu", "Start menu link not restored");
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(environment.RegistryPath))
+            {
+                Check((string)key.GetValue("DisplayName") == "old-display", "Display name not restored");
+                Check((string)key.GetValue("InstallLocation") == "old-location", "Install location not restored");
+                Check(key.GetValueKind("DisplayIcon") == RegistryValueKind.ExpandString &&
+                    (string)key.GetValue("DisplayIcon", null, RegistryValueOptions.DoNotExpandEnvironmentNames) == "%TEMP%\\old.exe,0", "Registry kind or raw value not restored");
+                Check((int)key.GetValue("NoModify") == 17, "Registry integer not restored");
+                Check((string)key.GetValue("FixtureOnly") == "retained", "Unrelated registry value changed");
+                Check(key.GetValue("DisplayVersion") == null, "New registry value remained after rollback");
+            }
+        }
+
         private static string Snapshot(string root, XmlDocument document, string suffix)
         {
             return Path.Combine(root, ".easy_tunnel_upgrade", document.DocumentElement.GetAttribute("id"), "0." + suffix);
@@ -174,20 +216,22 @@ namespace EasyTunnelInstaller
 
         private static int Main(string[] args)
         {
-            if (args.Length >= 3 && (args[0] == "--crash" || args[0] == "--hold"))
+            if (args.Length >= 3 && (args[0] == "--crash" || args[0] == "--hold" || args[0] == "--crash-maintenance"))
             {
                 Install(args[1], delegate(string checkpoint) {
                     if (checkpoint != args[2]) return;
-                    if (args[0] == "--crash") Environment.Exit(77);
+                    if (args[0] != "--hold") Environment.Exit(77);
                     Put(Path.Combine(args[1], "fixture-ready"), "ready");
                     DateTime deadline = DateTime.UtcNow.AddSeconds(15);
                     while (!File.Exists(Path.Combine(args[1], "fixture-release")) && DateTime.UtcNow < deadline) Thread.Sleep(25);
                     Check(File.Exists(Path.Combine(args[1], "fixture-release")), "Held fixture timed out");
-                });
+                }, null, null, null, args[0] == "--crash-maintenance" ? MaintenanceEnvironment(args[1]) : null);
                 return 0;
             }
             if (args.Length != 1) return 2;
             string testRoot = Path.GetFullPath(args[0]);
+            string temporaryRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!testRoot.StartsWith(temporaryRoot, StringComparison.OrdinalIgnoreCase) || !Path.GetFileName(testRoot).StartsWith("EasyTunnel-UpgradeTests-")) return 2;
 
             Case("successful update removes only obsolete managed files", delegate {
                 string root = Path.Combine(testRoot, "Successful & 'quoted'");
@@ -267,6 +311,175 @@ namespace EasyTunnelInstaller
                 InstallerTransaction.Recover(root);
                 NewComplete(root);
             });
+            foreach (string suffixValue in new string[] { "old", "new" })
+                foreach (bool lengthValue in new bool[] { false, true })
+                {
+                    string suffix = suffixValue;
+                    bool changeLength = lengthValue;
+                    Case("committed recovery preserves conflicting " + suffix + " snapshot length=" + changeLength, delegate {
+                        string root = Path.Combine(testRoot, "Committed snapshot " + suffix + changeLength);
+                        Fixture(root);
+                        Crash(root, "committed");
+                        XmlDocument document = Journal(root);
+                        string snapshot = Snapshot(root, document, suffix);
+                        byte[] original = File.ReadAllBytes(snapshot);
+                        byte[] changed = changeLength ? new byte[original.Length + 1] : (byte[])original.Clone();
+                        if (changeLength) Buffer.BlockCopy(original, 0, changed, 0, original.Length);
+                        else changed[0] ^= 1;
+                        File.WriteAllBytes(snapshot, changed);
+                        string directory = Path.GetDirectoryName(snapshot);
+                        int count = Directory.GetFileSystemEntries(directory).Length;
+                        ExpectFailure(delegate { InstallerTransaction.Recover(root); });
+                        Check(File.Exists(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml")), "Conflicting committed journal was moved or deleted");
+                        Check(Directory.GetFileSystemEntries(directory).Length == count, "Conflicting committed material was deleted");
+                        Check(File.ReadAllText(Path.Combine(root, "easy_tunnel.exe")) == "new-exe", "Committed target was changed");
+                        UserData(root);
+                        File.WriteAllBytes(snapshot, original);
+                        InstallerTransaction.Recover(root);
+                        NewComplete(root);
+                    });
+                }
+            foreach (string existenceValue in new string[] { "old", "new" })
+            {
+                string suffix = existenceValue;
+                Case("committed recovery rejects unexpected " + suffix + " existence", delegate {
+                    string root = Path.Combine(testRoot, "Committed unexpected " + suffix);
+                    Fixture(root);
+                    Crash(root, "committed");
+                    XmlDocument document = Journal(root);
+                    XmlElement entry = (XmlElement)document.DocumentElement.SelectSingleNode("file[@" + suffix + "Exists='false']");
+                    Check(entry != null, "Missing absent-file fixture");
+                    int index = 0;
+                    while (document.DocumentElement.ChildNodes[index] != entry) index++;
+                    string directory = Path.Combine(root, ".easy_tunnel_upgrade", document.DocumentElement.GetAttribute("id"));
+                    string snapshot = Path.Combine(directory, index.ToString(CultureInfo.InvariantCulture) + "." + suffix);
+                    Put(snapshot, "unknown-material");
+                    int count = Directory.GetFileSystemEntries(directory).Length;
+                    ExpectFailure(delegate { InstallerTransaction.Recover(root); });
+                    Check(File.ReadAllText(snapshot) == "unknown-material", "Unexpected snapshot was deleted");
+                    Check(File.Exists(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml")), "Existence conflict removed the journal");
+                    Check(Directory.GetFileSystemEntries(directory).Length == count, "Existence conflict removed other material");
+                    File.Delete(snapshot);
+                    InstallerTransaction.Recover(root);
+                    NewComplete(root);
+                });
+            }
+            foreach (string phaseValue in new string[] { "prepared", "committed" })
+                foreach (bool directoryValue in new bool[] { false, true })
+                {
+                    string phase = phaseValue;
+                    bool unknownDirectory = directoryValue;
+                    Case("recovery preserves unknown material phase=" + phase + " directory=" + unknownDirectory, delegate {
+                        string root = Path.Combine(testRoot, "Unknown material " + phase + unknownDirectory);
+                        Fixture(root);
+                        Crash(root, phase);
+                        XmlDocument document = Journal(root);
+                        string directory = Path.Combine(root, ".easy_tunnel_upgrade", document.DocumentElement.GetAttribute("id"));
+                        string unknown = Path.Combine(directory, "unknown");
+                        if (unknownDirectory) Put(Path.Combine(unknown, "notes.txt"), "unowned-notes");
+                        else Put(unknown, "unowned-notes");
+                        int count = Directory.GetFileSystemEntries(directory).Length;
+                        ExpectFailure(delegate { InstallerTransaction.Recover(root); });
+                        Check(File.Exists(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml")), "Unknown material caused journal deletion");
+                        Check(Directory.GetFileSystemEntries(directory).Length == count, "Unknown material caused partial cleanup");
+                        Check(File.ReadAllText(Path.Combine(root, "easy_tunnel.exe")) == (phase == "prepared" ? "old-easy_tunnel.exe" : "new-exe"), "Unknown material changed a target");
+                        if (unknownDirectory)
+                        {
+                            File.Delete(Path.Combine(unknown, "notes.txt"));
+                            Directory.Delete(unknown);
+                        }
+                        else File.Delete(unknown);
+                        InstallerTransaction.Recover(root);
+                        if (phase == "prepared") OldComplete(root);
+                        else NewComplete(root);
+                    });
+                }
+            Case("finished recovery tolerates partial snapshot cleanup", delegate {
+                string root = Path.Combine(testRoot, "Finished partial cleanup");
+                Fixture(root);
+                Crash(root, "committed");
+                XmlDocument document = Journal(root);
+                string directory = Path.GetDirectoryName(Snapshot(root, document, "old"));
+                File.Move(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml"), Path.Combine(directory, "finished.xml"));
+                File.Delete(Snapshot(root, document, "old"));
+                File.Delete(Snapshot(root, document, "new"));
+                InstallerTransaction.Recover(root);
+                NewComplete(root);
+                Check(!Directory.Exists(directory), "Finished partial cleanup did not complete");
+            });
+            Case("finished recovery preserves modified remaining snapshots", delegate {
+                string root = Path.Combine(testRoot, "Finished conflict");
+                Fixture(root);
+                Crash(root, "committed");
+                XmlDocument document = Journal(root);
+                string snapshot = Snapshot(root, document, "old");
+                string directory = Path.GetDirectoryName(snapshot);
+                string finished = Path.Combine(directory, "finished.xml");
+                File.Move(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml"), finished);
+                byte[] original = File.ReadAllBytes(snapshot);
+                byte[] changed = (byte[])original.Clone();
+                changed[0] ^= 1;
+                File.WriteAllBytes(snapshot, changed);
+                int count = Directory.GetFileSystemEntries(directory).Length;
+                ExpectFailure(delegate { InstallerTransaction.Recover(root); });
+                Check(File.Exists(finished) && File.Exists(snapshot), "Finished conflict deleted evidence");
+                Check(Directory.GetFileSystemEntries(directory).Length == count, "Finished conflict partially cleaned evidence");
+                File.WriteAllBytes(snapshot, original);
+                InstallerTransaction.Recover(root);
+                NewComplete(root);
+            });
+            Case("rolled back recovery checks remaining snapshots before cleanup", delegate {
+                string root = Path.Combine(testRoot, "Rolled back conflict");
+                Fixture(root);
+                Crash(root, "prepared");
+                XmlDocument document = Journal(root);
+                string originalSnapshot = Snapshot(root, document, "old");
+                using (FileStream held = new FileStream(originalSnapshot, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    ExpectFailure(delegate { InstallerTransaction.Recover(root); });
+                string directory = Path.GetDirectoryName(originalSnapshot);
+                string finished = Path.Combine(directory, "finished.xml");
+                Check(File.Exists(finished), "Rolled back fixture did not retain a finished journal");
+                string snapshot = Snapshot(root, document, "new");
+                byte[] original = File.ReadAllBytes(snapshot);
+                byte[] changed = (byte[])original.Clone();
+                changed[0] ^= 1;
+                File.WriteAllBytes(snapshot, changed);
+                int count = Directory.GetFileSystemEntries(directory).Length;
+                ExpectFailure(delegate { InstallerTransaction.Recover(root); });
+                OldComplete(root);
+                Check(File.Exists(finished) && Directory.GetFileSystemEntries(directory).Length == count, "Rolled back conflict deleted evidence");
+                File.WriteAllBytes(snapshot, original);
+                InstallerTransaction.Recover(root);
+                OldComplete(root);
+                Check(!File.Exists(finished), "Rolled back cleanup did not complete");
+            });
+            Case("committed absence metadata must match its existence flag", delegate {
+                string root = Path.Combine(testRoot, "Committed absence metadata");
+                Fixture(root);
+                Crash(root, "committed");
+                XmlDocument document = Journal(root);
+                string journal = Path.Combine(root, ".easy_tunnel_upgrade", "state.xml");
+                byte[] original = File.ReadAllBytes(journal);
+                XmlElement entry = (XmlElement)document.DocumentElement.SelectSingleNode("file[@oldExists='false']");
+                entry.SetAttribute("oldSize", "1");
+                document.Save(journal);
+                ExpectFailure(delegate { InstallerTransaction.Recover(root); });
+                Check(File.Exists(journal), "Conflicting absence metadata was deleted");
+                File.WriteAllBytes(journal, original);
+                InstallerTransaction.Recover(root);
+                NewComplete(root);
+            });
+            Case("committed recovery permits all snapshots already removed", delegate {
+                string root = Path.Combine(testRoot, "Committed missing snapshots");
+                Fixture(root);
+                Crash(root, "committed");
+                XmlDocument document = Journal(root);
+                string directory = Path.GetDirectoryName(Snapshot(root, document, "old"));
+                foreach (string file in Directory.GetFiles(directory)) File.Delete(file);
+                Directory.Delete(directory);
+                InstallerTransaction.Recover(root);
+                NewComplete(root);
+            });
             Case("equal-length snapshot corruption preserves recovery evidence", delegate {
                 string root = Path.Combine(testRoot, "Equal length corruption");
                 Fixture(root);
@@ -341,6 +554,87 @@ namespace EasyTunnelInstaller
                     }
                 }
                 NewComplete(root);
+            });
+            Case("maintenance failure restores shortcuts and typed registry values", delegate {
+                string root = Path.Combine(testRoot, "Maintenance failure");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                PrepareMaintenance(environment);
+                try
+                {
+                    ExpectFailure(delegate { Install(root, delegate(string phase) { if (phase == "maintenance") throw new IOException("fixture failure"); }, null, null, null, environment); });
+                    OldComplete(root);
+                    OldMaintenance(environment);
+                }
+                finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
+            });
+            Case("successful maintenance writes candidate version and preserves other values", delegate {
+                string root = Path.Combine(testRoot, "Maintenance success");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                PrepareMaintenance(environment);
+                try
+                {
+                    Install(root, null, null, null, null, environment);
+                    NewComplete(root);
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(environment.RegistryPath))
+                    {
+                        Check((string)key.GetValue("DisplayVersion") == Version, "Registered version differs");
+                        Check((string)key.GetValue("InstallLocation") == root, "Registered location differs");
+                        Check((string)key.GetValue("FixtureOnly") == "retained", "Other registration value was removed");
+                    }
+                    Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                    dynamic shell = Activator.CreateInstance(shellType);
+                    dynamic link = shell.CreateShortcut(Path.Combine(environment.DesktopDirectory, "Easy Tunnel.lnk"));
+                    try { Check(string.Equals((string)link.TargetPath, Path.Combine(root, "easy_tunnel.exe"), StringComparison.OrdinalIgnoreCase), "Shortcut points elsewhere"); }
+                    finally { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link); System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell); }
+                }
+                finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
+            });
+            Case("maintenance interruption recovers using the same environment", delegate {
+                string root = Path.Combine(testRoot, "Maintenance crash");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                PrepareMaintenance(environment);
+                try
+                {
+                    ProcessStartInfo start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location);
+                    start.Arguments = "--crash-maintenance \"" + root + "\" \"maintenance\"";
+                    start.UseShellExecute = false;
+                    start.CreateNoWindow = true;
+                    using (Process process = Process.Start(start))
+                    {
+                        if (!process.WaitForExit(15000)) { process.Kill(); throw new IOException("Maintenance crash timed out"); }
+                        Check(process.ExitCode == 77, "Maintenance crash checkpoint failed");
+                    }
+                    InstallerEnvironment changed = new InstallerEnvironment(environment.RegistryPath, environment.DesktopDirectory + "-changed", environment.StartMenuDirectory);
+                    ExpectFailure(delegate { InstallerTransaction.Recover(root, changed); });
+                    Check(File.Exists(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml")), "Changed scope deleted recovery evidence");
+                    InstallerTransaction.Recover(root, environment);
+                    OldComplete(root);
+                    OldMaintenance(environment);
+                }
+                finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
+            });
+            Case("rollback removes a registration key created by this transaction", delegate {
+                string root = Path.Combine(testRoot, "New maintenance key");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                try
+                {
+                    ExpectFailure(delegate { Install(root, delegate(string phase) { if (phase == "maintenance") throw new IOException("fixture failure"); }, null, null, null, environment); });
+                    OldComplete(root);
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(environment.RegistryPath)) Check(key == null, "New registration key survived rollback");
+                    Check(!File.Exists(Path.Combine(environment.DesktopDirectory, "Easy Tunnel.lnk")), "New desktop link survived rollback");
+                }
+                finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
+            });
+            Case("zero numbered prerelease completes a verified installation", delegate {
+                string root = Path.Combine(testRoot, "Prerelease zero");
+                Fixture(root);
+                Install(root, null, version: "1.2.1-beta.0");
+                Check(File.ReadAllText(Path.Combine(root, "install_integrity.txt")).StartsWith("version=1.2.1-beta.0"), "Prerelease version differs");
+                UserData(root);
             });
             Console.WriteLine("PASS upgrade rollback suite (" + passed + " cases), failures=" + failed);
             return failed == 0 ? 0 : 1;

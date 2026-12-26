@@ -142,8 +142,22 @@ class CloudflareOrphanTunnelException implements Exception {
   });
 
   @override
-  String toString() =>
-      'Cloudflare Tunnel ($tunnelId) 已创建但获取 Token 失败（$cause），且自动回滚删除失败（$cleanupError）';
+  String toString() => 'Cloudflare Tunnel ($tunnelId) 已创建，运行凭据和回滚结果尚未确认';
+}
+
+class CloudflareCreateUnconfirmedException implements Exception {
+  final String accountId;
+  final String tunnelName;
+  final Object cause;
+
+  const CloudflareCreateUnconfirmedException({
+    required this.accountId,
+    required this.tunnelName,
+    required this.cause,
+  });
+
+  @override
+  String toString() => 'Cloudflare Tunnel 创建结果尚未确认，请核对本次创建操作';
 }
 
 class CloudflareDnsConflictException implements Exception {
@@ -172,13 +186,20 @@ class CloudflareApiService {
   final String apiToken;
   final RequestExecutor _requests;
   final RequestLimits requestLimits;
+  final bool Function()? isCurrent;
   final String baseUrl;
+  Future<void> Function(
+    Map<String, dynamic> previous,
+    Map<String, dynamic> written,
+  )?
+  beforeTunnelRouteWrite;
 
   CloudflareApiService({
     required this.apiToken,
     HttpClient? client,
     this.baseUrl = _defaultBaseUrl,
     this.requestLimits = RequestLimits.api,
+    this.isCurrent,
     RequestExecutor? requests,
   }) : _requests = requests ?? RequestExecutor(client: client);
 
@@ -197,6 +218,7 @@ class CloudflareApiService {
     String path, {
     Map<String, dynamic>? body,
   }) async {
+    if (isCurrent?.call() == false) throw const RequestCancelledException();
     final uri = Uri.parse('$baseUrl$path');
     final response = await _requests.execute(
       method,
@@ -208,6 +230,7 @@ class CloudflareApiService {
       },
       body: body == null ? null : utf8.encode(jsonEncode(body)),
     );
+    if (isCurrent?.call() == false) throw const RequestCancelledException();
     final respText = utf8.decode(response.bytes);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -260,79 +283,136 @@ class CloudflareApiService {
 
   /// 获取当前账号下所有激活的托管主域名 (Zones)，自动翻页拉取全部结果
   Future<List<CloudflareZone>> listZones() async {
-    const perPage = 50;
-    const maxPages = 50;
-    final zones = <CloudflareZone>[];
-    for (var page = 1; page <= maxPages; page++) {
-      final res = await _request(
-        'GET',
-        '/zones?status=active&per_page=$perPage&page=$page',
-      );
-      final list = (res['result'] as List?) ?? [];
-      zones.addAll(
-        list.map((e) => CloudflareZone.fromJson(e as Map<String, dynamic>)),
-      );
-      final resultInfo = res['result_info'] as Map<String, dynamic>?;
-      final totalPages = (resultInfo?['total_pages'] as num?)?.toInt();
-      if (totalPages != null) {
-        if (page >= totalPages) break;
-      } else if (list.length < perPage) {
-        break;
-      }
-    }
-    return zones;
+    final records = await _listResults('/zones', {'status': 'active'});
+    return records.map(CloudflareZone.fromJson).toList();
   }
 
   /// 获取指定账户下的 Tunnel 列表，自动翻页拉取全部结果
   Future<List<CloudflareTunnelSummary>> listTunnels(String accountId) async {
-    const perPage = 50;
-    const maxPages = 50;
-    final tunnels = <CloudflareTunnelSummary>[];
-    for (var page = 1; page <= maxPages; page++) {
-      final res = await _request(
-        'GET',
-        '/accounts/$accountId/cfd_tunnel?is_deleted=false&per_page=$perPage&page=$page',
-      );
-      final list = (res['result'] as List?) ?? [];
-      tunnels.addAll(
-        list.map(
-          (e) => CloudflareTunnelSummary.fromJson(e as Map<String, dynamic>),
-        ),
-      );
-      final resultInfo = res['result_info'] as Map<String, dynamic>?;
-      final totalPages = (resultInfo?['total_pages'] as num?)?.toInt();
-      if (totalPages != null) {
-        if (page >= totalPages) break;
-      } else if (list.length < perPage) {
-        break;
-      }
-    }
-    return tunnels;
+    final records = await _listResults('/accounts/$accountId/cfd_tunnel', {
+      'is_deleted': 'false',
+    });
+    return records.map(CloudflareTunnelSummary.fromJson).toList();
   }
 
-  /// 创建一条由 Cloudflare 远端托管配置（config_src=cloudflare）的独立 Tunnel。
-  /// 若创建后获取运行 Token 失败，自动回滚删除刚创建的远端 Tunnel，避免残留孤儿资源。
+  Future<List<Map<String, dynamic>>> _listResults(
+    String path,
+    Map<String, String> parameters,
+  ) async {
+    const perPage = 50;
+    const maxPages = 50;
+    final results = <Map<String, dynamic>>[];
+    final ids = <String>{};
+    int? expectedPages;
+    int? expectedCount;
+    for (var page = 1; page <= maxPages; page++) {
+      final query = Uri(
+        queryParameters: {
+          ...parameters,
+          'per_page': '$perPage',
+          'page': '$page',
+        },
+      ).query;
+      final res = await _request('GET', '$path?$query');
+      final list = res['result'];
+      if (list is! List) throw const FormatException('Cloudflare 列表结构无效');
+      for (final record in list) {
+        if (record is! Map<String, dynamic> ||
+            record['id'] is! String ||
+            (record['id'] as String).trim().isEmpty ||
+            record['id'] != (record['id'] as String).trim() ||
+            !ids.add(record['id'] as String)) {
+          throw const FormatException('Cloudflare 列表身份缺失或重复');
+        }
+        results.add(record);
+      }
+      final resultInfo = res['result_info'];
+      if (resultInfo != null && resultInfo is! Map<String, dynamic>) {
+        throw const FormatException('Cloudflare 分页结构无效');
+      }
+      int? count(String field) {
+        final info = resultInfo as Map<String, dynamic>?;
+        if (info == null || !info.containsKey(field)) return null;
+        final value = info[field];
+        if (value is! num || !value.isFinite || value < 0 || value % 1 != 0) {
+          throw const FormatException('Cloudflare 分页计数无效');
+        }
+        return value.toInt();
+      }
+
+      final totalPages = count('total_pages');
+      final totalCount = count('total_count');
+      if ((expectedPages != null && expectedPages != totalPages) ||
+          (expectedCount != null && expectedCount != totalCount) ||
+          (totalPages != null &&
+              (totalPages > maxPages ||
+                  (totalPages < page &&
+                      !(totalPages == 0 && results.isEmpty))))) {
+        throw const FormatException('Cloudflare 列表分页不完整或已变化');
+      }
+      expectedPages = totalPages;
+      expectedCount = totalCount;
+      if (totalPages != null) {
+        if (page < totalPages) continue;
+      } else if (list.length >= perPage) {
+        continue;
+      }
+      if (expectedCount != null && expectedCount != results.length) {
+        throw const FormatException('Cloudflare 列表条目不完整');
+      }
+      return results;
+    }
+    throw const FormatException('Cloudflare 列表超出完整同步范围');
+  }
+
+  /// 创建独立 Tunnel。响应丢失时按本次唯一名称核对同账号的完整列表。
+  /// 已确认创建后取 Token 失败时，仅清理确认仍为空白配置的资源。
   Future<CloudflareCreatedTunnel> createTunnel({
     required String accountId,
     required String name,
   }) async {
-    final res = await _request(
-      'POST',
-      '/accounts/$accountId/cfd_tunnel',
-      body: {
-        'name': name,
-        'tunnel_secret': generateTunnelSecret(),
-        'config_src': 'cloudflare',
-      },
-    );
-    final result = (res['result'] as Map<String, dynamic>?) ?? {};
-    final id = (result['id'] as String?) ?? '';
-    final createdName = (result['name'] as String?) ?? name;
-    if (id.isEmpty) {
-      throw Exception('Cloudflare 创建 Tunnel 未返回有效 ID');
-    }
+    final Map<String, dynamic> response;
     try {
-      var token = (result['token'] as String?) ?? '';
+      response = await _request(
+        'POST',
+        '/accounts/$accountId/cfd_tunnel',
+        body: {
+          'name': name,
+          'tunnel_secret': generateTunnelSecret(),
+          'config_src': 'cloudflare',
+        },
+      );
+    } catch (error) {
+      if (error is CloudflareApiException &&
+          error.statusCode >= 400 &&
+          error.statusCode < 500 &&
+          error.statusCode != 408) {
+        rethrow;
+      }
+      return _resolveUnconfirmedCreation(
+        accountId: accountId,
+        tunnelName: name,
+        cause: error,
+      );
+    }
+    final result = response['result'];
+    final rawId = result is Map<String, dynamic> ? result['id'] : null;
+    final rawName = result is Map<String, dynamic> ? result['name'] : null;
+    if (rawId is! String ||
+        rawId.isEmpty ||
+        rawId != rawId.trim() ||
+        (rawName != null && rawName != name)) {
+      return _resolveUnconfirmedCreation(
+        accountId: accountId,
+        tunnelName: name,
+        cause: const FormatException('Cloudflare 创建响应身份无效'),
+      );
+    }
+    final id = rawId;
+    final createdName = rawName as String? ?? name;
+    try {
+      final rawToken = (result as Map<String, dynamic>)['token'];
+      var token = rawToken is String ? rawToken.trim() : '';
       if (token.isEmpty) {
         token = await getTunnelToken(accountId, id);
       }
@@ -346,11 +426,15 @@ class CloudflareApiService {
           accountId: accountId,
           tunnelId: id,
         );
-        final ingress = configuration?['ingress'] as List? ?? [];
+        final ingress = configuration?['ingress'];
+        if (ingress is! List) {
+          throw StateError('新 Tunnel 配置尚未确认，保留资源供核对');
+        }
         if (ingress.any(
           (rule) =>
               rule is! Map ||
               (rule['hostname'] as String? ?? '').isNotEmpty ||
+              (rule['path'] as String? ?? '').isNotEmpty ||
               rule['service'] != 'http_status:404',
         )) {
           throw Exception('新 Tunnel 已配置其他路由，保留资源供人工核对');
@@ -367,6 +451,36 @@ class CloudflareApiService {
       }
       rethrow;
     }
+  }
+
+  Future<CloudflareCreatedTunnel> _resolveUnconfirmedCreation({
+    required String accountId,
+    required String tunnelName,
+    required Object cause,
+  }) async {
+    try {
+      final matches = (await listTunnels(accountId))
+          .where((tunnel) => tunnel.name == tunnelName)
+          .toList();
+      if (matches.length == 1) {
+        final match = matches.single;
+        final token = await getTunnelToken(accountId, match.id);
+        if (token.trim().isNotEmpty) {
+          return CloudflareCreatedTunnel(
+            id: match.id,
+            name: match.name,
+            token: token,
+          );
+        }
+      }
+    } catch (_) {
+      // 创建依据由调用方持久化，核对失败交由后续恢复。
+    }
+    throw CloudflareCreateUnconfirmedException(
+      accountId: accountId,
+      tunnelName: tunnelName,
+      cause: cause,
+    );
   }
 
   /// 删除指定的 Cloudflare Tunnel（cascade=true 会一并清理残留连接）
@@ -401,15 +515,10 @@ class CloudflareApiService {
     required String zoneId,
     required String hostname,
   }) async {
-    final encoded = Uri.encodeQueryComponent(hostname.trim().toLowerCase());
-    final res = await _request(
-      'GET',
-      '/zones/$zoneId/dns_records?name=$encoded',
-    );
-    final list = (res['result'] as List?) ?? [];
-    return list
-        .map((e) => CloudflareDnsRecord.fromJson(e as Map<String, dynamic>))
-        .toList();
+    final list = await _listResults('/zones/$zoneId/dns_records', {
+      'name': hostname.trim().toLowerCase(),
+    });
+    return list.map(CloudflareDnsRecord.fromJson).toList();
   }
 
   /// 检查指定主机名是否与目标隧道存在 DNS 占用冲突
@@ -577,10 +686,12 @@ class CloudflareApiService {
 
     configBody['ingress'] = ingressList;
 
-    onBeforeWrite?.call(
-      jsonDecode(jsonEncode(previousConfiguration)) as Map<String, dynamic>,
-      jsonDecode(jsonEncode(configBody)) as Map<String, dynamic>,
-    );
+    final previousSnapshot =
+        jsonDecode(jsonEncode(previousConfiguration)) as Map<String, dynamic>;
+    final writtenSnapshot =
+        jsonDecode(jsonEncode(configBody)) as Map<String, dynamic>;
+    await beforeTunnelRouteWrite?.call(previousSnapshot, writtenSnapshot);
+    onBeforeWrite?.call(previousSnapshot, writtenSnapshot);
 
     await setTunnelConfiguration(
       accountId: accountId,
@@ -684,11 +795,32 @@ class CloudflareApiService {
     final normalizedHosts = hostnames
         .map((host) => host.trim().toLowerCase())
         .toSet();
+    final addedCatchAllRules =
+        previousIngress.any((rule) => _isCatchAllIngressRule(rule as Map))
+        ? const <dynamic>[]
+        : writtenIngress
+              .where((rule) => _isCatchAllIngressRule(rule as Map))
+              .toList();
+    if (addedCatchAllRules.isNotEmpty &&
+        (addedCatchAllRules.length != 1 ||
+            currentIngress.any(
+              (rule) =>
+                  !normalizedHosts.contains(
+                    (rule['hostname'] as String?)?.trim().toLowerCase(),
+                  ) &&
+                  !previousIngress.any(
+                    (original) => _sameJson(original, rule),
+                  ) &&
+                  !_sameJson(addedCatchAllRules.single, rule),
+            ))) {
+      return false;
+    }
     bool affected(dynamic rule) =>
         rule is Map &&
-        normalizedHosts.contains(
-          (rule['hostname'] as String?)?.trim().toLowerCase(),
-        );
+        (normalizedHosts.contains(
+              (rule['hostname'] as String?)?.trim().toLowerCase(),
+            ) ||
+            addedCatchAllRules.any((catchAll) => _sameJson(catchAll, rule)));
     final previousRules = previousIngress.where(affected).toList();
     final writtenRules = writtenIngress.where(affected).toList();
     final currentRules = currentIngress.where(affected).toList();
@@ -778,10 +910,15 @@ class CloudflareApiService {
       return false;
     }
     if (_sameJson(mergedIngress, currentIngress)) return true;
+    final restoredConfiguration = {...currentConfig, 'ingress': mergedIngress};
+    if (mergedIngress.isEmpty &&
+        !previousConfiguration.containsKey('ingress')) {
+      restoredConfiguration.remove('ingress');
+    }
     await setTunnelConfiguration(
       accountId: accountId,
       tunnelId: tunnelId,
-      configuration: {...currentConfig, 'ingress': mergedIngress},
+      configuration: restoredConfiguration,
     );
     return true;
   }

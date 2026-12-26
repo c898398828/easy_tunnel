@@ -58,8 +58,20 @@ jobs:
       - name: Run unit tests
         run: flutter test --no-pub
 
+      - name: Read application release identity
+        id: release
+        shell: powershell
+        run: |
+          . ../installer/release_layout.ps1
+          $application = Get-EasyTunnelApplicationVersion -PubspecPath pubspec.yaml
+          $layout = Get-EasyTunnelReleaseLayout -Version $application.Version
+          "version=$($layout.Version)" >> $env:GITHUB_OUTPUT
+          "base=$($layout.BaseVersion)" >> $env:GITHUB_OUTPUT
+          "build=$($application.BuildNumber)" >> $env:GITHUB_OUTPUT
+          "channel=$($layout.Channel)" >> $env:GITHUB_OUTPUT
+
       - name: Build Windows Runner (Release)
-        run: flutter build windows --release
+        run: flutter build windows --release --no-pub --build-name "${{ steps.release.outputs.base }}" --build-number "${{ steps.release.outputs.build }}" --dart-define=EASY_TUNNEL_VERSION=${{ steps.release.outputs.version }} --dart-define=EASY_TUNNEL_CHANNEL=${{ steps.release.outputs.channel }} --dart-define=EASY_TUNNEL_BUILD_NUMBER=${{ steps.release.outputs.build }}
 
       - name: Installer and publishing regressions
         working-directory: .

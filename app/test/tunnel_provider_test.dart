@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:easy_tunnel/models/tunnel_model.dart';
 import 'package:easy_tunnel/providers/tunnel_provider.dart';
@@ -15,6 +16,11 @@ class _FakeStorage extends StorageService {
 
   @override
   Future<AppConfig> load() async => stored;
+
+  @override
+  File get usageHistoryFile => File(
+    '${Directory.systemTemp.path}/easy-tunnel-provider-$pid-${identityHashCode(this)}-usage_history.json',
+  );
 
   @override
   Future<void> save(AppConfig config) async {
@@ -38,7 +44,8 @@ void main() {
 
   test('addTunnel 持久化并可查询', () async {
     await provider.addTunnel(
-        TunnelModel(id: 'a', name: 'web', targetPort: 8080));
+      TunnelModel(id: 'a', name: 'web', targetPort: 8080),
+    );
     expect(provider.tunnels.length, 1);
     expect(provider.tunnelById('a')?.name, 'web');
     expect(storage.stored.tunnels.length, 1);
@@ -46,7 +53,8 @@ void main() {
 
   test('removeTunnel 删除并持久化', () async {
     await provider.addTunnel(
-        TunnelModel(id: 'a', name: 'web', targetPort: 8080));
+      TunnelModel(id: 'a', name: 'web', targetPort: 8080),
+    );
     await provider.removeTunnel('a');
     expect(provider.tunnels, isEmpty);
     expect(storage.stored.tunnels, isEmpty);
@@ -54,12 +62,21 @@ void main() {
 
   test('conflictCount 只统计被隧道进程占用的端口', () async {
     await provider.addTunnel(
-        TunnelModel(id: 'a', name: 'web', targetPort: 8080));
+      TunnelModel(id: 'a', name: 'web', targetPort: 8080),
+    );
     provider.portStatuses['a'] = const PortStatus(
-        port: 8080, inUse: true, pid: 1, processName: 'node.exe');
+      port: 8080,
+      inUse: true,
+      pid: 1,
+      processName: 'node.exe',
+    );
     expect(provider.conflictCount, 0);
     provider.portStatuses['a'] = const PortStatus(
-        port: 8080, inUse: true, pid: 2, processName: 'cloudflared.exe');
+      port: 8080,
+      inUse: true,
+      pid: 2,
+      processName: 'cloudflared.exe',
+    );
     expect(provider.conflictCount, 1);
     provider.tunnels.first.status = TunnelStatus.running;
     expect(provider.conflictCount, 0);
@@ -74,20 +91,23 @@ void main() {
       portMonitor: PortMonitorServiceStub(),
       docker: DockerServiceStub(),
     );
-    await p.addTunnel(TunnelModel(
-      id: 'cf',
-      name: 'web',
-      targetPort: 8080,
-      provider: 'cloudflare',
-      mode: 'custom',
-      customDomain: 'a.example.com',
-      token: 'cf-token',
-    ));
+    await p.addTunnel(
+      TunnelModel(
+        id: 'cf',
+        name: 'web',
+        targetPort: 8080,
+        provider: 'cloudflare',
+        mode: 'custom',
+        customDomain: 'a.example.com',
+        token: 'cf-token',
+      ),
+    );
     await p.startTunnel('cf');
     expect(engine.startCount, 1);
 
     engine.onLine!(
-        '2026-11-13T00:00:00Z INF Registered tunnel connection connIndex=0');
+      '2026-11-13T00:00:00Z INF Registered tunnel connection connIndex=0',
+    );
     final t = p.tunnelById('cf')!;
     expect(t.status, TunnelStatus.running);
     expect(t.publicUrl, 'https://a.example.com');
@@ -104,15 +124,17 @@ void main() {
       portMonitor: PortMonitorServiceStub(),
       docker: DockerServiceStub(),
     );
-    await p.addTunnel(TunnelModel(
-      id: 'ng',
-      name: 'web',
-      targetPort: 8080,
-      provider: 'ngrok',
-      mode: 'custom',
-      customDomain: 'a.example.com',
-      token: 'ng-token',
-    ));
+    await p.addTunnel(
+      TunnelModel(
+        id: 'ng',
+        name: 'web',
+        targetPort: 8080,
+        provider: 'ngrok',
+        mode: 'custom',
+        customDomain: 'a.example.com',
+        token: 'ng-token',
+      ),
+    );
     await p.startTunnel('ng');
     expect(engine.startCount, 1);
 
@@ -133,14 +155,16 @@ void main() {
       portMonitor: PortMonitorServiceStub(),
       docker: DockerServiceStub(),
     );
-    await p.addTunnel(TunnelModel(
-      id: 'no-token',
-      name: 'web',
-      targetPort: 8080,
-      provider: 'cloudflare',
-      mode: 'custom',
-      customDomain: 'a.example.com',
-    ));
+    await p.addTunnel(
+      TunnelModel(
+        id: 'no-token',
+        name: 'web',
+        targetPort: 8080,
+        provider: 'cloudflare',
+        mode: 'custom',
+        customDomain: 'a.example.com',
+      ),
+    );
     await p.startTunnel('no-token');
 
     final t = p.tunnelById('no-token')!;
@@ -159,8 +183,7 @@ void main() {
       portMonitor: PortMonitorServiceStub(),
       docker: DockerServiceStub(),
     );
-    await fast.addTunnel(
-        TunnelModel(id: 'x', name: 'web', targetPort: 8080));
+    await fast.addTunnel(TunnelModel(id: 'x', name: 'web', targetPort: 8080));
     await fast.startTunnel('x');
 
     final deadline = DateTime.now().add(const Duration(seconds: 10));
@@ -184,8 +207,7 @@ void main() {
       portMonitor: PortMonitorServiceStub(),
       docker: DockerServiceStub(),
     );
-    await raced.addTunnel(
-        TunnelModel(id: 'y', name: 'web', targetPort: 8080));
+    await raced.addTunnel(TunnelModel(id: 'y', name: 'web', targetPort: 8080));
 
     final startFuture = raced.startTunnel('y');
     await raced.stopTunnel('y');
@@ -207,19 +229,27 @@ void main() {
       portMonitor: PortMonitorServiceStub(),
       docker: DockerServiceStub(),
     );
-    await p.addTunnel(TunnelModel(
-      id: 'cf-diag',
-      name: 'web',
-      targetPort: 8080,
-      provider: 'cloudflare',
-      mode: 'quick',
-    ));
+    await p.addTunnel(
+      TunnelModel(
+        id: 'cf-diag',
+        name: 'web',
+        targetPort: 8080,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ),
+    );
     await p.startTunnel('cf-diag');
 
     // 模拟 cloudflared 启动自检日志
-    engine.onLine!('INF Settings: map[no-autoupdate:true protocol:quic url:http://127.0.0.1:8080]');
-    engine.onLine!('INF | TCP Connectivity region1.v2.argotunnel.com PASS HTTP/2 connection successful |');
-    engine.onLine!('INF precheck component="TCP Connectivity" details="HTTP/2 connection successful"');
+    engine.onLine!(
+      'INF Settings: map[no-autoupdate:true protocol:quic url:http://127.0.0.1:8080]',
+    );
+    engine.onLine!(
+      'INF | TCP Connectivity region1.v2.argotunnel.com PASS HTTP/2 connection successful |',
+    );
+    engine.onLine!(
+      'INF precheck component="TCP Connectivity" details="HTTP/2 connection successful"',
+    );
     engine.onLine!('INF Starting metrics server on 127.0.0.1:20242/metrics');
 
     final t = p.tunnelById('cf-diag')!;
@@ -286,12 +316,12 @@ void main() {
 
 class PortMonitorServiceStub extends PortMonitorService {
   PortMonitorServiceStub()
-      : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
+    : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
 }
 
 class DockerServiceStub extends DockerService {
   DockerServiceStub()
-      : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
+    : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
 }
 
 class _FakeDeps extends DependencyService {

@@ -123,8 +123,9 @@ class DependencyService {
 
   Future<void> _ensureCloudflared(void Function(double)? onProgress) async {
     final target = File(cloudflaredPath);
-    if (await _isValidExecutable(target) && await _matchesExpected(target))
+    if (await _isValidExecutable(target) && await _matchesExpected(target)) {
       return;
+    }
     await _downloadFirstExecutable(
       _cloudflaredSources,
       target,
@@ -144,8 +145,9 @@ class DependencyService {
 
   Future<void> _ensureNgrok(void Function(double)? onProgress) async {
     final target = File(ngrokPath);
-    if (await _isValidExecutable(target) && await _matchesExpected(target))
+    if (await _isValidExecutable(target) && await _matchesExpected(target)) {
       return;
+    }
     final failures = <String>[];
     for (final source in _ngrokDirectSources) {
       try {
@@ -260,8 +262,9 @@ class DependencyService {
         limits: requestLimits,
         headers: {HttpHeaders.userAgentHeader: 'EasyTunnel/1.2.1'},
         onHeaders: (response) {
-          if (response.statusCode != HttpStatus.ok)
+          if (response.statusCode != HttpStatus.ok) {
             throw HttpException('下载源返回 HTTP ${response.statusCode}');
+          }
           total = response.contentLength;
           sink = part.openWrite();
           unawaited(sink!.done.catchError((_) {}));
@@ -300,8 +303,9 @@ class DependencyService {
       final handle = await file.open();
       try {
         final header = await handle.read(64);
-        if (header.length != 64 || header[0] != 0x4D || header[1] != 0x5A)
+        if (header.length != 64 || header[0] != 0x4D || header[1] != 0x5A) {
           return false;
+        }
         final offset =
             header[60] |
             (header[61] << 8) |

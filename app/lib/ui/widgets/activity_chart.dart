@@ -10,6 +10,7 @@ class ActivityChart extends StatefulWidget {
   final DateTime? customStart;
   final DateTime? customEnd;
   final DateTime Function()? now;
+  final DateTime Function(int year, int month, int day)? calendarDate;
 
   const ActivityChart({
     super.key,
@@ -17,6 +18,7 @@ class ActivityChart extends StatefulWidget {
     this.customStart,
     this.customEnd,
     this.now,
+    this.calendarDate,
   });
 
   @override
@@ -25,6 +27,12 @@ class ActivityChart extends StatefulWidget {
 
 class _ActivityChartState extends State<ActivityChart> {
   int? _hoveredIndex;
+
+  DateTime _calendarDay(DateTime time, [int offset = 0]) =>
+      widget.calendarDate?.call(time.year, time.month, time.day + offset) ??
+      (time.isUtc
+          ? DateTime.utc(time.year, time.month, time.day + offset)
+          : DateTime(time.year, time.month, time.day + offset));
 
   @override
   Widget build(BuildContext context) {
@@ -51,8 +59,11 @@ class _ActivityChartState extends State<ActivityChart> {
 
                   double tooltipLeft = 0;
                   if (_hoveredIndex != null) {
-                    tooltipLeft = (_hoveredIndex! * slotWidth + slotWidth / 2 - 95)
-                        .clamp(8.0, totalWidth - 198);
+                    tooltipLeft =
+                        (_hoveredIndex! * slotWidth + slotWidth / 2 - 95).clamp(
+                          8.0,
+                          totalWidth - 198,
+                        );
                   }
 
                   return Stack(
@@ -63,8 +74,10 @@ class _ActivityChartState extends State<ActivityChart> {
                         Positioned(
                           left: 0,
                           right: 0,
-                          bottom: ((config.avgRatio * 96.0) - 6.0)
-                              .clamp(2.0, 92.0),
+                          bottom: ((config.avgRatio * 96.0) - 6.0).clamp(
+                            2.0,
+                            92.0,
+                          ),
                           child: Row(
                             children: [
                               Text(
@@ -79,8 +92,9 @@ class _ActivityChartState extends State<ActivityChart> {
                               Expanded(
                                 child: CustomPaint(
                                   painter: _DashedLinePainter(
-                                    color:
-                                        AppColors.amber.withValues(alpha: 0.75),
+                                    color: AppColors.amber.withValues(
+                                      alpha: 0.75,
+                                    ),
                                     dashWidth: 4,
                                     dashSpace: 3,
                                   ),
@@ -100,10 +114,12 @@ class _ActivityChartState extends State<ActivityChart> {
                             final hasData = fillRatio > 0.0;
                             final isHovered = _hoveredIndex == i;
                             final totalReqs = config.counts[i] ?? 0;
-                            final successReqs =
-                                (config.successes[i] ?? 0).clamp(0, totalReqs);
-                            final errorReqs =
-                                (totalReqs - successReqs).clamp(0, totalReqs);
+                            final successReqs = (config.successes[i] ?? 0)
+                                .clamp(0, totalReqs);
+                            final errorReqs = (totalReqs - successReqs).clamp(
+                              0,
+                              totalReqs,
+                            );
 
                             return Expanded(
                               child: MouseRegion(
@@ -113,7 +129,8 @@ class _ActivityChartState extends State<ActivityChart> {
                                 child: Container(
                                   color: Colors.transparent,
                                   padding: const EdgeInsets.symmetric(
-                                      horizontal: 1.5),
+                                    horizontal: 1.5,
+                                  ),
                                   child: Align(
                                     alignment: Alignment.bottomCenter,
                                     child: Container(
@@ -124,16 +141,19 @@ class _ActivityChartState extends State<ActivityChart> {
                                             : AppColors.slotGray,
                                         borderRadius:
                                             const BorderRadius.vertical(
-                                                top: Radius.circular(1.5)),
+                                              top: Radius.circular(1.5),
+                                            ),
                                       ),
                                       child: Align(
                                         alignment: Alignment.bottomCenter,
                                         child: AnimatedFractionallySizedBox(
-                                          duration:
-                                              const Duration(milliseconds: 260),
+                                          duration: const Duration(
+                                            milliseconds: 260,
+                                          ),
                                           curve: Curves.easeOutCubic,
-                                          heightFactor:
-                                              hasData ? fillRatio : 0.0,
+                                          heightFactor: hasData
+                                              ? fillRatio
+                                              : 0.0,
                                           child: hasData
                                               ? Column(
                                                   children: [
@@ -141,19 +161,19 @@ class _ActivityChartState extends State<ActivityChart> {
                                                       Expanded(
                                                         flex: successReqs,
                                                         child: Container(
-                                                          decoration:
-                                                              BoxDecoration(
+                                                          decoration: BoxDecoration(
                                                             color: isHovered
                                                                 ? AppColors
-                                                                    .greenBright
+                                                                      .greenBright
                                                                 : AppColors
-                                                                    .green,
+                                                                      .green,
                                                             borderRadius:
-                                                                const BorderRadius
-                                                                    .vertical(
-                                                                    top: Radius
-                                                                        .circular(
-                                                                            1.5)),
+                                                                const BorderRadius.vertical(
+                                                                  top:
+                                                                      Radius.circular(
+                                                                        1.5,
+                                                                      ),
+                                                                ),
                                                           ),
                                                         ),
                                                       ),
@@ -161,24 +181,25 @@ class _ActivityChartState extends State<ActivityChart> {
                                                       Expanded(
                                                         flex: errorReqs,
                                                         child: Container(
-                                                          decoration:
-                                                              BoxDecoration(
+                                                          decoration: BoxDecoration(
                                                             color: isHovered
                                                                 ? AppColors
-                                                                    .amber
+                                                                      .amber
                                                                 : AppColors.red
-                                                                    .withValues(
+                                                                      .withValues(
                                                                         alpha:
-                                                                            0.85),
-                                                            borderRadius: successReqs ==
-                                                                    0
-                                                                ? const BorderRadius
-                                                                    .vertical(
-                                                                    top: Radius
-                                                                        .circular(
-                                                                            1.5))
+                                                                            0.85,
+                                                                      ),
+                                                            borderRadius:
+                                                                successReqs == 0
+                                                                ? const BorderRadius.vertical(
+                                                                    top:
+                                                                        Radius.circular(
+                                                                          1.5,
+                                                                        ),
+                                                                  )
                                                                 : BorderRadius
-                                                                    .zero,
+                                                                      .zero,
                                                           ),
                                                         ),
                                                       ),
@@ -197,18 +218,24 @@ class _ActivityChartState extends State<ActivityChart> {
                       ),
 
                       // 真实悬浮提示窗 (平时完全隐藏)
-                      if (_hoveredIndex != null && _hoveredIndex! < config.totalSlots)
+                      if (_hoveredIndex != null &&
+                          _hoveredIndex! < config.totalSlots)
                         Positioned(
                           top: 0,
                           left: tooltipLeft,
                           child: IgnorePointer(
                             child: Container(
                               width: 190,
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
                               decoration: BoxDecoration(
                                 color: const Color(0xF8181818),
                                 borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: const Color(0xFF383838)),
+                                border: Border.all(
+                                  color: const Color(0xFF383838),
+                                ),
                                 boxShadow: [
                                   BoxShadow(
                                     color: Colors.black.withValues(alpha: 0.7),
@@ -217,7 +244,11 @@ class _ActivityChartState extends State<ActivityChart> {
                                   ),
                                 ],
                               ),
-                              child: _buildTooltipContent(config, _hoveredIndex!, provider),
+                              child: _buildTooltipContent(
+                                config,
+                                _hoveredIndex!,
+                                provider,
+                              ),
                             ),
                           ),
                         ),
@@ -243,12 +274,46 @@ class _ActivityChartState extends State<ActivityChart> {
     );
   }
 
-  Widget _buildTooltipContent(_ChartConfig config, int index, TunnelProvider provider) {
+  Widget _buildTooltipContent(
+    _ChartConfig config,
+    int index,
+    TunnelProvider provider,
+  ) {
     final dateText = config.slotTitles[index];
+    if (config.impreciseSlots.contains(index)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            dateText,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '该时段精度不足',
+            style: TextStyle(fontSize: 11, color: AppColors.amber),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '细粒度统计已过期或计数超出范围，请扩大区间并选择完整小时或日期查看。',
+            style: TextStyle(fontSize: 9.5, color: AppColors.textSub),
+          ),
+        ],
+      );
+    }
     final reqs = config.counts[index] ?? 0;
     final success = config.successes[index] ?? 0;
-    final avgLat = provider.globalAvgLatencyMs > 0 ? '${provider.globalAvgLatencyMs.toStringAsFixed(0)}ms' : '--';
-    final successRate = reqs > 0 ? '${(success / reqs * 100).toStringAsFixed(0)}%' : '--';
+    final avgLat = provider.globalAvgLatencyMs > 0
+        ? '${provider.globalAvgLatencyMs.toStringAsFixed(0)}ms'
+        : '--';
+    final successRate = reqs > 0
+        ? '${(success / reqs * 100).toStringAsFixed(0)}%'
+        : '--';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -287,7 +352,10 @@ class _ActivityChartState extends State<ActivityChart> {
     );
   }
 
-  _ChartConfig _getChartConfig(TimeRangeOption option, TunnelProvider provider) {
+  _ChartConfig _getChartConfig(
+    TimeRangeOption option,
+    TunnelProvider provider,
+  ) {
     final now = widget.now?.call() ?? DateTime.now();
     final currentMinute = now.subtract(
       Duration(
@@ -299,8 +367,7 @@ class _ActivityChartState extends State<ActivityChart> {
     switch (option) {
       case TimeRangeOption.tenMinutes:
         // 最近 10 个自然分钟，最后一格为当前分钟。
-        final start = DateTime(now.year, now.month, now.day, now.hour, now.minute)
-            .subtract(const Duration(minutes: 9));
+        final start = currentMinute.subtract(const Duration(minutes: 9));
         return _buildConfig(
           provider,
           start: start,
@@ -324,25 +391,33 @@ class _ActivityChartState extends State<ActivityChart> {
         );
 
       case TimeRangeOption.oneDay:
-        // 自然日 00:00 至 23:00，每格一小时。
-        final dayStart = DateTime(now.year, now.month, now.day);
+        final dayStart = _calendarDay(now);
+        final dayEnd = _calendarDay(now, 1);
+        final hours =
+            dayEnd.difference(dayStart).inMicroseconds /
+            Duration.microsecondsPerHour;
+        final slots = hours.ceil();
+        String hourLabel(DateTime time) =>
+            '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
         return _buildConfig(
           provider,
           start: dayStart,
-          slotCount: 24,
+          slotCount: slots,
           slotDuration: const Duration(hours: 1),
           granularity: 'hour',
-          labels: ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00', '23:00'],
+          clipEnd: dayEnd,
+          labels: [
+            for (var index = 0; index < slots - 1; index += 4)
+              hourLabel(dayStart.add(Duration(hours: index))),
+            hourLabel(dayStart.add(Duration(hours: slots - 1))),
+          ],
+          titleFormatter: hourLabel,
         );
 
       case TimeRangeOption.oneWeek:
         // 本周一至周日。
-        final today = DateTime(now.year, now.month, now.day);
-        final monday = DateTime(
-          today.year,
-          today.month,
-          today.day - (today.weekday - 1),
-        );
+        final today = _calendarDay(now);
+        final monday = _calendarDay(today, -(today.weekday - 1));
         return _buildConfig(
           provider,
           start: monday,
@@ -369,7 +444,7 @@ class _ActivityChartState extends State<ActivityChart> {
 
       case TimeRangeOption.twentyFourHours:
         // 滚动最近 24 小时。
-        final end = DateTime(now.year, now.month, now.day, now.hour);
+        final end = currentMinute.subtract(Duration(minutes: now.minute));
         final start = end.subtract(const Duration(hours: 23));
         return _buildConfig(
           provider,
@@ -383,16 +458,23 @@ class _ActivityChartState extends State<ActivityChart> {
         );
 
       case TimeRangeOption.custom:
-        final start = widget.customStart ?? now.subtract(const Duration(hours: 1));
+        final start =
+            widget.customStart ?? now.subtract(const Duration(hours: 1));
         final end = widget.customEnd ?? now;
         final span = end.difference(start);
         final totalMinutes = span.inMinutes <= 0 ? 1 : span.inMinutes;
         final granularity = provider.usage.granularityForRange(start, end);
-        final hour = granularity == 'day' ? 0 : start.hour;
         final minute = granularity == 'minute' ? start.minute : 0;
-        final alignedStart = start.isUtc
-            ? DateTime.utc(start.year, start.month, start.day, hour, minute)
-            : DateTime(start.year, start.month, start.day, hour, minute);
+        final alignedStart = granularity == 'day'
+            ? _calendarDay(start)
+            : start.subtract(
+                Duration(
+                  minutes: start.minute - minute,
+                  seconds: start.second,
+                  milliseconds: start.millisecond,
+                  microseconds: start.microsecond,
+                ),
+              );
         final unitMinutes = granularity == 'day'
             ? 1440
             : (granularity == 'hour' ? 60 : 1);
@@ -438,8 +520,8 @@ class _ActivityChartState extends State<ActivityChart> {
 
       case TimeRangeOption.oneMonth:
         // 过去 31 个自然日，最后一格为今天。
-        final today = DateTime(now.year, now.month, now.day);
-        final start = DateTime(today.year, today.month, today.day - 30);
+        final today = _calendarDay(now);
+        final start = _calendarDay(today, -30);
         return _buildConfig(
           provider,
           start: start,
@@ -466,17 +548,15 @@ class _ActivityChartState extends State<ActivityChart> {
   }) {
     final counts = <int, int>{};
     final successes = <int, int>{};
+    final impreciseSlots = <int>{};
     final slotTitles = <String>[];
     var maxCount = 0;
 
-    final fmt = titleFormatter ??
-        (DateTime t) => '${t.month}/${t.day}';
+    final fmt = titleFormatter ?? (DateTime t) => '${t.month}/${t.day}';
 
     for (var i = 0; i < slotCount; i++) {
       final calendarDays = granularity == 'day' ? slotDuration.inDays : 0;
-      DateTime dayBoundary(int offset) => start.isUtc
-          ? DateTime.utc(start.year, start.month, start.day + offset)
-          : DateTime(start.year, start.month, start.day + offset);
+      DateTime dayBoundary(int offset) => _calendarDay(start, offset);
       final slotStart = calendarDays > 0
           ? dayBoundary(calendarDays * i)
           : start.add(slotDuration * i);
@@ -495,7 +575,9 @@ class _ActivityChartState extends State<ActivityChart> {
           bucketEnd,
           granularity,
         );
-        if (bucket.total > 0) {
+        if (!bucket.precise) {
+          impreciseSlots.add(i);
+        } else if (bucket.total > 0) {
           counts[i] = bucket.total;
           successes[i] = bucket.success;
           if (bucket.total > maxCount) maxCount = bucket.total;
@@ -522,16 +604,17 @@ class _ActivityChartState extends State<ActivityChart> {
       labels = ticks;
     }
 
-    final totalSum = counts.values.fold<int>(0, (acc, v) => acc + v);
-    final avgValue = slotCount > 0 ? totalSum / slotCount : 0.0;
-    final avgRatio =
-        maxCount > 0 ? (avgValue / maxCount).clamp(0.0, 1.0) : 0.0;
+    final totalSum = counts.values.fold<double>(0, (acc, v) => acc + v);
+    final preciseSlotCount = slotCount - impreciseSlots.length;
+    final avgValue = preciseSlotCount > 0 ? totalSum / preciseSlotCount : 0.0;
+    final avgRatio = maxCount > 0 ? (avgValue / maxCount).clamp(0.0, 1.0) : 0.0;
 
     return _ChartConfig(
       totalSlots: slotCount,
       fills: fills,
       counts: counts,
       successes: successes,
+      impreciseSlots: impreciseSlots,
       labels: labels,
       slotTitles: slotTitles,
       maxCount: maxCount,
@@ -546,6 +629,7 @@ class _ChartConfig {
   final Map<int, double> fills;
   final Map<int, int> counts;
   final Map<int, int> successes;
+  final Set<int> impreciseSlots;
   final List<String> labels;
   final List<String> slotTitles;
   final int maxCount;
@@ -557,6 +641,7 @@ class _ChartConfig {
     required this.fills,
     required this.counts,
     required this.successes,
+    required this.impreciseSlots,
     required this.labels,
     required this.slotTitles,
     required this.maxCount,
@@ -600,14 +685,14 @@ class _AxisLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Text(
-        text,
-        style: const TextStyle(
-          fontSize: 10,
-          fontFamily: 'Segoe UI',
-          fontWeight: FontWeight.w500,
-          color: AppColors.textMuted,
-        ),
-      );
+    text,
+    style: const TextStyle(
+      fontSize: 10,
+      fontFamily: 'Segoe UI',
+      fontWeight: FontWeight.w500,
+      color: AppColors.textMuted,
+    ),
+  );
 }
 
 class _TooltipRow extends StatelessWidget {
@@ -632,10 +717,7 @@ class _TooltipRow extends StatelessWidget {
           Expanded(
             child: Text(
               label,
-              style: const TextStyle(
-                fontSize: 9.5,
-                color: AppColors.textSub,
-              ),
+              style: const TextStyle(fontSize: 9.5, color: AppColors.textSub),
             ),
           ),
           Text(

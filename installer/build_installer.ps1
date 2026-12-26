@@ -16,7 +16,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if (-not $pubspecVersion) { throw 'Application version could not be read from pubspec.yaml. Pass -Version explicitly.' }
     $Version = $pubspecVersion.Split('+')[0]
 }
-if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.[1-9][0-9]*)?$') { throw "Unsupported installer version: $Version" }
+if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.(?:0|[1-9][0-9]*))?$') { throw "Unsupported installer version: $Version" }
 if ($pubspecVersion -and $pubspecVersion.Split('+')[0] -ne $Version) { throw 'Installer version differs from the application version.' }
 $numericVersion = ($Version -split '-')[0]
 $buildNumber = if ($pubspecVersion -and $pubspecVersion -match '\+([0-9]+)$') { [int]$Matches[1] } else { 0 }
@@ -40,8 +40,12 @@ $temporaryExe = Join-Path $stageRoot 'Setup.exe'
 $manifestPath = Join-Path $stageRoot 'package_manifest.txt'
 $versionPath = Join-Path $stageRoot 'package_version.txt'
 $versionSource = Join-Path $stageRoot 'BuildVersion.cs'
+$selfCheckSource = Join-Path $stageRoot 'StartupSelfCheck.cs'
+$selfCheckExecutable = Join-Path $stageRoot 'StartupSelfCheck.exe'
+$selfCheckManifest = Join-Path $stageRoot 'startup_files.txt'
 $snapshotPath = Join-Path $releaseDir 'data\app.so'
 $assetsPath = Join-Path $releaseDir 'data\flutter_assets'
+$preserveRecovery = $false
 
 try {
 $requiredFiles = @('easy_tunnel.exe', 'flutter_windows.dll', 'data\app.so', 'data\icudtl.dat')
@@ -50,9 +54,9 @@ foreach ($relative in $requiredFiles) {
     if (-not [IO.File]::Exists($source) -or (Get-Item -LiteralPath $source).Length -eq 0) { throw "Required release artifact is missing or empty: $source" }
 }
 if (-not [IO.Directory]::Exists($assetsPath)) { throw 'The release bundle has no Flutter assets.' }
-$runner = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $releaseDir 'easy_tunnel.exe'))
-$runnerVersion = @($runner.FileMajorPart, $runner.FileMinorPart, $runner.FileBuildPart, $runner.FilePrivatePart) -join '.'
-if ($runnerVersion -ne $fileVersion -or $runner.FileVersion -notin @($pubspecVersion, $fileVersion)) { throw "Release executable version differs from expected $fileVersion." }
+$exeVersionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $releaseDir 'easy_tunnel.exe'))
+$actualFileVersion = "$($exeVersionInfo.FileMajorPart).$($exeVersionInfo.FileMinorPart).$($exeVersionInfo.FileBuildPart).$($exeVersionInfo.FilePrivatePart)"
+if ($actualFileVersion -ne $fileVersion -or $exeVersionInfo.FileVersion -notin @($pubspecVersion, $fileVersion)) { throw "Release executable version differs from expected $fileVersion (got $actualFileVersion)." }
 $assetDirectories = New-Object 'System.Collections.Generic.Stack[string]'
 $assetDirectories.Push($assetsPath)
 $nonemptyAssets = 0
@@ -77,12 +81,51 @@ foreach ($file in Get-ChildItem -LiteralPath $releaseDir -File -Filter '*.dll' -
 Copy-Item -LiteralPath $snapshotPath -Destination (Join-Path $stageDir 'data\app.so')
 Copy-Item -LiteralPath (Join-Path $releaseDir 'data\icudtl.dat') -Destination (Join-Path $stageDir 'data\icudtl.dat')
 Copy-Item -LiteralPath $assetsPath -Destination (Join-Path $stageDir 'data') -Recurse -Force
-$forbiddenPatterns = @('config.json','usage_history.json','device.json','state.xml','*.token','*.local.json','tunnel.conf','*.pid','*.tmp','*.bak','extracted_icon.png')
+$forbiddenPatterns = @('config.json','usage_history.json','config.json.present','usage_history.json.present','device.json','state.xml','*.token','*.local.json','tunnel.conf','*.pid','*.tmp','*.bak','extracted_icon.png')
 foreach ($pattern in $forbiddenPatterns) {
     if (Get-ChildItem -LiteralPath $stageDir -Recurse -File -Force -Filter $pattern) { throw "Forbidden runtime artifact in release assets: $pattern" }
 }
 
 $files = @(Get-ChildItem -LiteralPath $stageDir -Recurse -File -Force | Sort-Object FullName)
+[IO.File]::WriteAllLines($selfCheckManifest, @($files | ForEach-Object {
+    $_.FullName.Substring($stageDir.Length + 1).Replace('\', '/')
+}), (New-Object Text.UTF8Encoding($false)))
+$selfCheckProgram = @'
+using System;
+using System.IO;
+using EasyTunnelInstaller;
+
+internal static class StartupSelfCheck
+{
+    private static int Main(string[] arguments)
+    {
+        if (arguments.Length != 4) return 2;
+        try
+        {
+            InstallerTransaction.ValidateApplicationStartup(arguments[0], arguments[1], arguments[2],
+                File.ReadAllLines(arguments[3]));
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
+    }
+}
+'@
+[IO.File]::WriteAllText($selfCheckSource, $selfCheckProgram, (New-Object Text.UTF8Encoding($false)))
+$selfCheckCompilerArguments = @(
+    '/nologo', '/target:exe', '/optimize+', '/codepage:65001', '/main:StartupSelfCheck',
+    '/r:System.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
+    '/r:System.Xml.dll', '/r:System.Web.Extensions.dll', "/out:$selfCheckExecutable",
+    (Join-Path $scriptDir 'InstallTransaction.cs'), $selfCheckSource
+)
+& $csc $selfCheckCompilerArguments
+if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($selfCheckExecutable)) { throw 'Application self-check verifier compilation failed.' }
+& $selfCheckExecutable $stageDir $Version ($buildNumber.ToString([Globalization.CultureInfo]::InvariantCulture)) $selfCheckManifest
+if ($LASTEXITCODE -ne 0) { throw 'Release application self-check failed.' }
+
 $manifest = @($files | ForEach-Object {
     $_.FullName.Substring($stageDir.Length + 1).Replace('\', '/') + [char]9 +
     $_.Length.ToString([Globalization.CultureInfo]::InvariantCulture) + [char]9 +
@@ -121,7 +164,7 @@ $compilerArguments = @(
     "/resource:$versionPath,package_version.txt", "/resource:$logoPath,app_logo.png",
     "/resource:$scriptDir\Uninstall.ps1,Uninstall.ps1",
     '/r:System.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
-    '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Xml.dll',
+    '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Xml.dll', '/r:System.Web.Extensions.dll',
     "/out:$temporaryExe",
     (Join-Path $scriptDir 'Setup.cs'), (Join-Path $scriptDir 'InstallTransaction.cs'), $versionSource
 )
@@ -149,18 +192,56 @@ try {
 $versionReader = New-Object IO.StreamReader($assembly.GetManifestResourceStream('package_version.txt'))
 try { if ($versionReader.ReadToEnd() -ne $Version) { throw 'Compiled installer version differs from its inputs.' } }
 finally { $versionReader.Dispose() }
-if ([IO.File]::Exists($outExe)) { [IO.File]::Replace($temporaryExe, $outExe, (Join-Path $stageRoot 'previous-installer.exe')) }
-else { [IO.File]::Move($temporaryExe, $outExe) }
-$hash = (Get-FileHash -LiteralPath $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$hash = (Get-FileHash -LiteralPath $temporaryExe -Algorithm SHA256).Hash.ToLowerInvariant()
 $sums = Join-Path $distDir 'SHA256SUMS.txt'
 $stagedSums = Join-Path $stageRoot 'SHA256SUMS.txt'
-[IO.File]::WriteAllText($stagedSums, "$hash *$([IO.Path]::GetFileName($outExe))`n", (New-Object Text.UTF8Encoding($false)))
-if ([IO.File]::Exists($sums)) { [IO.File]::Replace($stagedSums, $sums, (Join-Path $stageRoot 'previous-sums.txt')) }
-else { [IO.File]::Move($stagedSums, $sums) }
+[IO.File]::WriteAllText($stagedSums, "$hash *$([IO.Path]::GetFileName($outExe))" + [Environment]::NewLine, (New-Object Text.UTF8Encoding($false)))
+$pathHash = [Security.Cryptography.SHA256]::Create()
+try { $mutexDigest = ([BitConverter]::ToString($pathHash.ComputeHash([Text.Encoding]::UTF8.GetBytes($outExe.ToLowerInvariant())))).Replace('-', '') }
+finally { $pathHash.Dispose() }
+$outputMutex = [Threading.Mutex]::new($false, ('Local\EasyTunnelBuild_' + $mutexDigest))
+$heldOutputMutex = $false
+$installerReplaced = $false
+$previousInstaller = Join-Path $stageRoot 'previous-installer.exe'
+try {
+    try { $heldOutputMutex = $outputMutex.WaitOne(30000) }
+    catch [Threading.AbandonedMutexException] { $heldOutputMutex = $true }
+    if (-not $heldOutputMutex) { throw 'Another build is updating the installer outputs.' }
+    foreach ($target in @($outExe, $sums)) {
+        if ([IO.Directory]::Exists($target)) { throw 'A directory occupies an installer output file.' }
+        if ([IO.File]::Exists($target)) {
+            $preflight = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            $preflight.Dispose()
+        }
+    }
+    if ([IO.File]::Exists($outExe)) { [IO.File]::Replace($temporaryExe, $outExe, $previousInstaller) }
+    else { [IO.File]::Move($temporaryExe, $outExe) }
+    $installerReplaced = $true
+    if ([IO.File]::Exists($sums)) { [IO.File]::Replace($stagedSums, $sums, (Join-Path $stageRoot 'previous-sums.txt')) }
+    else { [IO.File]::Move($stagedSums, $sums) }
+} catch {
+    if ($installerReplaced) {
+        try {
+            if ([IO.File]::Exists($previousInstaller)) { [IO.File]::Replace($previousInstaller, $outExe, [NullString]::Value) }
+            else { [IO.File]::Delete($outExe) }
+        } catch {
+            $preserveRecovery = $true
+            throw "Installer output rollback failed. Recovery files are in $stageRoot."
+        }
+    }
+    throw
+} finally {
+    if ($heldOutputMutex) { $outputMutex.ReleaseMutex() }
+    $outputMutex.Dispose()
+}
 Write-Output ([pscustomobject]@{ Installer = $outExe; Version = $Version; Size = (Get-Item -LiteralPath $outExe).Length; SHA256 = $hash })
 
 } finally {
-    if ($stageRoot.StartsWith($distPrefix, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($stageRoot) -match '^\.easy_tunnel_build_[0-9a-f]{32}$') {
-        if ([IO.Directory]::Exists($stageRoot)) { Remove-Item -LiteralPath $stageRoot -Recurse -Force }
+    if (-not $preserveRecovery -and $stageRoot.StartsWith($distPrefix, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($stageRoot) -match '^\.easy_tunnel_build_[0-9a-f]{32}$') {
+        for ($attempt = 0; $attempt -lt 20 -and [IO.Directory]::Exists($stageRoot); $attempt++) {
+            try { Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction Stop }
+            catch { Start-Sleep -Milliseconds 250 }
+        }
     }
 }
+exit 0

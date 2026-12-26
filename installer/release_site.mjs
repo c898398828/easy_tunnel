@@ -10,7 +10,7 @@ export const repo = 'c898398828/easy_tunnel';
 export const host = 'https://tunnel.0uu0.xyz';
 
 export function parse(version) {
-  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(rc|beta)\.([1-9]\d*))?$/.exec(version);
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(rc|beta)\.(0|[1-9]\d*))?$/.exec(version);
   if (!match || match[0] !== version) throw Error('Unsupported version: ' + version);
   const channel = match[4] || 'stable';
   const order = [...match.slice(1,4), {beta:0,rc:1,stable:2}[channel], match[5] || 0].map(Number);
@@ -40,7 +40,8 @@ export function validate(m, channel, base = host) {
       m.tag !== 'v'+v || !Number.isFinite(Date.parse(m.publishedAt)) ||
       !d || d.fileName !== name || d.url !== base+'/releases/v'+v+'/'+name ||
       !Number.isSafeInteger(d.size) || d.size < 1024 || !/^[a-f0-9]{64}$/.test(d.sha256) ||
-      m.releaseNotesUrl !== base+'/changelog/'+v+'.md') {
+      ![base+'/changelog/'+v+'.md', base+'/releases/v'+v+'/CHANGELOG.md'].includes(m.releaseNotesUrl) ||
+      (m.buildNumber != null && !/^(0|[1-9]\d*)$/.test(m.buildNumber))) {
     throw Error('Invalid '+channel+' manifest');
   }
   return m;
@@ -59,19 +60,32 @@ export function render(m, catalog, base = host) {
   });
   const size = n => (n/1048576).toFixed(2);
   const deps = [];
+  const dependencyMetadata = {};
   for (const key of ['cloudflared','ngrok']) {
     const dep = m.dependencies?.[key];
     if (!dep || ![base+'/bin/',base+'/releases/'+m.tag+'/bin/'].some(p => dep.url === p+key+'.exe')
-      || !/^[a-f0-9]{64}$/.test(dep.sha256) || !Number.isSafeInteger(dep.size)) continue;
+      || !/^[a-f0-9]{64}$/.test(dep.sha256) || !Number.isSafeInteger(dep.size) || dep.size < 1024) continue;
+    dependencyMetadata[key] = dep;
     deps.push('<li><a href="'+dep.url+'">'+key+'.exe</a> · '+size(dep.size)+' MB · <code>'+dep.sha256+'</code></li>');
   }
   const values = {
-    VERSION:m.version, CHANNEL_LABEL:channels[m.channel], CHANNEL_LINKS:links.join(''),
+    VERSION:m.version, BUILD_NUMBER:m.buildNumber ?? '—', CHANNEL_LABEL:channels[m.channel], CHANNEL_LINKS:links.join(''),
     PUBLISHED_AT:new Date(m.publishedAt).toISOString().replace('.000Z','Z'),
-    INSTALLER_NAME:d.fileName, INSTALLER_URL:d.url, INSTALLER_SIZE:size(d.size),
+    INSTALLER_NAME:d.fileName, INSTALLER_URL:d.url, INSTALLER_SIZE:size(d.size), INSTALLER_BYTES:d.size,
     INSTALLER_SHA256:d.sha256, GITHUB_URL:'https://github.com/'+repo+'/releases/download/'+m.tag+'/'+d.fileName,
     CHANGELOG_URL:m.releaseNotesUrl, BASE_URL:base, PREFIX:prefix(m.channel),
     DEPENDENCIES:deps.length ? '<ul class="dep-list">'+deps.join('')+'</ul>' : '',
+    MANIFEST_KEY:prefix(m.channel)+'latest.json', MANIFEST_URL:'/'+prefix(m.channel)+'latest.json',
+    HEALTH_KEY:prefix(m.channel)+'health.txt',
+    INSTALLER_URL_JSON:JSON.stringify(d.url),
+    GITHUB_URL_JSON:JSON.stringify('https://github.com/'+repo+'/releases/download/'+m.tag+'/'+d.fileName),
+    CHANGELOG_URL_JSON:JSON.stringify(m.releaseNotesUrl), BASE_URL_JSON:JSON.stringify(base),
+    MANIFEST_URL_JSON:JSON.stringify(base+'/'+prefix(m.channel)+'latest.json'),
+    HEALTH_URL_JSON:JSON.stringify(base+'/'+prefix(m.channel)+'health.txt'),
+    RELEASE_SUMS_URL_JSON:JSON.stringify(base+'/releases/'+m.tag+'/SHA256SUMS.txt'),
+    DEPENDENCY_SUMS_URL_JSON:JSON.stringify(Object.keys(dependencyMetadata).length ?
+      new URL('SHA256SUMS.txt', Object.values(dependencyMetadata)[0].url).href : ''),
+    DEPENDENCIES_JSON:JSON.stringify(dependencyMetadata),
   };
   return template.replace(/__([A-Z0-9_]+)__/g, (_,key) => {
     if (!Object.hasOwn(values,key)) throw Error('Unknown template field: '+key);

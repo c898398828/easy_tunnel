@@ -6,6 +6,51 @@ import 'package:uuid/uuid.dart';
 
 import 'safe_errors.dart';
 
+const storedJsonPresence = 'EasyTunnel stored data v1\n';
+
+File storedJsonPresenceFile(File file) => File('${file.path}.present');
+
+Future<bool> _hasPresence(File file) async {
+  final marker = storedJsonPresenceFile(file);
+  final List<int> bytes;
+  try {
+    bytes = await marker.readAsBytes();
+  } on PathNotFoundException {
+    return false;
+  }
+  if (!_sameBytes(bytes, utf8.encode(storedJsonPresence))) {
+    throw FileSystemException('数据存在记录损坏，请修复后重试', marker.path);
+  }
+  return true;
+}
+
+Future<void> checkStoredJsonPresence(File file) async {
+  if (await _hasPresence(file) && !await file.exists()) {
+    throw FileSystemException('此前保存的数据文件已丢失，已暂停写入，请恢复原件后重试', file.path);
+  }
+}
+
+Future<bool> _rememberPresence(File file) async {
+  await checkStoredJsonPresence(file);
+  if (await _hasPresence(file)) return false;
+  final marker = storedJsonPresenceFile(file);
+  await marker.parent.create(recursive: true);
+  try {
+    await marker.create(exclusive: true);
+  } on FileSystemException {
+    await checkStoredJsonPresence(file);
+    if (await _hasPresence(file)) return false;
+    rethrow;
+  }
+  try {
+    await marker.writeAsString(storedJsonPresence, flush: true);
+  } catch (_) {
+    await marker.delete();
+    rethrow;
+  }
+  return true;
+}
+
 /// 配置和统计共用读写保护。已入队的保存先完成，读取期间及失败后暂停新的保存。
 class StoredJson<T> {
   Future<void> _writes = Future.value();
@@ -21,11 +66,13 @@ class StoredJson<T> {
     File file,
     T Function(Map<String, dynamic>) decode, {
     void Function(Map<String, dynamic>)? validate,
+    bool protectMissing = false,
   }) {
     return _reading ??= _load(
       file,
       decode,
       validate,
+      protectMissing,
     ).whenComplete(() => _reading = null);
   }
 
@@ -33,16 +80,19 @@ class StoredJson<T> {
     File file,
     T Function(Map<String, dynamic>) decode,
     void Function(Map<String, dynamic>)? validate,
+    bool protectMissing,
   ) async {
     _writeBlock = FileSystemException('数据尚未成功读取，已暂停写入', file.path);
     await _writes;
     final List<int> bytes;
     try {
+      if (protectMissing) await checkStoredJsonPresence(file);
       bytes = await file.readAsBytes();
     } on PathNotFoundException {
       _writeBlock = null;
       return null;
     }
+    if (protectMissing) await _rememberPresence(file);
 
     T? preview;
     Object? parseError;
@@ -69,9 +119,28 @@ class StoredJson<T> {
     return preview;
   }
 
-  Future<void> write(Future<void> Function() save) async {
+  Future<void> write(
+    Future<void> Function() save, {
+    File? protectedFile,
+  }) async {
     checkRead();
-    final write = _writes.then((_) => save());
+    final write = _writes.then((_) async {
+      final created =
+          protectedFile != null && await _rememberPresence(protectedFile);
+      try {
+        await save();
+      } catch (_) {
+        if (created &&
+            await FileSystemEntity.type(
+                  protectedFile.path,
+                  followLinks: false,
+                ) ==
+                FileSystemEntityType.notFound) {
+          await storedJsonPresenceFile(protectedFile).delete();
+        }
+        rethrow;
+      }
+    });
     _writes = write.catchError((_) {});
     await write;
   }

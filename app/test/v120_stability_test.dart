@@ -10,7 +10,8 @@ import 'package:easy_tunnel/services/docker_service.dart';
 import 'package:easy_tunnel/services/port_monitor_service.dart';
 import 'package:easy_tunnel/services/storage_service.dart';
 import 'package:easy_tunnel/services/tunnel_engine.dart';
-import 'package:easy_tunnel/services/parsers.dart' show isCloudflareQuickRateLimit;
+import 'package:easy_tunnel/services/parsers.dart'
+    show isCloudflareQuickRateLimit;
 import 'package:easy_tunnel/services/usage_history_service.dart';
 
 class _MemStorage extends StorageService {
@@ -20,8 +21,12 @@ class _MemStorage extends StorageService {
   _MemStorage() : super(File('unused_v120.json'));
 
   @override
-  Future<AppConfig> load() async =>
-      AppConfig.fromJson(stored.toJson());
+  Future<AppConfig> load() async => AppConfig.fromJson(stored.toJson());
+
+  @override
+  File get usageHistoryFile => File(
+    '${Directory.systemTemp.path}/easy-tunnel-stability-$pid-${identityHashCode(this)}-usage_history.json',
+  );
 
   @override
   Future<String> loadOrCreateDeviceId() async => 'test-device-v120';
@@ -29,7 +34,10 @@ class _MemStorage extends StorageService {
   @override
   Future<void> save(AppConfig config) async {
     saveCalls += 1;
-    if (failNextSave) {
+    if (failNextSave &&
+        !config.settings.pendingCloudCleanups.any(
+          (item) => item.expectedTunnelName != null,
+        )) {
       failNextSave = false;
       throw const FileSystemException('simulated disk write failure');
     }
@@ -38,13 +46,11 @@ class _MemStorage extends StorageService {
 }
 
 class _PortStub extends PortMonitorService {
-  _PortStub()
-      : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
+  _PortStub() : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
 }
 
 class _DockerStub extends DockerService {
-  _DockerStub()
-      : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
+  _DockerStub() : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
 }
 
 class _DepsStub extends DependencyService {
@@ -189,6 +195,21 @@ class _AutoCfFakeApi extends CloudflareApiService {
   _AutoCfFakeApi() : super(apiToken: 'fake-token');
 
   @override
+  Future<bool> verifyToken() async => true;
+
+  @override
+  Future<List<CloudflareZone>> listZones() async => const [
+    CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
+  ];
+
+  @override
+  Future<List<CloudflareTunnelSummary>> listTunnels(String accountId) async => [
+    for (final id in createdTunnelIds)
+      if (!deletedTunnelIds.contains(id))
+        CloudflareTunnelSummary(id: id, name: id, status: 'inactive'),
+  ];
+
+  @override
   Future<List<CloudflareDnsRecord>> listDnsRecords({
     required String zoneId,
     required String hostname,
@@ -245,6 +266,11 @@ class _AutoCfFakeApi extends CloudflareApiService {
     createTunnelCalls += 1;
     final id = 'cf-tun-$createTunnelCalls';
     createdTunnelIds.add(id);
+    configurations[id] = {
+      'ingress': [
+        {'service': 'http_status:404'},
+      ],
+    };
     return CloudflareCreatedTunnel(
       id: id,
       name: name,
@@ -318,7 +344,9 @@ class _AutoCfFakeApi extends CloudflareApiService {
     if (failUpsertAfterServerWrite) {
       final dnsId = 'dns-lost-$upsertDnsCalls';
       dnsToTunnel[dnsId] = tunnelId;
-      remoteDnsByHost.putIfAbsent(normalized, () => []).add(
+      remoteDnsByHost
+          .putIfAbsent(normalized, () => [])
+          .add(
             CloudflareDnsRecord(
               id: dnsId,
               type: 'CNAME',
@@ -327,7 +355,9 @@ class _AutoCfFakeApi extends CloudflareApiService {
               proxied: true,
             ),
           );
-      throw const SocketException('connection reset while reading DNS response');
+      throw const SocketException(
+        'connection reset while reading DNS response',
+      );
     }
     if (concurrentConflictHosts.contains(normalized)) {
       throw CloudflareDnsConflictException(
@@ -346,7 +376,9 @@ class _AutoCfFakeApi extends CloudflareApiService {
     }
     final dnsId = 'dns-$upsertDnsCalls';
     dnsToTunnel[dnsId] = tunnelId;
-    remoteDnsByHost.putIfAbsent(normalized, () => []).add(
+    remoteDnsByHost
+        .putIfAbsent(normalized, () => [])
+        .add(
           CloudflareDnsRecord(
             id: dnsId,
             type: 'CNAME',
@@ -409,8 +441,10 @@ class _InstantRetryProvider extends TunnelProvider {
   Duration retryDelay(int attempt) => Duration.zero;
 }
 
-Future<void> _waitUntil(bool Function() condition,
-    {Duration timeout = const Duration(seconds: 5)}) async {
+Future<void> _waitUntil(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
   final deadline = DateTime.now().add(timeout);
   while (!condition() && DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -438,21 +472,23 @@ class _ReviewProvider extends TunnelProvider {
   final _history = _ReviewHistory();
   final scheduledAttempts = <int>[];
 
-  _ReviewProvider(_ReviewEngine fake, _AutoCfFakeApi api,
-      {Duration cooldown = const Duration(minutes: 1)})
-      : super(
-          storage: _MemStorage(),
-          deps: _DepsStub(),
-          engine: fake,
-          portMonitor: _PortStub(),
-          docker: _DockerStub(),
-          cloudflareApiFactory: (_) => api,
-          jitterMs: (_) => 0,
-          quickCooldownDuration: (streak, {int? retryAfterSeconds}) =>
-              retryAfterSeconds == null
-                  ? cooldown
-                  : Duration(seconds: retryAfterSeconds),
-        ) {
+  _ReviewProvider(
+    _ReviewEngine fake,
+    _AutoCfFakeApi api, {
+    Duration cooldown = const Duration(minutes: 1),
+  }) : super(
+         storage: _MemStorage(),
+         deps: _DepsStub(),
+         engine: fake,
+         portMonitor: _PortStub(),
+         docker: _DockerStub(),
+         cloudflareApiFactory: (_) => api,
+         jitterMs: (_) => 0,
+         quickCooldownDuration: (streak, {int? retryAfterSeconds}) =>
+             retryAfterSeconds == null
+             ? cooldown
+             : Duration(seconds: retryAfterSeconds),
+       ) {
     deviceId = 'test-device';
     settings
       ..cloudflareApiToken = 'fake-token'
@@ -512,13 +548,15 @@ void main() {
     }
 
     Future<void> start(String id, {String provider = 'cloudflare'}) async {
-      await p.addTunnel(TunnelModel(
-        id: id,
-        name: id,
-        targetPort: 8787,
-        provider: provider,
-        mode: 'quick',
-      ));
+      await p.addTunnel(
+        TunnelModel(
+          id: id,
+          name: id,
+          targetPort: 8787,
+          provider: provider,
+          mode: 'quick',
+        ),
+      );
       await p.startTunnel(id);
     }
 
@@ -534,8 +572,10 @@ void main() {
       setupProvider(cooldown: const Duration(milliseconds: 60));
       await start('q');
       fail('q', rateLimit);
-      await _waitUntil(() => engine.startCount >= 2,
-          timeout: const Duration(seconds: 2));
+      await _waitUntil(
+        () => engine.startCount >= 2,
+        timeout: const Duration(seconds: 2),
+      );
       expect(engine.startedIds, ['q', 'q']);
     });
 
@@ -557,8 +597,9 @@ void main() {
       await start('a');
       await start('b');
       fail('a', 'ERR failed to connect to edge: i/o timeout');
-      await _waitUntil(() =>
-          p.quickQueuedIds.contains('a') && engine.startedIds.contains('b'));
+      await _waitUntil(
+        () => p.quickQueuedIds.contains('a') && engine.startedIds.contains('b'),
+      );
       expect(p.quickQueuedIds, contains('a'));
       await p.stopTunnel('b');
       await _waitUntil(() => engine.startCount >= 3);
@@ -607,10 +648,10 @@ void main() {
       engine.latestHandle('a')!.onUrl('https://demo-a.ngrok-free.dev');
       p.settings.ngrokToken = 'demo-account-b';
       expect(p.findLocalNgrokOccupant(mode: 'quick'), isNull);
-      expect(p.findLocalNgrokOccupant(
-        mode: 'quick',
-        token: 'demo-account-a',
-      )?.id, 'a');
+      expect(
+        p.findLocalNgrokOccupant(mode: 'quick', token: 'demo-account-a')?.id,
+        'a',
+      );
     });
 
     test('选中其他账号的 Zone 时拒绝写入或用所属账号创建 Tunnel', () async {
@@ -639,12 +680,12 @@ void main() {
     });
 
     test('域名包含数字 429 时不能仅凭域名认定遭到限流', () {
-      expect(isCloudflareQuickRateLimit(
-        '|  https://demo-429.trycloudflare.com  |',
-      ), isFalse);
+      expect(
+        isCloudflareQuickRateLimit('|  https://demo-429.trycloudflare.com  |'),
+        isFalse,
+      );
     });
   });
-
 
   group('1. TunnelEngine.waitForOutputDrain 排空尾部 stderr', () {
     test('短命进程立即退出前完整收到最后一行 stderr', () async {
@@ -685,13 +726,15 @@ void main() {
       );
 
       for (final id in ['q1', 'q2', 'q3']) {
-        await provider.addTunnel(TunnelModel(
-          id: id,
-          name: 'quick-$id',
-          targetPort: 8080,
-          provider: 'cloudflare',
-          mode: 'quick',
-        ));
+        await provider.addTunnel(
+          TunnelModel(
+            id: id,
+            name: 'quick-$id',
+            targetPort: 8080,
+            provider: 'cloudflare',
+            mode: 'quick',
+          ),
+        );
       }
 
       await Future.wait([
@@ -721,9 +764,9 @@ void main() {
       expect(provider.tunnelById('q3')!.isQueued, isTrue);
 
       // q1 收到连接注册日志后才进入 running
-      engine.latestHandle('q1')!.onLine(
-        'INF Registered tunnel connection connIndex=0 connection=q1',
-      );
+      engine
+          .latestHandle('q1')!
+          .onLine('INF Registered tunnel connection connIndex=0 connection=q1');
       expect(provider.tunnelById('q1')!.status, TunnelStatus.running);
 
       // q2 停止 -> 释放槽位并唤醒 q3
@@ -759,27 +802,33 @@ void main() {
         },
       );
 
-      await provider.addTunnel(TunnelModel(
-        id: 'q1',
-        name: 'quick-1',
-        targetPort: 8080,
-        provider: 'cloudflare',
-        mode: 'quick',
-      ));
-      await provider.addTunnel(TunnelModel(
-        id: 'q2',
-        name: 'quick-2',
-        targetPort: 8081,
-        provider: 'cloudflare',
-        mode: 'quick',
-      ));
-      await provider.addTunnel(TunnelModel(
-        id: 'q3',
-        name: 'quick-3',
-        targetPort: 8082,
-        provider: 'cloudflare',
-        mode: 'quick',
-      ));
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'q1',
+          name: 'quick-1',
+          targetPort: 8080,
+          provider: 'cloudflare',
+          mode: 'quick',
+        ),
+      );
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'q2',
+          name: 'quick-2',
+          targetPort: 8081,
+          provider: 'cloudflare',
+          mode: 'quick',
+        ),
+      );
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'q3',
+          name: 'quick-3',
+          targetPort: 8082,
+          provider: 'cloudflare',
+          mode: 'quick',
+        ),
+      );
 
       // 第 1 次 429（带 Retry-After: 90）
       await provider.startTunnel('q1');
@@ -794,7 +843,10 @@ void main() {
       expect(recordedRetryAfter, [90]);
       expect(provider.isQuickCooldownActive, isTrue);
       expect(provider.quickQueuePaused, isFalse);
-      expect(provider.tunnelById('q1')!.lastErrorCode, TunnelErrorCode.cfQuick429);
+      expect(
+        provider.tunnelById('q1')!.lastErrorCode,
+        TunnelErrorCode.cfQuick429,
+      );
       expect(storage.stored.settings.quickRateLimitStreak, 1);
       expect(storage.stored.settings.quickCooldownUntilIso, isNotNull);
 
@@ -877,20 +929,24 @@ void main() {
       );
       provider.settings.ngrokToken = 'ng-tok-same';
 
-      await provider.addTunnel(TunnelModel(
-        id: 'n1',
-        name: '服务A',
-        targetPort: 8787,
-        provider: 'ngrok',
-        mode: 'quick',
-      ));
-      await provider.addTunnel(TunnelModel(
-        id: 'n2',
-        name: '服务B',
-        targetPort: 8080,
-        provider: 'ngrok',
-        mode: 'quick',
-      ));
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'n1',
+          name: '服务A',
+          targetPort: 8787,
+          provider: 'ngrok',
+          mode: 'quick',
+        ),
+      );
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'n2',
+          name: '服务B',
+          targetPort: 8080,
+          provider: 'ngrok',
+          mode: 'quick',
+        ),
+      );
 
       await provider.startTunnel('n1');
       engine.latestHandle('n1')!.onUrl('https://abc.ngrok-free.dev');
@@ -925,30 +981,36 @@ void main() {
       );
       provider.settings.ngrokToken = 'ng-tok-paid';
 
-      await provider.addTunnel(TunnelModel(
-        id: 'c1',
-        name: 'API-1',
-        targetPort: 8081,
-        provider: 'ngrok',
-        mode: 'custom',
-        customDomain: 'a.ngrok.app',
-      ));
-      await provider.addTunnel(TunnelModel(
-        id: 'c2',
-        name: 'API-2',
-        targetPort: 8082,
-        provider: 'ngrok',
-        mode: 'custom',
-        customDomain: 'b.ngrok.app',
-      ));
-      await provider.addTunnel(TunnelModel(
-        id: 'c3',
-        name: 'API-Dup',
-        targetPort: 8083,
-        provider: 'ngrok',
-        mode: 'custom',
-        customDomain: 'https://A.ngrok.app/',
-      ));
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'c1',
+          name: 'API-1',
+          targetPort: 8081,
+          provider: 'ngrok',
+          mode: 'custom',
+          customDomain: 'a.ngrok.app',
+        ),
+      );
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'c2',
+          name: 'API-2',
+          targetPort: 8082,
+          provider: 'ngrok',
+          mode: 'custom',
+          customDomain: 'b.ngrok.app',
+        ),
+      );
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'c3',
+          name: 'API-Dup',
+          targetPort: 8083,
+          provider: 'ngrok',
+          mode: 'custom',
+          customDomain: 'https://A.ngrok.app/',
+        ),
+      );
 
       await provider.startTunnel('c1');
       await provider.startTunnel('c2');
@@ -984,12 +1046,14 @@ void main() {
         portMonitor: _PortStub(),
         docker: _DockerStub(),
       );
-      await provider.addTunnel(TunnelModel(
-        id: 'e334',
-        name: 'ng-334',
-        targetPort: 8080,
-        provider: 'ngrok',
-      ));
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'e334',
+          name: 'ng-334',
+          targetPort: 8080,
+          provider: 'ngrok',
+        ),
+      );
 
       await provider.startTunnel('e334');
       await _waitUntil(
@@ -1020,12 +1084,14 @@ void main() {
         portMonitor: _PortStub(),
         docker: _DockerStub(),
       );
-      await provider.addTunnel(TunnelModel(
-        id: 'e108',
-        name: 'ng-108',
-        targetPort: 8080,
-        provider: 'ngrok',
-      ));
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'e108',
+          name: 'ng-108',
+          targetPort: 8080,
+          provider: 'ngrok',
+        ),
+      );
 
       await provider.startTunnel('e108');
       await _waitUntil(
@@ -1054,12 +1120,14 @@ void main() {
         portMonitor: _PortStub(),
         docker: _DockerStub(),
       );
-      await pAuth.addTunnel(TunnelModel(
-        id: 'auth',
-        name: 'auth',
-        targetPort: 8080,
-        provider: 'ngrok',
-      ));
+      await pAuth.addTunnel(
+        TunnelModel(
+          id: 'auth',
+          name: 'auth',
+          targetPort: 8080,
+          provider: 'ngrok',
+        ),
+      );
       await pAuth.startTunnel('auth');
       await _waitUntil(
         () => pAuth.tunnelById('auth')!.status == TunnelStatus.error,
@@ -1081,14 +1149,16 @@ void main() {
         portMonitor: _PortStub(),
         docker: _DockerStub(),
       );
-      await pParam.addTunnel(TunnelModel(
-        id: 'param',
-        name: 'param',
-        targetPort: 8080,
-        provider: 'ngrok',
-        mode: 'custom',
-        customDomain: 'bad.example.com',
-      ));
+      await pParam.addTunnel(
+        TunnelModel(
+          id: 'param',
+          name: 'param',
+          targetPort: 8080,
+          provider: 'ngrok',
+          mode: 'custom',
+          customDomain: 'bad.example.com',
+        ),
+      );
       await pParam.startTunnel('param');
       await _waitUntil(
         () => pParam.tunnelById('param')!.status == TunnelStatus.error,
@@ -1110,12 +1180,14 @@ void main() {
         portMonitor: _PortStub(),
         docker: _DockerStub(),
       );
-      await pNet.addTunnel(TunnelModel(
-        id: 'net',
-        name: 'net',
-        targetPort: 8080,
-        provider: 'ngrok',
-      ));
+      await pNet.addTunnel(
+        TunnelModel(
+          id: 'net',
+          name: 'net',
+          targetPort: 8080,
+          provider: 'ngrok',
+        ),
+      );
       await pNet.startTunnel('net');
       await _waitUntil(
         () => pNet.tunnelById('net')!.status == TunnelStatus.error,
@@ -1184,38 +1256,40 @@ void main() {
       p.dispose();
     });
 
-    test('非冲突错误（如 403）立刻停止不换名重试，并回滚新建 Tunnel；回滚失败记录 PendingCloudCleanup',
-        () async {
-      final storage = _MemStorage();
-      final api = _AutoCfFakeApi()
-        ..failUpsertWith403 = true
-        ..failDeleteTunnelOnRollback = true;
-      final p = buildCfProvider(
-        storage,
-        api,
-        labels: ['et-1111111111', 'et-2222222222', 'et-3333333333'],
-      );
+    test(
+      '非冲突错误（如 403）立刻停止不换名重试，并回滚新建 Tunnel；回滚失败记录 PendingCloudCleanup',
+      () async {
+        final storage = _MemStorage();
+        final api = _AutoCfFakeApi()
+          ..failUpsertWith403 = true
+          ..failDeleteTunnelOnRollback = true;
+        final p = buildCfProvider(
+          storage,
+          api,
+          labels: ['et-1111111111', 'et-2222222222', 'et-3333333333'],
+        );
 
-      await expectLater(
-        p.createAutoCloudflareCustomTunnel(
-          name: 'Denied',
-          targetPort: 8787,
-          zoneId: 'z-1',
-          zoneName: 'example.com',
-        ),
-        throwsA(isA<Exception>()),
-      );
+        await expectLater(
+          p.createAutoCloudflareCustomTunnel(
+            name: 'Denied',
+            targetPort: 8787,
+            zoneId: 'z-1',
+            zoneName: 'example.com',
+          ),
+          throwsA(isA<Exception>()),
+        );
 
-      // 绝不盲目重试第 2 个候选名
-      expect(api.createTunnelCalls, 1);
-      expect(p.tunnels, isEmpty);
-      // 回滚删除 Tunnel 失败时应持久化待清理项
-      expect(p.settings.pendingCloudCleanups.length, 1);
-      expect(p.settings.pendingCloudCleanups.first.resourceType, 'tunnel');
-      expect(p.settings.pendingCloudCleanups.first.tunnelId, 'cf-tun-1');
-      expect(storage.stored.settings.pendingCloudCleanups.length, 1);
-      p.dispose();
-    });
+        // 绝不盲目重试第 2 个候选名
+        expect(api.createTunnelCalls, 1);
+        expect(p.tunnels, isEmpty);
+        // 回滚删除 Tunnel 失败时应持久化待清理项
+        expect(p.settings.pendingCloudCleanups.length, 1);
+        expect(p.settings.pendingCloudCleanups.first.resourceType, 'tunnel');
+        expect(p.settings.pendingCloudCleanups.first.tunnelId, 'cf-tun-1');
+        expect(storage.stored.settings.pendingCloudCleanups.length, 1);
+        p.dispose();
+      },
+    );
   });
 
   group('7. 一键从临时/报错隧道升级为 Cloudflare 自动专属子域名', () {
@@ -1240,19 +1314,19 @@ void main() {
         CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
       ];
 
-      await provider.addTunnel(TunnelModel(
-        id: 'keep-0',
-        name: '其他隧道',
-        targetPort: 3000,
-      ));
-      await provider.addTunnel(TunnelModel(
-        id: 'old-quick',
-        name: '我的 Docker',
-        targetPort: 8787,
-        dockerContainerName: 'my-app',
-        provider: 'cloudflare',
-        mode: 'quick',
-      ));
+      await provider.addTunnel(
+        TunnelModel(id: 'keep-0', name: '其他隧道', targetPort: 3000),
+      );
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'old-quick',
+          name: '我的 Docker',
+          targetPort: 8787,
+          dockerContainerName: 'my-app',
+          provider: 'cloudflare',
+          mode: 'quick',
+        ),
+      );
       provider.selectedLogTunnelId = 'old-quick';
 
       final upgraded = await provider.upgradeTunnelToAutoCloudflareCustom(
@@ -1306,20 +1380,24 @@ void main() {
             const Duration(minutes: 2),
       );
 
-      await provider.addTunnel(TunnelModel(
-        id: 'a',
-        name: 'quick-a',
-        targetPort: 8080,
-        provider: 'cloudflare',
-        mode: 'quick',
-      ));
-      await provider.addTunnel(TunnelModel(
-        id: 'b',
-        name: 'quick-b',
-        targetPort: 8081,
-        provider: 'cloudflare',
-        mode: 'quick',
-      ));
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'a',
+          name: 'quick-a',
+          targetPort: 8080,
+          provider: 'cloudflare',
+          mode: 'quick',
+        ),
+      );
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'b',
+          name: 'quick-b',
+          targetPort: 8081,
+          provider: 'cloudflare',
+          mode: 'quick',
+        ),
+      );
 
       final startAFuture = provider.startTunnel('a');
       await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -1411,8 +1489,10 @@ void main() {
         ),
         throwsA(isA<SocketException>()),
       );
-      expect(provider.settings.pendingCloudCleanups.length, 1);
-      final pending = provider.settings.pendingCloudCleanups.first;
+      expect(provider.settings.pendingCloudCleanups.length, 2);
+      final pending = provider.settings.pendingCloudCleanups.singleWhere(
+        (item) => item.resourceType == 'dns',
+      );
       expect(pending.resourceType, 'dns');
       expect(pending.status, 'needs_verification');
       expect(pending.tunnelId, 'cf-tun-2');
@@ -1420,7 +1500,7 @@ void main() {
       // 恢复网络并执行对账清理
       api.failListDnsOnVerify = false;
       final cleaned = await provider.reconcilePendingCloudCleanups();
-      expect(cleaned, 1);
+      expect(cleaned, 2);
       expect(provider.settings.pendingCloudCleanups, isEmpty);
       expect(api.deletedDnsRecordIds, contains('dns-lost-2'));
       // 其他设备的记录仍然安然无恙
@@ -1456,13 +1536,15 @@ void main() {
         CloudflareZone(id: 'z-1', name: 'example.com', accountId: 'acc-1'),
       ];
 
-      await provider.addTunnel(TunnelModel(
-        id: 'orig-quick',
-        name: '原始临时隧道',
-        targetPort: 8787,
-        provider: 'cloudflare',
-        mode: 'quick',
-      ));
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'orig-quick',
+          name: '原始临时隧道',
+          targetPort: 8787,
+          provider: 'cloudflare',
+          mode: 'quick',
+        ),
+      );
 
       storage.failNextSave = true;
       await expectLater(
@@ -1492,7 +1574,7 @@ class _ControlledDeps extends DependencyService {
   final Future<String> Function() onResolveCloudflared;
 
   _ControlledDeps({required this.onResolveCloudflared})
-      : super(Directory.systemTemp);
+    : super(Directory.systemTemp);
 
   @override
   Future<String> resolveCloudflared() => onResolveCloudflared();

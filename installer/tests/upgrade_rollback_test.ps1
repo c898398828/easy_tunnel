@@ -10,7 +10,7 @@ try {
     $arguments = @(
         '/nologo','/target:exe','/optimize+','/codepage:65001',
         '/main:EasyTunnelInstaller.UpgradeRollbackTest',
-        '/r:System.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/r:System.Xml.dll',
+        '/r:System.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/r:System.Xml.dll','/r:System.Web.Extensions.dll',
         ("/out:" + $executable),
         (Join-Path $installerDirectory 'InstallTransaction.cs'),
         (Join-Path $PSScriptRoot 'UpgradeRollbackTest.cs')

@@ -47,12 +47,15 @@ class TunnelsPage extends StatelessWidget {
                             const SizedBox(width: 10),
                             Container(
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 2),
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
                               decoration: BoxDecoration(
                                 color: const Color(0xFF1E232E),
                                 borderRadius: BorderRadius.circular(999),
-                                border:
-                                    Border.all(color: const Color(0xFF2C3442)),
+                                border: Border.all(
+                                  color: const Color(0xFF2C3442),
+                                ),
                               ),
                               child: Text(
                                 '$running / $total 在线',
@@ -71,18 +74,24 @@ class TunnelsPage extends StatelessWidget {
                               message: '当前检测到的 Docker 容器数量',
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 7, vertical: 2),
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
                                 decoration: BoxDecoration(
                                   color: const Color(0xFF1E232E),
                                   borderRadius: BorderRadius.circular(999),
                                   border: Border.all(
-                                      color: const Color(0xFF2C3442)),
+                                    color: const Color(0xFF2C3442),
+                                  ),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(Icons.dns_outlined,
-                                        size: 11, color: AppColors.sky),
+                                    const Icon(
+                                      Icons.dns_outlined,
+                                      size: 11,
+                                      color: AppColors.sky,
+                                    ),
                                     const SizedBox(width: 4),
                                     Text(
                                       'Docker ${provider.dockerContainers.length}',
@@ -102,8 +111,10 @@ class TunnelsPage extends StatelessWidget {
                         const SizedBox(height: 3),
                         const Text(
                           '管理本地端口与 Docker 容器上的内网穿透实例，支持双引擎并发托管',
-                          style:
-                              TextStyle(fontSize: 11, color: AppColors.textSub),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textSub,
+                          ),
                         ),
                       ],
                     ),
@@ -119,8 +130,10 @@ class TunnelsPage extends StatelessWidget {
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text('已刷新系统端口与 Docker 状态',
-                                  style: TextStyle(fontSize: 12)),
+                              content: Text(
+                                '已刷新系统端口与 Docker 状态',
+                                style: TextStyle(fontSize: 12),
+                              ),
                               duration: Duration(seconds: 1),
                               behavior: SnackBarBehavior.floating,
                             ),
@@ -134,8 +147,11 @@ class TunnelsPage extends StatelessWidget {
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(color: const Color(0xFF242A36)),
                           ),
-                          child: const Icon(Icons.refresh_rounded,
-                              size: 16, color: AppColors.textSub),
+                          child: const Icon(
+                            Icons.refresh_rounded,
+                            size: 16,
+                            color: AppColors.textSub,
+                          ),
                         ),
                       ),
                     ),
@@ -145,12 +161,15 @@ class TunnelsPage extends StatelessWidget {
                     // 新建穿透条目按钮
                     InkWell(
                       onTap: () => showDialog(
-                          context: context,
-                          builder: (_) => const NewTunnelDialog()),
+                        context: context,
+                        builder: (_) => const NewTunnelDialog(),
+                      ),
                       borderRadius: BorderRadius.circular(8),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 8),
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
                         decoration: BoxDecoration(
                           color: AppColors.blue,
                           borderRadius: BorderRadius.circular(8),
@@ -164,8 +183,11 @@ class TunnelsPage extends StatelessWidget {
                         ),
                         child: const Row(
                           children: [
-                            Icon(Icons.add_rounded,
-                                size: 16, color: Colors.white),
+                            Icon(
+                              Icons.add_rounded,
+                              size: 16,
+                              color: Colors.white,
+                            ),
                             SizedBox(width: 6),
                             Text(
                               '新建穿透条目',
@@ -183,6 +205,11 @@ class TunnelsPage extends StatelessWidget {
                 ),
 
                 const SizedBox(height: 18),
+
+                if (provider.pendingOperations.isNotEmpty) ...[
+                  _PendingOperationsPanel(provider: provider),
+                  const SizedBox(height: 12),
+                ],
 
                 // Cloudflare Quick Tunnel 排队 / 429 冷却状态栏
                 if (provider.quickQueuePaused ||
@@ -217,19 +244,29 @@ class TunnelsPage extends StatelessWidget {
                             color: const Color(0xFF1E232E),
                             borderRadius: BorderRadius.circular(12),
                           ),
-                          child: const Icon(Icons.hub_outlined,
-                              size: 24, color: AppColors.textMuted),
+                          child: const Icon(
+                            Icons.hub_outlined,
+                            size: 24,
+                            color: AppColors.textMuted,
+                          ),
                         ),
                         const SizedBox(height: 14),
-                        const Text('尚未配置任何内网穿透隧道',
-                            style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.white)),
+                        const Text(
+                          '尚未配置任何内网穿透隧道',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
                         const SizedBox(height: 4),
-                        const Text('点击右上角「新建穿透条目」即可快速配置本地或 Docker 端口',
-                            style: TextStyle(
-                                fontSize: 11, color: AppColors.textSub)),
+                        const Text(
+                          '点击右上角「新建穿透条目」即可快速配置本地或 Docker 端口',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textSub,
+                          ),
+                        ),
                       ],
                     ),
                   )
@@ -244,6 +281,92 @@ class TunnelsPage extends StatelessWidget {
       ],
     );
   }
+}
+
+class _PendingOperationsPanel extends StatelessWidget {
+  final TunnelProvider provider;
+
+  const _PendingOperationsPanel({required this.provider});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: AppColors.amber.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: AppColors.amber.withValues(alpha: 0.35)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          '待完成的云端删除',
+          style: TextStyle(color: AppColors.amber, fontWeight: FontWeight.w600),
+        ),
+        for (final operation in provider.pendingOperations)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${operation.original.name} · ${operation.statusLabel}',
+                        style: const TextStyle(
+                          color: AppColors.textSub,
+                          fontSize: 12,
+                        ),
+                      ),
+                      Text(
+                        '${operation.original.customDomain ?? operation.tunnelId} · 已核对 ${operation.attempts} 次',
+                        style: const TextStyle(
+                          color: AppColors.textMuted,
+                          fontSize: 11,
+                        ),
+                      ),
+                      if (operation.reasonCode == 'account_mismatch')
+                        Text(
+                          '请切换到账号 ${operation.accountId} 后核对',
+                          style: const TextStyle(
+                            color: AppColors.amber,
+                            fontSize: 11,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: provider.isPendingOperationRunning(operation.id)
+                      ? null
+                      : () async {
+                          try {
+                            await provider.retryPendingOperation(
+                              operation.id,
+                              manual: true,
+                            );
+                          } catch (error) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(provider.describeError(error)),
+                              ),
+                            );
+                          }
+                        },
+                  child: Text(
+                    provider.isPendingOperationRunning(operation.id)
+                        ? '核对中…'
+                        : '重新核对',
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    ),
+  );
 }
 
 class _QuickQueueStatusBanner extends StatelessWidget {
@@ -273,8 +396,7 @@ class _QuickQueueStatusBanner extends StatelessWidget {
       message =
           'Cloudflare 临时隧道触发 429 限流冷却中：剩余 ${remaining}s${queuedCount > 0 ? " · 队列等待 $queuedCount 条" : ""}。冷却结束后将自动按序重试。';
     } else {
-      message =
-          'Cloudflare 临时隧道串行申请中：队列等待 $queuedCount 条（逐条错峰申请以避免触发 429 限流）。';
+      message = 'Cloudflare 临时隧道串行申请中：队列等待 $queuedCount 条（逐条错峰申请以避免触发 429 限流）。';
     }
 
     return Container(
@@ -289,10 +411,7 @@ class _QuickQueueStatusBanner extends StatelessWidget {
           Icon(icon, size: 15, color: accent),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              message,
-              style: TextStyle(fontSize: 11, color: accent),
-            ),
+            child: Text(message, style: TextStyle(fontSize: 11, color: accent)),
           ),
           if (isPaused) ...[
             const SizedBox(width: 10),
@@ -300,8 +419,10 @@ class _QuickQueueStatusBanner extends StatelessWidget {
               onTap: () => provider.resumeQuickQueue(),
               borderRadius: BorderRadius.circular(6),
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 4.5,
+                ),
                 decoration: BoxDecoration(
                   color: accent.withValues(alpha: 0.18),
                   borderRadius: BorderRadius.circular(6),
@@ -328,6 +449,66 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
   final TunnelProvider provider;
 
   const _PendingCloudCleanupsBanner({required this.provider});
+
+  void _showTasks(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('待核对的云端资源'),
+        content: SizedBox(
+          width: 580,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final item in provider.settings.pendingCloudCleanups)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.hostname ??
+                              item.expectedTunnelName ??
+                              item.tunnelId ??
+                              '待确认资源',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        Text('账号 ${item.accountId ?? '待确认'}'),
+                        if (item.ownerDeviceId != null)
+                          Text('设备 ${item.ownerDeviceId}'),
+                        if (item.tunnelId != null)
+                          Text('Tunnel ${item.tunnelId}'),
+                        if (item.expectedTunnelName != null)
+                          Text('创建名称 ${item.expectedTunnelName}'),
+                        if (item.previousHostname != null)
+                          Text('原域名 ${item.previousHostname}'),
+                        Text(
+                          item.resourceType == 'dns_restore'
+                              ? 'DNS 或路由恢复需要人工核对'
+                              : item.status == 'needs_manual_review'
+                              ? '资源归属或路由需要人工核对'
+                              : item.status == 'needs_verification'
+                              ? '云端操作结果尚未确认'
+                              : '资源清理待重试',
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -370,8 +551,11 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.cleaning_services_outlined,
-              size: 15, color: AppColors.amber),
+          const Icon(
+            Icons.cleaning_services_outlined,
+            size: 15,
+            color: AppColors.amber,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -380,11 +564,15 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
+          TextButton(
+            onPressed: () => _showTasks(context),
+            child: const Text('查看待办'),
+          ),
           InkWell(
             onTap: canReconcile
                 ? () async {
-                    final cleaned =
-                        await provider.reconcilePendingCloudCleanups();
+                    final cleaned = await provider
+                        .reconcilePendingCloudCleanups();
                     if (!context.mounted) return;
                     final remainingItems =
                         provider.settings.pendingCloudCleanups;
@@ -402,8 +590,8 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
                           remaining == 0
                               ? '已完成核对，成功清理 $cleaned 条云端残留记录'
                               : remainingManual == remaining
-                                  ? '已清理 $cleaned 条；剩余 $remaining 条需前往 Cloudflare 控制台人工核对'
-                                  : '已清理 $cleaned 条，仍有 $remaining 条需稍后重试、切换对应账号或人工核对',
+                              ? '已清理 $cleaned 条；剩余 $remaining 条需前往 Cloudflare 控制台人工核对'
+                              : '已清理 $cleaned 条，仍有 $remaining 条需稍后重试、切换对应账号或人工核对',
                           style: const TextStyle(fontSize: 12),
                         ),
                         behavior: SnackBarBehavior.floating,
@@ -413,24 +601,26 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
                 : null,
             borderRadius: BorderRadius.circular(6),
             child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
               decoration: BoxDecoration(
-                color: AppColors.amber.withValues(alpha: canReconcile ? 0.18 : 0.08),
+                color: AppColors.amber.withValues(
+                  alpha: canReconcile ? 0.18 : 0.08,
+                ),
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(
-                  color: AppColors.amber
-                      .withValues(alpha: canReconcile ? 0.45 : 0.2),
+                  color: AppColors.amber.withValues(
+                    alpha: canReconcile ? 0.45 : 0.2,
+                  ),
                 ),
               ),
               child: Text(
                 busy
                     ? '核对中...'
                     : (!hasAutoCleanable
-                        ? '需人工核对'
-                        : (provider.canManageCloudflareApi
-                            ? '立即核对清理'
-                            : '需配置 CF API')),
+                          ? '需人工核对'
+                          : (provider.canManageCloudflareApi
+                                ? '立即核对清理'
+                                : '需配置 CF API')),
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w600,

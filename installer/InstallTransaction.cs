@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -7,11 +8,35 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Xml;
 using Microsoft.Win32;
 
 namespace EasyTunnelInstaller
 {
+    internal sealed class InstallerEnvironment
+    {
+        internal readonly string RegistryPath;
+        internal readonly string DesktopDirectory;
+        internal readonly string StartMenuDirectory;
+
+        internal InstallerEnvironment(string registryPath, string desktopDirectory, string startMenuDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(registryPath)) throw new ArgumentException("Missing registry scope");
+            RegistryPath = registryPath;
+            DesktopDirectory = Path.GetFullPath(desktopDirectory);
+            StartMenuDirectory = Path.GetFullPath(startMenuDirectory);
+        }
+
+        internal static InstallerEnvironment CurrentUser()
+        {
+            return new InstallerEnvironment(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\EasyTunnel",
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs));
+        }
+    }
+
     internal sealed class UpgradeFile
     {
         internal string Name;
@@ -42,14 +67,16 @@ namespace EasyTunnelInstaller
         internal string Version;
         internal string Status;
         internal bool RegistryKeyExisted;
+        internal string JournalHash;
+        internal InstallerEnvironment Environment;
         internal readonly List<UpgradeFile> Files = new List<UpgradeFile>();
         internal readonly List<UpgradeRegistryValue> Registry = new List<UpgradeRegistryValue>();
     }
 
     internal static class InstallerTransaction
     {
-        private const string RegistrationKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\EasyTunnel";
         private const string ControlDirectory = ".easy_tunnel_upgrade";
+        private const int SelfCheckOutputLimit = 8192;
         private static readonly string[] RegistrationNames = {
             "DisplayName", "DisplayVersion", "Publisher", "DisplayIcon",
             "InstallLocation", "UninstallString", "NoModify", "NoRepair", "EstimatedSize"
@@ -126,6 +153,8 @@ namespace EasyTunnelInstaller
             string file = Path.GetFileName(name);
             return file.Equals("config.json", StringComparison.OrdinalIgnoreCase) ||
                 file.Equals("usage_history.json", StringComparison.OrdinalIgnoreCase) ||
+                file.Equals("config.json.present", StringComparison.OrdinalIgnoreCase) ||
+                file.Equals("usage_history.json.present", StringComparison.OrdinalIgnoreCase) ||
                 file.Equals("device.json", StringComparison.OrdinalIgnoreCase) ||
                 file.Equals("state.xml", StringComparison.OrdinalIgnoreCase) ||
                 file.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) ||
@@ -154,7 +183,149 @@ namespace EasyTunnelInstaller
                 name.Equals("install_integrity.txt", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static string ResolveFile(string root, UpgradeFile file)
+        private static async Task<string> ReadSelfCheckOutput(StreamReader reader)
+        {
+            char[] buffer = new char[1024];
+            StringBuilder output = new StringBuilder();
+            bool exceededLimit = false;
+            int count;
+            while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+            {
+                int retained = Math.Min(count, SelfCheckOutputLimit - output.Length);
+                output.Append(buffer, 0, retained);
+                exceededLimit |= count > retained;
+            }
+            if (exceededLimit) throw new InvalidDataException("程序自检输出超过允许长度。");
+            return output.ToString();
+        }
+
+        private static int RemainingSelfCheckTime(Stopwatch timer, int timeoutMilliseconds)
+        {
+            return (int)Math.Max(0, timeoutMilliseconds - timer.ElapsedMilliseconds);
+        }
+
+        internal static void ValidateApplicationStartup(
+            string directory, string expectedVersion, string expectedBuildNumber,
+            IEnumerable<string> programFiles, int timeoutMilliseconds = 30000)
+        {
+            if (string.IsNullOrWhiteSpace(expectedVersion) ||
+                !Regex.IsMatch(expectedBuildNumber ?? "", @"^(?:0|[1-9][0-9]*)$") ||
+                programFiles == null || timeoutMilliseconds <= 0 || timeoutMilliseconds > 30000)
+                throw new ArgumentException("程序自检参数无效。");
+            string root = NormalizeRoot(directory);
+            string temporaryRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(
+                Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string runtimeRoot = Path.GetFullPath(Path.Combine(temporaryRoot,
+                "EasyTunnel-self-check-" + Guid.NewGuid().ToString("N")));
+            if (!runtimeRoot.StartsWith(temporaryRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                !Regex.IsMatch(Path.GetFileName(runtimeRoot), @"^EasyTunnel-self-check-[0-9a-f]{32}$"))
+                throw new InvalidDataException("无法确认程序自检的临时目录。");
+            try
+            {
+                VerifyParents(runtimeRoot);
+                Directory.CreateDirectory(runtimeRoot);
+                HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string entry in programFiles)
+                {
+                    string name = NormalizeRelative(entry);
+                    if (!ProgramFile(name) || ProtectedFile(name) || !names.Add(name))
+                        throw new InvalidDataException("程序自检清单包含未知或重复文件。");
+                    string source = Path.Combine(root, name);
+                    string target = Path.Combine(runtimeRoot, name);
+                    VerifyParents(source);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    File.Copy(source, target, false);
+                }
+                foreach (string required in new string[] {
+                    "easy_tunnel.exe", "flutter_windows.dll", "data\\app.so", "data\\icudtl.dat"
+                })
+                    if (!names.Contains(required)) throw new InvalidDataException("程序自检清单缺少运行文件。");
+                string roaming = Path.Combine(runtimeRoot, "profile", "roaming");
+                string local = Path.Combine(runtimeRoot, "profile", "local");
+                Directory.CreateDirectory(roaming);
+                Directory.CreateDirectory(local);
+                ProcessStartInfo start = new ProcessStartInfo(Path.Combine(runtimeRoot, "easy_tunnel.exe"));
+                start.Arguments = "--installer-self-check";
+                start.WorkingDirectory = runtimeRoot;
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                start.WindowStyle = ProcessWindowStyle.Hidden;
+                start.RedirectStandardOutput = true;
+                start.RedirectStandardError = true;
+                start.StandardOutputEncoding = new UTF8Encoding(false, true);
+                start.StandardErrorEncoding = new UTF8Encoding(false, true);
+                start.EnvironmentVariables["APPDATA"] = roaming;
+                start.EnvironmentVariables["LOCALAPPDATA"] = local;
+                Stopwatch timer = Stopwatch.StartNew();
+                using (Process process = Process.Start(start))
+                {
+                    if (process == null) throw new InvalidOperationException("无法启动程序自检。");
+                    Task<string> output = ReadSelfCheckOutput(process.StandardOutput);
+                    Task<string> error = ReadSelfCheckOutput(process.StandardError);
+                    try
+                    {
+                        while (!process.HasExited && !output.IsFaulted && !error.IsFaulted &&
+                            RemainingSelfCheckTime(timer, timeoutMilliseconds) > 0)
+                            process.WaitForExit(Math.Min(100, RemainingSelfCheckTime(timer, timeoutMilliseconds)));
+                        if (output.IsFaulted || error.IsFaulted)
+                            throw new InvalidDataException("无法读取程序自检输出。", output.Exception ?? error.Exception);
+                        if (!process.HasExited || RemainingSelfCheckTime(timer, timeoutMilliseconds) == 0)
+                            throw new InvalidOperationException("程序启动自检超时。");
+                        if (!Task.WaitAll(new Task[] { output, error }, RemainingSelfCheckTime(timer, timeoutMilliseconds)))
+                            throw new InvalidOperationException("程序启动自检输出读取超时。");
+                        if (process.ExitCode != 0) throw new InvalidOperationException("程序启动自检失败。");
+                        Dictionary<string, object> identity;
+                        try
+                        {
+                            JavaScriptSerializer serializer = new JavaScriptSerializer {
+                                MaxJsonLength = SelfCheckOutputLimit, RecursionLimit = 4
+                            };
+                            identity = serializer.DeserializeObject(output.Result) as Dictionary<string, object>;
+                        }
+                        catch (ArgumentException)
+                        {
+                            throw new InvalidDataException("程序自检未返回有效的版本信息。");
+                        }
+                        object version;
+                        object buildNumber;
+                        if (identity == null || identity.Count != 2 ||
+                            !identity.TryGetValue("version", out version) || !(version is string) ||
+                            !identity.TryGetValue("buildNumber", out buildNumber) || !(buildNumber is string))
+                            throw new InvalidDataException("程序自检未返回完整的版本信息。");
+                        if (!string.Equals((string)version, expectedVersion, StringComparison.Ordinal))
+                            throw new InvalidDataException("程序自检版本与安装包版本不一致。");
+                        if (!string.Equals((string)buildNumber, expectedBuildNumber, StringComparison.Ordinal))
+                            throw new InvalidDataException("程序自检构建号与安装包构建号不一致。");
+                    }
+                    catch (AggregateException)
+                    {
+                        throw new InvalidDataException("无法读取程序自检输出。");
+                    }
+                    finally
+                    {
+                        if (!process.HasExited)
+                        {
+                            process.Kill();
+                            process.WaitForExit(RemainingSelfCheckTime(timer, timeoutMilliseconds));
+                        }
+                        process.StandardOutput.Dispose();
+                        process.StandardError.Dispose();
+                    }
+                }
+            }
+            finally
+            {
+                try
+                {
+                    VerifyParents(runtimeRoot);
+                    if (Directory.Exists(runtimeRoot)) Directory.Delete(runtimeRoot, true);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        private static string ResolveFile(string root, UpgradeFile file, InstallerEnvironment environment)
         {
             string target;
             if (file.Scope == "install")
@@ -168,12 +339,12 @@ namespace EasyTunnelInstaller
             else if (file.Scope == "desktop")
             {
                 if (file.Name != "Easy Tunnel.lnk") throw new InvalidDataException("升级记录包含未知快捷方式。");
-                target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), file.Name);
+                target = Path.Combine(environment.DesktopDirectory, file.Name);
             }
             else if (file.Scope == "startmenu")
             {
                 if (file.Name != "Easy Tunnel.lnk") throw new InvalidDataException("升级记录包含未知快捷方式。");
-                target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), file.Name);
+                target = Path.Combine(environment.StartMenuDirectory, file.Name);
             }
             else throw new InvalidDataException("升级记录包含未知文件范围。");
             VerifyParents(target);
@@ -185,6 +356,17 @@ namespace EasyTunnelInstaller
         {
             using (SHA256 algorithm = SHA256.Create())
                 return BitConverter.ToString(algorithm.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        }
+
+        private static string EnvironmentId(InstallerEnvironment environment)
+        {
+            return HashBytes(Encoding.UTF8.GetBytes(environment.RegistryPath.ToLowerInvariant() + "\n" +
+                environment.DesktopDirectory.ToLowerInvariant() + "\n" + environment.StartMenuDirectory.ToLowerInvariant()));
+        }
+
+        private static string RegistrationMutex(InstallerEnvironment environment)
+        {
+            return @"Local\EasyTunnelInstallRegistration_" + HashBytes(Encoding.UTF8.GetBytes(environment.RegistryPath.ToLowerInvariant()));
         }
 
         private static string HashFile(string path)
@@ -236,6 +418,8 @@ namespace EasyTunnelInstaller
 
         private static void SaveState(UpgradeState state, string target)
         {
+            if (File.Exists(target) && (state.JournalHash == null || HashFile(target) != state.JournalHash))
+                throw new InvalidDataException("升级记录在执行期间被修改，已保留恢复材料。");
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             string temporary = target + "." + state.Id + ".tmp";
             XmlWriterSettings settings = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
@@ -250,6 +434,7 @@ namespace EasyTunnelInstaller
                     writer.WriteAttributeString("version", state.Version);
                     writer.WriteAttributeString("status", state.Status);
                     writer.WriteAttributeString("registryKeyExisted", XmlConvert.ToString(state.RegistryKeyExisted));
+                    writer.WriteAttributeString("environment", EnvironmentId(state.Environment));
                     foreach (UpgradeFile file in state.Files)
                     {
                         writer.WriteStartElement("file");
@@ -279,32 +464,38 @@ namespace EasyTunnelInstaller
                 }
                 stream.Flush(true);
             }
+            string digest = HashFile(temporary);
             if (File.Exists(target)) File.Replace(temporary, target, null, true);
             else File.Move(temporary, target);
+            state.JournalHash = digest;
         }
 
-        private static UpgradeState ReadState(string path, string root)
+        private static UpgradeState ReadState(string path, string root, InstallerEnvironment environment)
         {
             try
             {
                 XmlReaderSettings settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
                 XmlDocument document = new XmlDocument { XmlResolver = null };
-                using (XmlReader reader = XmlReader.Create(path, settings)) document.Load(reader);
+                byte[] bytes = File.ReadAllBytes(path);
+                using (MemoryStream input = new MemoryStream(bytes))
+                using (XmlReader reader = XmlReader.Create(input, settings)) document.Load(reader);
                 XmlElement element = document.DocumentElement;
                 if (element == null || element.Name != "upgrade" || element.GetAttribute("schema") != "1")
                     throw new InvalidDataException("升级恢复记录版本不受支持。");
                 Guid parsed;
                 string id = element.GetAttribute("id");
                 if (!Guid.TryParseExact(id, "N", out parsed) ||
-                    !string.Equals(element.GetAttribute("root"), root, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(element.GetAttribute("root"), root, StringComparison.OrdinalIgnoreCase) ||
+                    element.GetAttribute("environment") != EnvironmentId(environment))
                     throw new InvalidDataException("升级恢复记录的安装归属不一致。");
                 UpgradeState state = new UpgradeState {
                     Root = root, Id = id, Version = element.GetAttribute("version"), Status = element.GetAttribute("status"),
-                    RegistryKeyExisted = XmlConvert.ToBoolean(element.GetAttribute("registryKeyExisted"))
+                    RegistryKeyExisted = XmlConvert.ToBoolean(element.GetAttribute("registryKeyExisted")),
+                    JournalHash = HashBytes(bytes), Environment = environment
                 };
                 if (state.Status != "prepared" && state.Status != "committed" && state.Status != "rolledback")
                     throw new InvalidDataException("升级恢复记录阶段无效。");
-                if (!Regex.IsMatch(state.Version ?? "", @"^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.[1-9][0-9]*)?$"))
+                if (!Regex.IsMatch(state.Version ?? "", @"^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.(?:0|[1-9][0-9]*))?$"))
                     throw new InvalidDataException("升级恢复记录版本无效。");
                 HashSet<string> files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 HashSet<string> values = new HashSet<string>(StringComparer.Ordinal);
@@ -324,10 +515,13 @@ namespace EasyTunnelInstaller
                             NewSize = XmlConvert.ToInt64(item.GetAttribute("newSize")),
                             NewHash = item.GetAttribute("newHash")
                         };
-                        string target = ResolveFile(root, file);
+                        string target = ResolveFile(root, file, environment);
                         if (!files.Add(target) || file.OldSize < 0 || file.NewSize < 0 ||
                             (file.OldExists && (!Digest(file.OldHash) || file.OldTicks < 0 || file.OldTicks > DateTime.MaxValue.Ticks)) ||
-                            (file.NewExists && !Digest(file.NewHash)) || (!file.OldExists && !file.NewExists))
+                            (file.NewExists && !Digest(file.NewHash)) ||
+                            (!file.OldExists && (file.OldSize != 0 || file.OldTicks != 0 || file.OldHash.Length != 0)) ||
+                            (!file.NewExists && (file.NewSize != 0 || file.NewHash.Length != 0)) ||
+                            (!file.OldExists && !file.NewExists))
                             throw new InvalidDataException("升级恢复记录的文件元数据无效。");
                         state.Files.Add(file);
                     }
@@ -389,8 +583,37 @@ namespace EasyTunnelInstaller
 
         private static string CurrentHash(UpgradeState state, UpgradeFile file)
         {
-            string target = ResolveFile(state.Root, file);
+            string target = ResolveFile(state.Root, file, state.Environment);
             return File.Exists(target) ? HashFile(target) : null;
+        }
+
+        private static void CheckRecoveryMaterials(UpgradeState state, bool allowMissing, bool allowFinished)
+        {
+            string directory = SnapshotDirectory(state);
+            HashSet<string> expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int index = 0; index < state.Files.Count; index++)
+            {
+                foreach (bool original in new bool[] { true, false })
+                {
+                    string path = SnapshotPath(state, index, original);
+                    expected.Add(path);
+                    if (!allowMissing || File.Exists(path)) CheckSnapshot(state, state.Files[index], index, original);
+                }
+            }
+            if (allowFinished)
+            {
+                string finished = Path.Combine(directory, "finished.xml");
+                expected.Add(finished);
+                if (!File.Exists(finished) || HashFile(finished) != state.JournalHash)
+                    throw new InvalidDataException("升级收尾记录在执行期间被修改，已保留恢复材料。");
+            }
+            if (!Directory.Exists(directory)) return;
+            foreach (string entry in Directory.GetFileSystemEntries(directory))
+            {
+                VerifyParents(entry);
+                if (!expected.Contains(entry) || Directory.Exists(entry) || !File.Exists(entry))
+                    throw new InvalidDataException("升级恢复目录包含无法确认归属的材料。");
+            }
         }
 
         private static void CheckManifestMembership(UpgradeState state)
@@ -423,12 +646,60 @@ namespace EasyTunnelInstaller
                 if (!file.NewExists && (file.Scope != "install" || !old.Contains(file.Name))) throw new InvalidDataException("升级记录删除范围不属于旧安装清单。");
         }
 
+        private static bool IsShortcutFile(UpgradeFile file)
+        {
+            return string.Equals(file.Scope, "desktop", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(file.Scope, "startmenu", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool ShortcutMatchesApp(string path, string root)
+        {
+            if (!File.Exists(path)) return false;
+            string application = Path.Combine(root, "easy_tunnel.exe");
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return false;
+                object shell = Activator.CreateInstance(shellType);
+                object shortcut = null;
+                try
+                {
+                    dynamic dynamicShell = shell;
+                    shortcut = dynamicShell.CreateShortcut(path);
+                    dynamic link = shortcut;
+                    string target = Convert.ToString(link.TargetPath, CultureInfo.InvariantCulture) ?? "";
+                    string arguments = Convert.ToString(link.Arguments, CultureInfo.InvariantCulture) ?? "";
+                    string workingDirectory = Convert.ToString(link.WorkingDirectory, CultureInfo.InvariantCulture) ?? "";
+                    string icon = Convert.ToString(link.IconLocation, CultureInfo.InvariantCulture) ?? "";
+                    string description = Convert.ToString(link.Description, CultureInfo.InvariantCulture) ?? "";
+                    return string.Equals(target.Trim(), application, StringComparison.OrdinalIgnoreCase) &&
+                           string.Equals(workingDirectory.Trim(), root, StringComparison.OrdinalIgnoreCase) &&
+                           string.Equals(description, "Easy Tunnel - 内网穿透管家", StringComparison.Ordinal) &&
+                           arguments.Length == 0 &&
+                           icon.StartsWith(application, StringComparison.OrdinalIgnoreCase);
+                }
+                finally
+                {
+                    if (shortcut != null) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
+                    System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static void CheckCurrent(UpgradeState state, UpgradeFile file)
         {
-            string digest = CurrentHash(state, file);
+            string target = ResolveFile(state.Root, file, state.Environment);
+            string digest = File.Exists(target) ? HashFile(target) : null;
             if ((digest == null && (!file.OldExists || !file.NewExists)) ||
                 (file.OldExists && digest == file.OldHash) ||
                 (file.NewExists && digest == file.NewHash)) return;
+            // Windows Shell 可能在升级窗口内重写 .lnk 的时间戳/追踪块，
+            // 快捷方式按语义字段校验，避免仅因二进制头变化误判为外部修改。
+            if (IsShortcutFile(file) && file.OldExists && file.NewExists && ShortcutMatchesApp(target, state.Root)) return;
             throw new InvalidDataException("受管文件在升级期间被其他操作修改，已保留恢复材料。");
         }
 
@@ -453,7 +724,7 @@ namespace EasyTunnelInstaller
 
         private static void CheckRegistry(UpgradeState state)
         {
-            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RegistrationKey))
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(state.Environment.RegistryPath))
             {
                 foreach (UpgradeRegistryValue value in state.Registry)
                 {
@@ -469,10 +740,43 @@ namespace EasyTunnelInstaller
             }
         }
 
+        private static void CheckFinishedState(UpgradeState state, bool original)
+        {
+            foreach (UpgradeFile file in state.Files)
+            {
+                string current = CurrentHash(state, file);
+                bool exists = original ? file.OldExists : file.NewExists;
+                string digest = original ? file.OldHash : file.NewHash;
+                if ((exists && current != digest) || (!exists && current != null))
+                {
+                    if (IsShortcutFile(file) && exists &&
+                        ShortcutMatchesApp(ResolveFile(state.Root, file, state.Environment), state.Root)) continue;
+                    throw new InvalidDataException("升级完成记录与当前程序不一致，已保留恢复材料。");
+                }
+            }
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(state.Environment.RegistryPath))
+                foreach (UpgradeRegistryValue value in state.Registry)
+                {
+                    object current = key == null ? null : key.GetValue(value.Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (original && !value.OldExists && current == null) continue;
+                    RegistryValueKind kind = original ? value.OldKind : value.NewKind;
+                    string expected = original ? value.OldValue : value.NewValue;
+                    if (current == null || key.GetValueKind(value.Name) != kind || EncodeRegistry(current, kind) != expected)
+                        throw new InvalidDataException("升级完成记录与当前维护项不一致，已保留恢复材料。");
+                }
+        }
+
+        private static void CheckJournal(UpgradeState state)
+        {
+            string path = Path.Combine(state.Root, ControlDirectory, "state.xml");
+            if (!File.Exists(path) || HashFile(path) != state.JournalHash)
+                throw new InvalidDataException("升级记录在执行期间被修改，已保留恢复材料。");
+        }
+
         private static void ApplyRegistry(UpgradeState state, bool original)
         {
             if (state.Registry.Count == 0) return;
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RegistrationKey))
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(state.Environment.RegistryPath))
             {
                 foreach (UpgradeRegistryValue value in state.Registry)
                 {
@@ -484,17 +788,23 @@ namespace EasyTunnelInstaller
             }
             if (original && !state.RegistryKeyExisted)
             {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RegistrationKey))
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(state.Environment.RegistryPath))
                 {
                     if (key != null && (key.ValueCount != 0 || key.SubKeyCount != 0)) return;
                 }
-                Registry.CurrentUser.DeleteSubKey(RegistrationKey, false);
+                Registry.CurrentUser.DeleteSubKey(state.Environment.RegistryPath, false);
             }
         }
 
         private static void Cleanup(UpgradeState state)
         {
             string directory = SnapshotDirectory(state);
+            string finished = Path.Combine(directory, "finished.xml");
+            if (File.Exists(finished))
+            {
+                CheckFinishedState(state, state.Status == "rolledback");
+                CheckRecoveryMaterials(state, true, true);
+            }
             for (int index = 0; index < state.Files.Count; index++)
             {
                 foreach (bool original in new bool[] { true, false })
@@ -503,43 +813,41 @@ namespace EasyTunnelInstaller
                         VerifyParents(path);
                     if (File.Exists(path)) File.Delete(path);
                 }
-                string temporary = ResolveFile(state.Root, state.Files[index]) + "." + state.Id + ".tmp";
+                string temporary = ResolveFile(state.Root, state.Files[index], state.Environment) + "." + state.Id + ".tmp";
                 if (File.Exists(temporary)) File.Delete(temporary);
             }
-            string finished = Path.Combine(directory, "finished.xml");
-            if (File.Exists(finished)) File.Delete(finished);
+            if (File.Exists(finished))
+            {
+                CheckFinishedState(state, state.Status == "rolledback");
+                CheckRecoveryMaterials(state, true, true);
+                File.Delete(finished);
+            }
             if (Directory.Exists(directory) && Directory.GetFileSystemEntries(directory).Length == 0) Directory.Delete(directory);
             string control = Path.Combine(state.Root, ControlDirectory);
             if (Directory.Exists(control) && Directory.GetFileSystemEntries(control).Length == 0) Directory.Delete(control);
         }
 
-        private static void RecoverLocked(string root)
+        private static void RecoverLocked(string root, InstallerEnvironment environment)
         {
             string control = Path.Combine(root, ControlDirectory);
             string journal = Path.Combine(control, "state.xml");
             if (File.Exists(journal))
             {
-                UpgradeState state = ReadState(journal, root);
+                UpgradeState state = ReadState(journal, root, environment);
                 if (state.Status == "prepared")
                 {
-                    HashSet<string> expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    CheckRecoveryMaterials(state, false, false);
                     for (int index = 0; index < state.Files.Count; index++)
                     {
                         UpgradeFile file = state.Files[index];
-                        CheckSnapshot(state, file, index, true);
-                        CheckSnapshot(state, file, index, false);
-                        expected.Add(SnapshotPath(state, index, true));
-                        expected.Add(SnapshotPath(state, index, false));
                         CheckCurrent(state, file);
                     }
-                    foreach (string snapshot in Directory.GetFiles(SnapshotDirectory(state)))
-                        if (!expected.Contains(snapshot)) throw new InvalidDataException("升级恢复目录包含无法确认归属的材料。");
                     CheckManifestMembership(state);
                     CheckRegistry(state);
                     for (int index = state.Files.Count - 1; index >= 0; index--)
                     {
                         UpgradeFile file = state.Files[index];
-                        string target = ResolveFile(root, file);
+                        string target = ResolveFile(root, file, environment);
                         string current = CurrentHash(state, file);
                         if (file.OldExists)
                         {
@@ -553,6 +861,10 @@ namespace EasyTunnelInstaller
                     state.Status = "rolledback";
                     SaveState(state, journal);
                 }
+                CheckFinishedState(state, state.Status == "rolledback");
+                CheckRecoveryMaterials(state, true, false);
+                CheckJournal(state);
+                Directory.CreateDirectory(SnapshotDirectory(state));
                 string finished = Path.Combine(SnapshotDirectory(state), "finished.xml");
                 if (File.Exists(finished)) throw new InvalidDataException("升级恢复收尾记录冲突。");
                 File.Move(journal, finished);
@@ -565,19 +877,22 @@ namespace EasyTunnelInstaller
                 if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out id)) continue;
                 string finished = Path.Combine(directory, "finished.xml");
                 if (!File.Exists(finished)) continue;
-                UpgradeState state = ReadState(finished, root);
+                UpgradeState state = ReadState(finished, root, environment);
                 if (state.Id != Path.GetFileName(directory) || state.Status == "prepared")
                     throw new InvalidDataException("升级恢复收尾记录无效。");
+                CheckFinishedState(state, state.Status == "rolledback");
+                CheckRecoveryMaterials(state, true, true);
                 Cleanup(state);
             }
         }
 
-        internal static void Recover(string directory)
+        internal static void Recover(string directory, InstallerEnvironment environment = null)
         {
             string root = NormalizeRoot(directory);
+            environment = environment ?? InstallerEnvironment.CurrentUser();
             using (new HeldMutex(MutexName(root)))
-            using (new HeldMutex(@"Local\EasyTunnelInstallRegistration"))
-                RecoverLocked(root);
+            using (new HeldMutex(RegistrationMutex(environment)))
+                RecoverLocked(root, environment);
         }
 
         private static Dictionary<string, UpgradeFile> ReadManifest(Stream stream)
@@ -678,7 +993,7 @@ namespace EasyTunnelInstaller
                 { "UninstallString", "\"" + Path.Combine(state.Root, "Uninstall.cmd") + "\"" },
                 { "NoModify", 1 }, { "NoRepair", 1 }, { "EstimatedSize", 85000 }
             };
-            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RegistrationKey))
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(state.Environment.RegistryPath))
             {
                 state.RegistryKeyExisted = key != null;
                 foreach (string name in RegistrationNames)
@@ -699,16 +1014,17 @@ namespace EasyTunnelInstaller
             string directory, Stream packageStream, Stream manifestStream, string version,
             string maintenanceScript, bool createDesktop, bool registration,
             Action<string> stopOwnedProcesses, Action<string, int> progress, Action<string> checkpoint,
-            Action<string> validateStartup = null)
+            Action<string> validateStartup = null, InstallerEnvironment environment = null)
         {
             string root = NormalizeRoot(directory);
-            if (!Regex.IsMatch(version ?? "", @"^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.[1-9][0-9]*)?$"))
+            environment = environment ?? InstallerEnvironment.CurrentUser();
+            if (!Regex.IsMatch(version ?? "", @"^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.(?:0|[1-9][0-9]*))?$"))
                 throw new InvalidDataException("安装包版本无效。");
             using (new HeldMutex(MutexName(root)))
-            using (new HeldMutex(@"Local\EasyTunnelInstallRegistration"))
+            using (new HeldMutex(RegistrationMutex(environment)))
             {
                 Dictionary<string, UpgradeFile> packageFiles = ReadManifest(manifestStream);
-                UpgradeState state = new UpgradeState { Root = root, Id = Guid.NewGuid().ToString("N"), Version = version, Status = "prepared" };
+                UpgradeState state = new UpgradeState { Root = root, Id = Guid.NewGuid().ToString("N"), Version = version, Status = "prepared", Environment = environment };
                 string journal = Path.Combine(root, ControlDirectory, "state.xml");
                 bool prepared = false;
                 try
@@ -741,7 +1057,7 @@ namespace EasyTunnelInstaller
                     }
                     if (extracted.Count != packageFiles.Count) throw new InvalidDataException("安装资源清单不完整。");
                     if (File.Exists(journal) && stopOwnedProcesses != null) stopOwnedProcesses(root);
-                    RecoverLocked(root);
+                    RecoverLocked(root, environment);
                     List<string> names = new List<string>(packageFiles.Keys);
                     names.Sort(StringComparer.OrdinalIgnoreCase);
                     AddBytes(state, "install_manifest.txt", "install", Utf8WithPreamble(string.Join("\r\n", names.ToArray()) + "\r\n"));
@@ -762,7 +1078,7 @@ namespace EasyTunnelInstaller
                             if (ProtectedFile(name)) continue;
                             if (!ProgramFile(name) || !oldNames.Add(name)) throw new InvalidDataException("旧安装清单包含未知或重复文件，已保留原安装。");
                             UpgradeFile old = new UpgradeFile { Name = name, Scope = "install" };
-                            string oldPath = ResolveFile(root, old);
+                            string oldPath = ResolveFile(root, old, environment);
                             if (!packageFiles.ContainsKey(name) && File.Exists(oldPath)) state.Files.Add(old);
                         }
                     }
@@ -778,7 +1094,7 @@ namespace EasyTunnelInstaller
                     {
                         UpgradeFile file = state.Files[index];
                         CheckSnapshot(state, file, index, false);
-                        string target = ResolveFile(root, file);
+                        string target = ResolveFile(root, file, environment);
                         file.OldExists = File.Exists(target);
                         if (!file.OldExists && !file.NewExists)
                             throw new InvalidDataException("旧受管文件在准备期间发生变化，请重试安装。");
@@ -809,13 +1125,15 @@ namespace EasyTunnelInstaller
                     {
                         UpgradeFile file = state.Files[index];
                         CheckSnapshot(state, file, index, false);
+                        CheckJournal(state);
                         CheckCurrent(state, file);
-                        string target = ResolveFile(root, file);
+                        string target = ResolveFile(root, file, environment);
                         if (file.NewExists) ReplaceFile(target, SnapshotPath(state, index, false), state.Id);
                         else if (File.Exists(target)) File.Delete(target);
                         if (progress != null) progress("正在提交已校验的程序文件", 25 + (index + 1) * 65 / state.Files.Count);
                         if (checkpoint != null) checkpoint("file:" + index.ToString(CultureInfo.InvariantCulture));
                     }
+                    CheckJournal(state);
                     CheckRegistry(state);
                     ApplyRegistry(state, false);
                     if (checkpoint != null) checkpoint("maintenance");
@@ -823,18 +1141,23 @@ namespace EasyTunnelInstaller
                     {
                         string current = CurrentHash(state, file);
                         if ((file.NewExists && current != file.NewHash) || (!file.NewExists && current != null))
+                        {
+                            if (IsShortcutFile(file) && file.NewExists &&
+                                ShortcutMatchesApp(ResolveFile(state.Root, file, state.Environment), state.Root)) continue;
                             throw new InvalidDataException("已安装程序未通过最终完整性校验。");
+                        }
                     }
                     if (validateStartup != null) validateStartup(root);
                     if (checkpoint != null) checkpoint("startup");
+                    CheckFinishedState(state, false);
                     state.Status = "committed";
                     SaveState(state, journal);
                     if (checkpoint != null) checkpoint("committed");
-                    RecoverLocked(root);
+                    RecoverLocked(root, environment);
                 }
                 catch
                 {
-                    if (prepared) RecoverLocked(root);
+                    if (prepared) RecoverLocked(root, environment);
                     else Cleanup(state);
                     throw;
                 }

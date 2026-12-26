@@ -763,6 +763,17 @@ namespace EasyTunnelInstaller
             }
         }
 
+        private static string ReadPackageBuildNumber()
+        {
+            object[] attributes = Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(AssemblyFileVersionAttribute), false);
+            Version version;
+            if (attributes.Length != 1 ||
+                !Version.TryParse(((AssemblyFileVersionAttribute)attributes[0]).Version, out version) ||
+                version.Revision < 0)
+                throw new InvalidDataException("安装包缺少有效的构建号。");
+            return version.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         private void KillRunningProcess(string targetDir)
         {
             string fullTarget = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -818,22 +829,8 @@ namespace EasyTunnelInstaller
 
         private static void ValidateStartup(string targetDir)
         {
-            ProcessStartInfo start = new ProcessStartInfo(Path.Combine(targetDir, "easy_tunnel.exe"));
-            start.Arguments = "--installer-self-check";
-            start.UseShellExecute = false;
-            start.CreateNoWindow = true;
-            start.WindowStyle = ProcessWindowStyle.Hidden;
-            using (Process process = Process.Start(start))
-            {
-                if (process == null) throw new InvalidOperationException("无法启动程序自检。");
-                if (!process.WaitForExit(30000))
-                {
-                    process.Kill();
-                    process.WaitForExit(5000);
-                    throw new InvalidOperationException("程序启动自检超时，正在恢复旧版本。");
-                }
-                if (process.ExitCode != 0) throw new InvalidOperationException("程序启动自检失败，正在恢复旧版本。");
-            }
+            InstallerTransaction.ValidateApplicationStartup(targetDir, AppVersion, ReadPackageBuildNumber(),
+                File.ReadAllLines(Path.Combine(targetDir, "install_manifest.txt")));
         }
 
         private static void CreateUninstallerScript(string targetDir)

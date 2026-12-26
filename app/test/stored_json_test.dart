@@ -31,7 +31,7 @@ void main() {
       throwsA(
         isA<FileSystemException>()
             .having((error) => error.path, 'path', file.path)
-            .having((error) => error.message, 'message', contains('values[1]')),
+            .having((error) => error.message, 'message', contains('数据格式错误')),
       ),
     );
     await expectLater(

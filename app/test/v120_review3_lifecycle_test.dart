@@ -7,6 +7,7 @@ import 'package:easy_tunnel/services/dependency_service.dart';
 import 'package:easy_tunnel/services/docker_service.dart';
 import 'package:easy_tunnel/services/port_monitor_service.dart';
 import 'package:easy_tunnel/services/storage_service.dart';
+import 'package:easy_tunnel/services/request_executor.dart';
 import 'package:easy_tunnel/services/tunnel_engine.dart';
 import 'package:easy_tunnel/services/usage_history_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -709,7 +710,146 @@ void main() {
   });
 
   group('74f74de 监控结果隔离', () {
-    test('同一运行的 metrics 乱序返回不能倒退计数或重复累计', () async {
+    test('多轮慢探测合并重入且全局并发不超过四个', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final sockets = <Socket>{};
+      final closed = Completer<void>();
+      var requests = 0;
+      var peak = 0;
+      server.listen((request) async {
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        sockets.add(socket);
+        requests++;
+        if (sockets.length > peak) peak = sockets.length;
+        void ended() {
+          sockets.remove(socket);
+          if (requests == 4 && sockets.isEmpty && !closed.isCompleted) {
+            closed.complete();
+          }
+        }
+
+        socket.listen((_) {}, onDone: ended, onError: (Object _) => ended());
+      });
+      addTearDown(() async {
+        for (final socket in sockets) {
+          socket.destroy();
+        }
+        await server.close(force: true);
+      });
+      final bounded = TunnelProvider(
+        storage: storage,
+        deps: _FakeDependencies(Directory.systemTemp),
+        portMonitor: monitor,
+        docker: DockerService(
+          runner: (e, a) async => ProcessResult(0, 0, '', ''),
+        ),
+        monitorRequestLimits: const RequestLimits(
+          connect: Duration(seconds: 1),
+          headers: Duration(milliseconds: 250),
+          idle: Duration(milliseconds: 250),
+          total: Duration(milliseconds: 500),
+        ),
+      );
+      addTearDown(bounded.dispose);
+      for (var index = 0; index < 6; index++) {
+        final tunnel = ngrokTunnel('bounded-$index')
+            .copyWith(targetPort: server.port);
+        await bounded.addTunnel(tunnel);
+        tunnel.status = TunnelStatus.running;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final probing = <Future<void>>[];
+      for (var round = 0; round < 4; round++) {
+        for (final tunnel in bounded.tunnels) {
+          probing.add(bounded.probeTunnelLatency(tunnel));
+        }
+      }
+      await Future.wait(probing);
+      await closed.future.timeout(const Duration(seconds: 3));
+      expect(requests, 4);
+      expect(peak, lessThanOrEqualTo(4));
+      expect(sockets, isEmpty);
+    });
+
+    test('非法指标保留旧计数基线，下一轮只累计正确增量', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final samples = ['2', 'NaN', '5'];
+      server.listen((request) async {
+        request.response.write(
+          'cloudflared_tunnel_total_requests ${samples.removeAt(0)}\n',
+        );
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+      final tunnel = TunnelModel(
+        id: 'invalid-stats',
+        name: 'Metrics',
+        targetPort: 8787,
+        mode: 'custom',
+        customDomain: 'metrics.example.test',
+        token: 'fixture-runtime',
+      );
+      await provider.addTunnel(tunnel);
+      await provider.startTunnel(tunnel.id);
+      tunnel
+        ..status = TunnelStatus.running
+        ..metricsUrl = 'http://127.0.0.1:${server.port}/metrics';
+      await provider.pollTunnelMetrics(tunnel);
+      expect(tunnel.requestCount, 2);
+      await provider.pollTunnelMetrics(tunnel);
+      expect(tunnel.requestCount, 2);
+      expect(provider.totalRequestsToday, 2);
+      await provider.pollTunnelMetrics(tunnel);
+      expect(tunnel.requestCount, 5);
+      expect(provider.totalRequestsToday, 5);
+    });
+
+    test('配置编辑和停止失败保留旧出口，旧回调无法覆盖新运行', () async {
+      final tunnel = ngrokTunnel('pending-endpoint')
+          .copyWith(mode: 'custom', customDomain: 'old.example.test');
+      await provider.addTunnel(tunnel);
+      await provider.startTunnel(tunnel.id);
+      final old = engine.handles[tunnel.id]!;
+      tunnel
+        ..status = TunnelStatus.running
+        ..publicUrl = 'https://old.example.test';
+      await provider.updateTunnel(
+        tunnel.copyWith(targetPort: 9090, customDomain: 'new.example.test'),
+      );
+      expect(provider.activeTargetPort(tunnel), 8787);
+      expect(provider.hasPendingTunnelConfiguration(tunnel), isTrue);
+      expect(tunnel.publicUrl, 'https://old.example.test');
+      engine.stopResults.add(false);
+      expect(await provider.stopTunnel(tunnel.id), isFalse);
+      expect(provider.activeTargetPort(tunnel), 8787);
+      expect(
+        provider.findLocalNgrokOccupant(
+          mode: 'custom',
+          customDomain: 'old.example.test',
+        ),
+        same(tunnel),
+      );
+      expect(
+        provider.findLocalNgrokOccupant(
+          mode: 'custom',
+          customDomain: 'new.example.test',
+        ),
+        isNull,
+      );
+      expect(await provider.stopTunnel(tunnel.id), isTrue);
+      await provider.startTunnel(tunnel.id);
+      tunnel
+        ..status = TunnelStatus.running
+        ..publicUrl = 'https://new.example.test';
+      final currentPid = tunnel.processPid;
+      old.onUrl('https://late-old.example.test');
+      expect(tunnel.publicUrl, 'https://new.example.test');
+      expect(tunnel.processPid, currentPid);
+      expect(provider.activeTargetPort(tunnel), 9090);
+      expect(provider.hasPendingTunnelConfiguration(tunnel), isFalse);
+    });
+
+    test('同一运行的 metrics 合并重入，完成后可开始下一轮', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final entered = Completer<void>();
       final release = Completer<void>();
@@ -745,13 +885,17 @@ void main() {
       final first = provider.pollTunnelMetrics(tunnel);
       await entered.future;
       await provider.pollTunnelMetrics(tunnel);
+      expect(requests, 1);
       release.complete();
       await first;
+      expect(tunnel.requestCount, 100);
+      expect(provider.totalRequestsToday, 100);
+      await provider.pollTunnelMetrics(tunnel);
       expect(tunnel.requestCount, 200);
       expect(provider.totalRequestsToday, 200);
     });
 
-    test('同一运行的旧失败探测不能覆盖最新成功结果', () async {
+    test('同一运行的探测合并重入，失败后可以再次成功采样', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final entered = Completer<void>();
       final release = Completer<void>();
@@ -781,8 +925,11 @@ void main() {
       final first = provider.probeTunnelLatency(tunnel);
       await entered.future;
       await provider.probeTunnelLatency(tunnel);
+      expect(requests, 1);
       release.complete();
       await first;
+      expect(tunnel.lastProbeOk, isFalse);
+      await provider.probeTunnelLatency(tunnel);
       expect(tunnel.lastProbeOk, isTrue);
     });
 

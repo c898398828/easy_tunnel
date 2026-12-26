@@ -18,20 +18,27 @@ class _FakeStorage extends StorageService {
   bool failNextSave = false;
 
   _FakeStorage({AppConfig? initial})
-      : stored = initial ?? AppConfig(),
-        super(File('unused.json'));
+    : stored = initial ?? AppConfig(),
+      super(File('unused.json'));
 
   @override
   Future<AppConfig> load() async => stored;
 
   @override
   File get usageHistoryFile => File(
-        '${Directory.systemTemp.path}/easy-tunnel-test-usage-$pid-${identityHashCode(this)}.json',
-      );
+    '${Directory.systemTemp.path}/easy-tunnel-test-usage-$pid-${identityHashCode(this)}.json',
+  );
 
   @override
   Future<void> save(AppConfig config) async {
-    if (failNextSave) {
+    if (failNextSave &&
+        !config.settings.pendingCloudCleanups.any(
+          (item) =>
+              item.expectedTunnelName != null ||
+              (item.resourceType == 'dns_restore' &&
+                  item.status == 'needs_verification' &&
+                  item.recordId != null),
+        )) {
       failNextSave = false;
       throw const FileSystemException('simulated disk full');
     }
@@ -59,7 +66,14 @@ class _BlockedFailingStorage extends _FakeStorage {
 
   @override
   Future<void> save(AppConfig config) async {
-    if (!_blocked) {
+    if (!_blocked &&
+        !config.settings.pendingCloudCleanups.any(
+          (item) =>
+              item.expectedTunnelName != null ||
+              (item.resourceType == 'dns_restore' &&
+                  item.status == 'needs_verification' &&
+                  item.recordId != null),
+        )) {
       _blocked = true;
       saving.complete();
       await release.future;
@@ -71,7 +85,7 @@ class _BlockedFailingStorage extends _FakeStorage {
 
 class _PortMonitorStub extends PortMonitorService {
   _PortMonitorStub()
-      : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
+    : super(runner: (e, a) async => ProcessResult(0, 0, '', ''));
 }
 
 class _DockerStub extends DockerService {
@@ -157,11 +171,12 @@ class _FakeCloudflareApi extends CloudflareApiService {
     remoteTunnels.add(
       CloudflareTunnelSummary(id: id, name: name, status: 'inactive'),
     );
-    return CloudflareCreatedTunnel(
-      id: id,
-      name: name,
-      token: 'token-for-$id',
-    );
+    configurations[id] = {
+      'ingress': [
+        {'service': 'http_status:404'},
+      ],
+    };
+    return CloudflareCreatedTunnel(id: id, name: name, token: 'token-for-$id');
   }
 
   @override
@@ -197,7 +212,8 @@ class _FakeCloudflareApi extends CloudflareApiService {
   }) async {
     final normalized = hostname.trim().toLowerCase();
     final existing = dnsByHostname[normalized] ?? const [];
-    final expectedContent = expectedTunnelId != null && expectedTunnelId.isNotEmpty
+    final expectedContent =
+        expectedTunnelId != null && expectedTunnelId.isNotEmpty
         ? '$expectedTunnelId.cfargotunnel.com'.toLowerCase()
         : null;
     return existing.where((r) {
@@ -629,35 +645,37 @@ TunnelProvider _makeProvider({
 }
 
 void main() {
-  test('syncCloudflareAccount 不覆盖手动 Token 与 Tunnel ID，手动模式 init 不自动同步',
-      () async {
-    final api = _FakeCloudflareApi();
-    final storage = _FakeStorage(
-      initial: AppConfig(
-        settings: AppSettings(
-          cloudflareAuthMode: 'manual',
-          cloudflareToken: 'manual-secret-token',
-          cloudflareApiToken: 'api-token',
-          cloudflareTunnelId: 'user-pinned-tun',
+  test(
+    'syncCloudflareAccount 不覆盖手动 Token 与 Tunnel ID，手动模式 init 不自动同步',
+    () async {
+      final api = _FakeCloudflareApi();
+      final storage = _FakeStorage(
+        initial: AppConfig(
+          settings: AppSettings(
+            cloudflareAuthMode: 'manual',
+            cloudflareToken: 'manual-secret-token',
+            cloudflareApiToken: 'api-token',
+            cloudflareTunnelId: 'user-pinned-tun',
+          ),
         ),
-      ),
-    );
-    final provider = _makeProvider(storage: storage, api: api);
-    await provider.init();
+      );
+      final provider = _makeProvider(storage: storage, api: api);
+      await provider.init();
 
-    // manual 模式下 init 不会触发同步
-    expect(provider.cloudflareZones, isEmpty);
-    expect(provider.settings.cloudflareToken, 'manual-secret-token');
-    expect(provider.settings.cloudflareTunnelId, 'user-pinned-tun');
+      // manual 模式下 init 不会触发同步
+      expect(provider.cloudflareZones, isEmpty);
+      expect(provider.settings.cloudflareToken, 'manual-secret-token');
+      expect(provider.settings.cloudflareTunnelId, 'user-pinned-tun');
 
-    // 显式调用 syncCloudflareAccount 时也不覆盖用户既有 Token 和 Tunnel ID
-    final ok = await provider.syncCloudflareAccount();
-    expect(ok, isTrue);
-    expect(provider.cloudflareZones.length, 1);
-    expect(provider.settings.cloudflareToken, 'manual-secret-token');
-    expect(provider.settings.cloudflareTunnelId, 'user-pinned-tun');
-    provider.dispose();
-  });
+      // 显式调用 syncCloudflareAccount 时也不覆盖用户既有 Token 和 Tunnel ID
+      final ok = await provider.syncCloudflareAccount();
+      expect(ok, isTrue);
+      expect(provider.cloudflareZones.length, 1);
+      expect(provider.settings.cloudflareToken, 'manual-secret-token');
+      expect(provider.settings.cloudflareTunnelId, 'user-pinned-tun');
+      provider.dispose();
+    },
+  );
 
   test('createCloudflareCustomTunnel 默认创建每条记录专属独立 Tunnel 并写入元数据', () async {
     final api = _FakeCloudflareApi();
@@ -810,8 +828,10 @@ void main() {
       ..cloudflareAccountId = 'acc1';
     provider.cloudflareZones = api.zones;
     final tunnel = await provider.createCloudflareCustomTunnel(
-      name: 'App', targetPort: 3000,
-      hostname: 'old.example.com', zoneId: 'z1',
+      name: 'App',
+      targetPort: 3000,
+      hostname: 'old.example.com',
+      zoneId: 'z1',
     );
     final oldDnsId = tunnel.dnsRecordId;
     final pathRule = {
@@ -819,15 +839,18 @@ void main() {
       'path': '^/api/',
       'service': 'http://localhost:7000',
     };
-    (api.configurations[tunnel.cloudflareTunnelId]!['ingress'] as List)
-        .insert(0, pathRule);
+    (api.configurations[tunnel.cloudflareTunnelId]!['ingress'] as List).insert(
+      0,
+      pathRule,
+    );
 
     await provider.updateTunnelWithCloudSync(
       tunnel.copyWith(customDomain: 'new.example.com', targetPort: 8080),
       zoneId: 'z1',
     );
 
-    final ingress = api.configurations[tunnel.cloudflareTunnelId]!['ingress'] as List;
+    final ingress =
+        api.configurations[tunnel.cloudflareTunnelId]!['ingress'] as List;
     expect(ingress.first, pathRule);
     expect(api.dnsByHostname['old.example.com']!.single.id, oldDnsId);
     expect(api.deletedDnsRecordIds, isNot(contains(oldDnsId)));
@@ -918,7 +941,12 @@ void main() {
       existingTunnelId: 'existing-tun',
     );
 
-    await provider.removeTunnel(external.id, deleteCloudResources: true);
+    await expectLater(
+      provider.removeTunnel(external.id, deleteCloudResources: true),
+      throwsStateError,
+    );
+    expect(provider.tunnelById(external.id), same(external));
+    await provider.removeTunnel(external.id);
     expect(api.deletedTunnelIds, isEmpty);
 
     await provider.removeTunnel(managed.id, deleteCloudResources: true);
@@ -931,30 +959,32 @@ void main() {
     final api = _FakeCloudflareApi();
     final engine = _MetricsCapturingEngine();
     final storage = _FakeStorage(
-      initial: AppConfig(
-        settings: AppSettings(metricsPort: 23456),
-      ),
+      initial: AppConfig(settings: AppSettings(metricsPort: 23456)),
     );
     final provider = _makeProvider(storage: storage, api: api, engine: engine);
 
-    await provider.addTunnel(TunnelModel(
-      id: 't1',
-      name: 'Web1',
-      targetPort: 3000,
-      provider: 'cloudflare',
-      mode: 'custom',
-      customDomain: 'a.example.com',
-      token: 'tok1',
-    ));
-    await provider.addTunnel(TunnelModel(
-      id: 't2',
-      name: 'Web2',
-      targetPort: 3001,
-      provider: 'cloudflare',
-      mode: 'custom',
-      customDomain: 'b.example.com',
-      token: 'tok2',
-    ));
+    await provider.addTunnel(
+      TunnelModel(
+        id: 't1',
+        name: 'Web1',
+        targetPort: 3000,
+        provider: 'cloudflare',
+        mode: 'custom',
+        customDomain: 'a.example.com',
+        token: 'tok1',
+      ),
+    );
+    await provider.addTunnel(
+      TunnelModel(
+        id: 't2',
+        name: 'Web2',
+        targetPort: 3001,
+        provider: 'cloudflare',
+        mode: 'custom',
+        customDomain: 'b.example.com',
+        token: 'tok2',
+      ),
+    );
 
     await provider.startTunnel('t1');
     await provider.startTunnel('t2');
@@ -964,8 +994,14 @@ void main() {
     expect(p1, isNotNull);
     expect(p2, isNotNull);
     expect(p1, isNot(equals(p2)));
-    expect(provider.tunnelById('t1')!.metricsUrl, 'http://127.0.0.1:$p1/metrics');
-    expect(provider.tunnelById('t2')!.metricsUrl, 'http://127.0.0.1:$p2/metrics');
+    expect(
+      provider.tunnelById('t1')!.metricsUrl,
+      'http://127.0.0.1:$p1/metrics',
+    );
+    expect(
+      provider.tunnelById('t2')!.metricsUrl,
+      'http://127.0.0.1:$p2/metrics',
+    );
 
     await provider.stopAll();
     provider.dispose();
@@ -977,13 +1013,15 @@ void main() {
     final storage = _FakeStorage();
     final provider = _makeProvider(storage: storage, api: api, engine: engine);
 
-    await provider.addTunnel(TunnelModel(
-      id: 'fast',
-      name: 'Fast',
-      targetPort: 8080,
-      provider: 'cloudflare',
-      mode: 'quick',
-    ));
+    await provider.addTunnel(
+      TunnelModel(
+        id: 'fast',
+        name: 'Fast',
+        targetPort: 8080,
+        provider: 'cloudflare',
+        mode: 'quick',
+      ),
+    );
     await provider.startTunnel('fast');
 
     final t = provider.tunnelById('fast')!;
@@ -1052,45 +1090,45 @@ void main() {
     provider.dispose();
   });
 
-  test('updateTunnelWithCloudSync 始终增量写 Ingress，且改域名写 DNS 失败时回滚 Ingress',
-      () async {
-    final api = _FakeCloudflareApi();
-    final storage = _FakeStorage(
-      initial: AppConfig(
-        settings: AppSettings(
-          cloudflareAuthMode: 'api',
-          cloudflareApiToken: 'api-token',
-          cloudflareAccountId: 'acc1',
+  test(
+    'updateTunnelWithCloudSync 始终增量写 Ingress，且改域名写 DNS 失败时回滚 Ingress',
+    () async {
+      final api = _FakeCloudflareApi();
+      final storage = _FakeStorage(
+        initial: AppConfig(
+          settings: AppSettings(
+            cloudflareAuthMode: 'api',
+            cloudflareApiToken: 'api-token',
+            cloudflareAccountId: 'acc1',
+          ),
         ),
-      ),
-    );
-    final provider = _makeProvider(storage: storage, api: api);
-    await provider.init();
+      );
+      final provider = _makeProvider(storage: storage, api: api);
+      await provider.init();
 
-    final created = await provider.createCloudflareCustomTunnel(
-      name: 'App',
-      targetPort: 3000,
-      hostname: 'old.example.com',
-      zoneId: 'z1',
-    );
-
-    // 修改端口时必须使用 replaceAll: false，避免清空复用该 Tunnel 的其他规则
-    await provider.updateTunnelWithCloudSync(
-      created.copyWith(targetPort: 3005),
-      zoneId: 'z1',
-    );
-    expect(api.boundRoutes.last['replaceAll'], isFalse);
-
-    // 修改域名但 DNS 写入失败时，应回滚 Ingress 回旧域名与旧端口
-    api.failOnUpsertDns = true;
-    await expectLater(
-      () => provider.updateTunnelWithCloudSync(
-        provider.tunnelById(created.id)!.copyWith(
-          targetPort: 4000,
-          customDomain: 'broken.example.com',
-        ),
+      final created = await provider.createCloudflareCustomTunnel(
+        name: 'App',
+        targetPort: 3000,
+        hostname: 'old.example.com',
         zoneId: 'z1',
-      ),
+      );
+
+      // 修改端口时必须使用 replaceAll: false，避免清空复用该 Tunnel 的其他规则
+      await provider.updateTunnelWithCloudSync(
+        created.copyWith(targetPort: 3005),
+        zoneId: 'z1',
+      );
+      expect(api.boundRoutes.last['replaceAll'], isFalse);
+
+      // 修改域名但 DNS 写入失败时，应回滚 Ingress 回旧域名与旧端口
+      api.failOnUpsertDns = true;
+      await expectLater(
+        () => provider.updateTunnelWithCloudSync(
+          provider
+              .tunnelById(created.id)!
+              .copyWith(targetPort: 4000, customDomain: 'broken.example.com'),
+          zoneId: 'z1',
+        ),
         throwsException,
       );
       final restoredIngress =
@@ -1113,20 +1151,21 @@ void main() {
     },
   );
 
-  test('createCloudflareCustomTunnel 复用已有 Tunnel 且写 DNS 失败时自动回滚新增 Ingress',
-      () async {
-    final api = _FakeCloudflareApi()..failOnUpsertDns = true;
-    final storage = _FakeStorage(
-      initial: AppConfig(
-        settings: AppSettings(
-          cloudflareAuthMode: 'api',
-          cloudflareApiToken: 'api-token',
-          cloudflareAccountId: 'acc1',
+  test(
+    'createCloudflareCustomTunnel 复用已有 Tunnel 且写 DNS 失败时自动回滚新增 Ingress',
+    () async {
+      final api = _FakeCloudflareApi()..failOnUpsertDns = true;
+      final storage = _FakeStorage(
+        initial: AppConfig(
+          settings: AppSettings(
+            cloudflareAuthMode: 'api',
+            cloudflareApiToken: 'api-token',
+            cloudflareAccountId: 'acc1',
+          ),
         ),
-      ),
-    );
-    final provider = _makeProvider(storage: storage, api: api);
-    await provider.init();
+      );
+      final provider = _makeProvider(storage: storage, api: api);
+      await provider.init();
 
       await expectLater(
         () => provider.createCloudflareCustomTunnel(
@@ -1138,14 +1177,8 @@ void main() {
         ),
         throwsException,
       );
-      final restoredIngress =
-          api.configurations['existing-tun']!['ingress'] as List;
-      expect(
-        restoredIngress.whereType<Map>().where(
-          (rule) => rule['hostname'] == 'reuse.example.com',
-        ),
-        isEmpty,
-      );
+      expect(api.configurations['existing-tun'], <String, dynamic>{});
+      expect(provider.settings.pendingCloudCleanups, isEmpty);
       expect(provider.tunnels, isEmpty);
       provider.dispose();
     },
@@ -1193,7 +1226,11 @@ void main() {
   test('syncCloudflareAccount 切换新 API Token 时自动重置旧的 Account ID', () async {
     final api = _FakeCloudflareApi()
       ..zones = [
-        const CloudflareZone(id: 'z-new', name: 'new.org', accountId: 'acc-new'),
+        const CloudflareZone(
+          id: 'z-new',
+          name: 'new.org',
+          accountId: 'acc-new',
+        ),
       ];
     final storage = _FakeStorage(
       initial: AppConfig(
@@ -1243,7 +1280,11 @@ void main() {
         existingTunnelId: first.cloudflareTunnelId,
       );
 
-      await provider.removeTunnel(first.id, deleteCloudResources: true);
+      await expectLater(
+        provider.removeTunnel(first.id, deleteCloudResources: true),
+        throwsStateError,
+      );
+      expect(provider.tunnelById(first.id), same(first));
 
       expect(api.deletedTunnelIds, isEmpty);
       expect(provider.tunnelById(second.id), same(second));
@@ -1264,7 +1305,12 @@ void main() {
       );
       tunnel.ownerDeviceId = 'another-device';
 
-      await provider.removeTunnel(tunnel.id, deleteCloudResources: true);
+      await expectLater(
+        provider.removeTunnel(tunnel.id, deleteCloudResources: true),
+        throwsStateError,
+      );
+      expect(provider.tunnelById(tunnel.id), same(tunnel));
+      await provider.removeTunnel(tunnel.id);
 
       expect(api.deletedTunnelIds, isEmpty);
       expect(api.deletedDnsRecordIds, isEmpty);
@@ -1281,7 +1327,11 @@ void main() {
       );
       provider.settings.cloudflareAccountId = 'another-account';
 
-      await provider.removeTunnel(tunnel.id, deleteCloudResources: true);
+      await expectLater(
+        provider.removeTunnel(tunnel.id, deleteCloudResources: true),
+        throwsStateError,
+      );
+      expect(provider.tunnelById(tunnel.id), same(tunnel));
 
       expect(api.deletedTunnelIds, isEmpty);
       expect(api.deletedDnsRecordIds, isEmpty);
@@ -1302,9 +1352,9 @@ void main() {
       await provider.removeTunnel(tunnel.id, deleteCloudResources: true);
 
       final persisted = await storage.load();
-      expect(persisted.settings.pendingCloudCleanups, hasLength(1));
+      expect(persisted.pendingOperations, hasLength(1));
       expect(
-        persisted.settings.pendingCloudCleanups.single.dnsRecordId,
+        persisted.pendingOperations.single.original.dnsRecordId,
         tunnel.dnsRecordId,
       );
     });
@@ -1462,12 +1512,13 @@ void main() {
         first.id,
         deleteCloudResources: true,
       );
+      final protectedDeletion = expectLater(deleting, throwsStateError);
       await Future<void>.delayed(const Duration(milliseconds: 10));
       api.bindingGate!.complete();
-      await Future.wait<Object?>([binding, deleting]);
+      await Future.wait<Object?>([binding, protectedDeletion]);
 
       expect(api.deletedTunnelIds, isEmpty);
-      expect(provider.tunnels.single.name, 'B');
+      expect(provider.tunnels.map((record) => record.name), ['A', 'B']);
     });
 
     test('远端有未知域名路由时保留 Tunnel', () async {
@@ -1481,7 +1532,11 @@ void main() {
       );
       api.routePorts[tunnel.cloudflareTunnelId]!['external.example.com'] = 8080;
 
-      await provider.removeTunnel(tunnel.id, deleteCloudResources: true);
+      await expectLater(
+        provider.removeTunnel(tunnel.id, deleteCloudResources: true),
+        throwsStateError,
+      );
+      expect(provider.tunnelById(tunnel.id), same(tunnel));
 
       expect(api.deletedTunnelIds, isEmpty);
       expect(
@@ -1526,8 +1581,8 @@ void main() {
       );
 
       expect(api.deletedTunnelIds, isEmpty);
-      final pending =
-          (await storage.load()).settings.pendingCloudCleanups.single;
+      final pending = (await storage.load()).settings.pendingCloudCleanups
+          .singleWhere((item) => item.resourceType == 'dns_restore');
       expect(pending.resourceType, 'dns_restore');
       expect(
         pending.previousDnsRecords.single['content'],
@@ -1607,6 +1662,13 @@ void main() {
       final api = _Review3CloudflareApi();
       final provider = ready(_FakeStorage(), api);
       api.routePorts['pending-tunnel'] = {'pending.example.com': 8787};
+      api.remoteTunnels.add(
+        const CloudflareTunnelSummary(
+          id: 'pending-tunnel',
+          name: 'Pending',
+          status: 'inactive',
+        ),
+      );
       provider.settings.pendingCloudCleanups.add(
         const PendingCloudCleanup(
           id: 'cleanup',
@@ -1694,24 +1756,28 @@ void main() {
           proxied: true,
         ),
       ];
-      await provider.addTunnel(TunnelModel(
-        id: 'active',
-        name: 'Old record',
-        targetPort: 3000,
-        mode: 'custom',
-        customDomain: 'active.example.com',
-        cloudflareTunnelId: 'shared-tunnel',
-        zoneId: 'z1',
-      ));
-      provider.settings.pendingCloudCleanups.add(PendingCloudCleanup.fromJson({
-        'id': 'cleanup',
-        'resourceType': 'dns',
-        'accountId': 'acc1',
-        'tunnelId': 'shared-tunnel',
-        'zoneId': 'z1',
-        'dnsRecordId': 'remote-dns',
-        'ownerDeviceId': 'dev12345-6789-abcd',
-      }));
+      await provider.addTunnel(
+        TunnelModel(
+          id: 'active',
+          name: 'Old record',
+          targetPort: 3000,
+          mode: 'custom',
+          customDomain: 'active.example.com',
+          cloudflareTunnelId: 'shared-tunnel',
+          zoneId: 'z1',
+        ),
+      );
+      provider.settings.pendingCloudCleanups.add(
+        PendingCloudCleanup.fromJson({
+          'id': 'cleanup',
+          'resourceType': 'dns',
+          'accountId': 'acc1',
+          'tunnelId': 'shared-tunnel',
+          'zoneId': 'z1',
+          'dnsRecordId': 'remote-dns',
+          'ownerDeviceId': 'dev12345-6789-abcd',
+        }),
+      );
 
       expect(await provider.reconcilePendingCloudCleanups(), 0);
       expect(api.deletedDnsRecordIds, isEmpty);

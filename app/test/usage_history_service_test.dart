@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:easy_tunnel/services/usage_history_service.dart';
 
+import 'support/dst_clock.dart';
+
 class _HeldDirectory implements Directory {
   final Directory directory;
   final List<Completer<void>> entered = [Completer<void>(), Completer<void>()];
@@ -39,10 +41,124 @@ class _HeldFile implements File {
   Directory get parent => directory;
 
   @override
+  Future<bool> exists() => file.exists();
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
+  group('夏令时重复统计桶', () {
+    final zone = TestTimeZone.newYork;
+
+    test('重复小时的单次范围提示精度不足，完整范围只累计一次', () {
+      final first = zone.local(2026, 11, 1, 1);
+      final second = first.add(const Duration(hours: 1));
+      final end = zone.local(2026, 11, 1, 2);
+      final history = UsageHistory(bucketTime: zone.parseBucket)
+        ..add(2, success: 1, at: first.add(const Duration(minutes: 10)))
+        ..add(3, success: 2, at: second.add(const Duration(minutes: 10)));
+      for (final (start, finish) in [(first, second), (second, end)]) {
+        final partial = history.range(start, finish, 'hour');
+        expect(partial.precise, isFalse);
+        expect(partial.total, 0);
+      }
+      final complete = history.range(first, end, 'hour');
+      expect(complete.precise, isTrue);
+      expect(complete.total, 5);
+      expect(complete.success, 3);
+      final day = history.range(
+        zone.local(2026, 11, 1),
+        zone.local(2026, 11, 2),
+        'hour',
+      );
+      expect(day.precise, isTrue);
+      expect(day.total, 5);
+    });
+
+    test('分钟桶检查另一次出现后再判定是否处于范围内', () {
+      final history = UsageHistory.fromJson({
+        'minutes': {
+          '2026-11-01 01:10': [5, 3],
+        },
+      }, bucketTime: zone.parseBucket);
+      final first = zone.local(2026, 11, 1, 1, 10);
+      final second = first.add(const Duration(hours: 1));
+      for (final start in [first, second]) {
+        final partial = history.range(
+          start,
+          start.add(const Duration(minutes: 1)),
+          'minute',
+        );
+        expect(partial.precise, isFalse);
+        expect(partial.total, 0);
+      }
+      final complete = history.range(
+        first,
+        second.add(const Duration(minutes: 1)),
+        'minute',
+      );
+      expect(complete.precise, isTrue);
+      expect(complete.total, 5);
+      final unrelated = history.range(
+        zone.local(2026, 11, 1, 2),
+        zone.local(2026, 11, 1, 3),
+        'minute',
+      );
+      expect(unrelated.precise, isTrue);
+      expect(unrelated.total, 0);
+    });
+
+    test('本地解析选择较晚的一次出现时仍核对较早时段', () {
+      final first = zone.local(2026, 11, 1, 1);
+      final second = first.add(const Duration(hours: 1));
+      final history = UsageHistory.fromJson(
+        {
+          'hours': {
+            '2026-11-01 01': [7, 4],
+          },
+        },
+        bucketTime: (key, granularity, utc) {
+          final parsed = zone.parseBucket(key, granularity, utc);
+          return key == '2026-11-01 01' ? second : parsed;
+        },
+      );
+      final partial = history.range(first, second, 'hour');
+      expect(partial.precise, isFalse);
+      expect(partial.total, 0);
+    });
+
+    test('三十分钟回拨保留完整小时和非重复分钟的精度', () {
+      final halfHourZone = TestTimeZone.lordHowe;
+      final history = UsageHistory(bucketTime: halfHourZone.parseBucket);
+      final first = halfHourZone.local(2026, 4, 5, 1, 40);
+      history.add(2, at: halfHourZone.local(2026, 4, 5, 1, 10));
+      history.add(3, at: first);
+      history.add(4, at: first.add(const Duration(minutes: 30)));
+      final fullHour = history.range(
+        halfHourZone.local(2026, 4, 5, 1),
+        halfHourZone.local(2026, 4, 5, 2),
+        'hour',
+      );
+      expect(fullHour.precise, isTrue);
+      expect(fullHour.total, 9);
+      final minute = history.range(
+        halfHourZone.local(2026, 4, 5, 1, 10),
+        halfHourZone.local(2026, 4, 5, 1, 11),
+        'minute',
+      );
+      expect(minute.precise, isTrue);
+      expect(minute.total, 2);
+      final partialHour = history.range(
+        halfHourZone.local(2026, 4, 5, 1),
+        halfHourZone.local(2026, 4, 5, 1, 30),
+        'hour',
+      );
+      expect(partialHour.precise, isTrue);
+      expect(partialHour.total, 2);
+    });
+  });
+
   group('统计读取保护', () {
     late File file;
     final time = DateTime(2026, 12, 24);
@@ -148,6 +264,164 @@ void main() {
       await Future.wait([reading, concurrent]);
       expect(history.dayCount(time), 5);
       await history.saveTo(file);
+    });
+  });
+
+  group('统计精度与溢出保护', () {
+    final time = DateTime(2026, 12, 24, 10, 30);
+
+    test('部分分钟边界不把未知计数标成精确的零', () {
+      final history = UsageHistory()..add(7, success: 5, at: time);
+      final partial = history.range(
+        time.add(const Duration(seconds: 30)),
+        time.add(const Duration(minutes: 1)),
+        'minute',
+      );
+      expect(partial.precise, isFalse);
+      expect(partial.total, 0);
+      final whole = history.range(
+        time,
+        time.add(const Duration(minutes: 1)),
+        'minute',
+      );
+      expect(whole.precise, isTrue);
+      expect(whole.total, 7);
+    });
+
+    test('细粒度已过期时部分小时标为精度不足，整小时仍可查询', () {
+      final history = UsageHistory()
+        ..add(7, success: 5, at: time)
+        ..add(1, at: DateTime(2026, 12, 24, 20));
+      final partial = history.range(DateTime(2026, 12, 24, 10), time, 'hour');
+      expect(partial.precise, isFalse);
+      final whole = history.range(
+        DateTime(2026, 12, 24, 10),
+        DateTime(2026, 12, 24, 11),
+        'hour',
+      );
+      expect(whole.precise, isTrue);
+      expect(whole.total, 7);
+      expect(whole.success, 5);
+    });
+
+    test('完整分钟统计可精确裁剪部分小时', () {
+      final history = UsageHistory()
+        ..add(3, success: 2, at: DateTime(2026, 12, 24, 10, 10))
+        ..add(5, success: 3, at: DateTime(2026, 12, 24, 10, 40));
+      final partial = history.range(time, DateTime(2026, 12, 24, 11), 'hour');
+      expect(partial.precise, isTrue);
+      expect(partial.total, 5);
+      expect(partial.success, 3);
+    });
+
+    test('缺失小时统计的部分日期不会返回精确零', () {
+      final history = UsageHistory()
+        ..add(7, at: time)
+        ..add(1, at: DateTime(2027, 1, 5));
+      final partial = history.range(
+        DateTime(2026, 12, 24, 12),
+        DateTime(2026, 12, 25),
+        'day',
+      );
+      expect(partial.precise, isFalse);
+      expect(
+        history
+            .range(DateTime(2026, 12, 24), DateTime(2026, 12, 25), 'day')
+            .total,
+        7,
+      );
+    });
+
+    test('任一粒度相加溢出时整次增量保持原状态', () {
+      final history = UsageHistory.fromJson({
+        'minutes': {
+          UsageHistory.minuteKey(time): [3, 2],
+        },
+        'hours': {
+          UsageHistory.hourKey(time): [9223372036854775807, 2],
+        },
+        'days': {
+          UsageHistory.dayKey(time): [3, 2],
+        },
+      });
+      final before = history.toJson();
+      final minute = history.minute(time);
+      expect(
+        () => history.add(1, success: 1, at: time),
+        throwsA(isA<FormatException>()),
+      );
+      expect(history.toJson(), before);
+      expect(identical(history.minute(time), minute), isTrue);
+    });
+
+    test('合并后续粒度溢出时保留全部原桶与引用', () {
+      final history = UsageHistory.fromJson({
+        'minutes': {
+          UsageHistory.minuteKey(time): [3, 2],
+        },
+        'hours': {
+          UsageHistory.hourKey(time): [9223372036854775807, 2],
+        },
+        'days': {
+          UsageHistory.dayKey(time): [3, 2],
+        },
+      });
+      final other = UsageHistory()..add(1, success: 1, at: time);
+      final before = history.toJson();
+      final minute = history.minute(time);
+      expect(() => history.absorb(other), throwsA(isA<FormatException>()));
+      expect(history.toJson(), before);
+      expect(identical(history.minute(time), minute), isTrue);
+    });
+
+    test('查询多个最大桶时标为精度不足并保持非负计数', () {
+      final history = UsageHistory.fromJson({
+        'hours': {
+          '2026-12-24 10': [9223372036854775807, 0],
+          '2026-12-24 11': [9223372036854775807, 0],
+        },
+      });
+      final result = history.range(
+        DateTime(2026, 12, 24, 10),
+        DateTime(2026, 12, 24, 12),
+        'hour',
+      );
+      expect(result.precise, isFalse);
+      expect(result.total, greaterThanOrEqualTo(0));
+    });
+
+    test('校验可变桶后保存，保留已有文件', () async {
+      final directory = await Directory.systemTemp.createTemp('usage-invalid-');
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File('${directory.path}/usage_history.json');
+      await file.writeAsString('previous-bytes');
+      final history = UsageHistory()..add(2, success: 1, at: time);
+      history.hour(time)!.success = 3;
+      await expectLater(history.saveTo(file), throwsA(isA<FormatException>()));
+      expect(await file.readAsString(), 'previous-bytes');
+    });
+
+    test('整数范围与两项持久化格式保持一致', () {
+      expect(
+        UsageBucket.fromJson([9223372036854775807, 0]).total,
+        9223372036854775807,
+      );
+      expect(
+        () => UsageBucket.fromJson([9223372036854775808.0, 0]),
+        throwsA(isA<FormatException>()),
+      );
+      expect(UsageBucket(total: 2, success: 1, precise: false).toJson(), [
+        2,
+        1,
+      ]);
+    });
+
+    test('非法增量被拒绝且零增量保持原状态', () {
+      final history = UsageHistory();
+      expect(() => history.add(-1, at: time), throwsArgumentError);
+      expect(() => history.add(0, success: 1, at: time), throwsArgumentError);
+      history.add(0, at: time);
+      expect(history.minute(time), isNull);
     });
   });
 

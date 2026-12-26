@@ -72,15 +72,15 @@ try {
 
     $files = @('easy_tunnel.exe', 'flutter_windows.dll', 'data\app.so', 'data\flutter_assets\asset.txt')
     foreach ($file in $files) { Write-TestFile (Join-Path $applicationRoot $file) }
-    foreach ($file in @('data\config.json', 'data\device.json', 'data\usage_history.json', 'notes.txt', 'Uninstall.cmd', 'Uninstall.ps1', 'bin\cloudflared.exe')) {
+    foreach ($file in @('data\config.json', 'data\device.json', 'data\usage_history.json', 'data\config.json.present', 'data\flutter_assets\usage_history.json.present', 'notes.txt', 'Uninstall.cmd', 'Uninstall.ps1', 'bin\cloudflared.exe')) {
         Write-TestFile (Join-Path $applicationRoot $file)
     }
     $otherFile = Join-Path $otherRoot 'shared.dll'
     Write-TestFile $otherFile
-    [IO.File]::WriteAllLines((Join-Path $applicationRoot 'install_manifest.txt'), $files + @('data\config.json'), (New-Object Text.UTF8Encoding($true)))
+    [IO.File]::WriteAllLines((Join-Path $applicationRoot 'install_manifest.txt'), $files + @('data\config.json', 'data\config.json.present', 'data\flutter_assets\usage_history.json.present'), (New-Object Text.UTF8Encoding($true)))
     Remove-EasyTunnelFiles $applicationRoot
     foreach ($file in $files) { Assert-True (-not [IO.File]::Exists((Join-Path $applicationRoot $file))) "Application file remained: $file" }
-    foreach ($file in @('data\config.json', 'data\device.json', 'data\usage_history.json', 'notes.txt')) {
+    foreach ($file in @('data\config.json', 'data\device.json', 'data\usage_history.json', 'data\config.json.present', 'data\flutter_assets\usage_history.json.present', 'notes.txt')) {
         Assert-True ([IO.File]::Exists((Join-Path $applicationRoot $file))) "User file was removed: $file"
     }
     Assert-True ([IO.File]::Exists($otherFile)) 'Another project was modified'
@@ -102,13 +102,32 @@ try {
     Assert-True ([IO.File]::Exists($otherFile)) 'Unsafe manifest modified another project'
     Write-Output 'PASS invalid manifest causes no partial deletion'
 
+    $pendingRoot = Join-Path $testRoot 'Pending upgrade'
+    Write-TestFile (Join-Path $pendingRoot 'easy_tunnel.exe')
+    Write-TestFile (Join-Path $pendingRoot '.easy_tunnel_upgrade\state.xml') '<upgrade />'
+    [IO.File]::WriteAllLines((Join-Path $pendingRoot 'install_manifest.txt'), @('easy_tunnel.exe'), (New-Object Text.UTF8Encoding($true)))
+    Assert-Fails { Remove-EasyTunnelFiles $pendingRoot }
+    Assert-True ([IO.File]::Exists((Join-Path $pendingRoot 'easy_tunnel.exe'))) 'Pending upgrade removed application files'
+    Assert-True ([IO.File]::Exists((Join-Path $pendingRoot '.easy_tunnel_upgrade\state.xml'))) 'Pending upgrade removed recovery evidence'
+    Write-Output 'PASS pending upgrade protects all managed files and recovery evidence'
+
+    $backupRoot = Join-Path $testRoot 'Recovery materials'
+    Write-TestFile (Join-Path $backupRoot 'easy_tunnel.exe')
+    Write-TestFile (Join-Path $backupRoot 'data\config.json.bak') 'user-backup'
+    Write-TestFile (Join-Path $backupRoot 'install_integrity.txt') 'integrity'
+    [IO.File]::WriteAllLines((Join-Path $backupRoot 'install_manifest.txt'), @('easy_tunnel.exe','data\config.json.bak'), (New-Object Text.UTF8Encoding($true)))
+    Remove-EasyTunnelFiles $backupRoot
+    Assert-True ([IO.File]::ReadAllText((Join-Path $backupRoot 'data\config.json.bak')) -eq 'user-backup') 'Recovery material was removed'
+    Assert-True (-not [IO.File]::Exists((Join-Path $backupRoot 'install_integrity.txt'))) 'Managed integrity metadata remained'
+    Write-Output 'PASS recovery backups survive manifest cleanup'
+
     $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $testExecutable = Join-Path $testRoot 'InstallerSafetyTest.exe'
     $compilerArguments = @(
         '/nologo', '/target:exe', '/optimize+', '/codepage:65001',
         '/main:EasyTunnelInstaller.InstallerSafetyTest',
         '/r:System.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
-        '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Xml.dll',
+        '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Xml.dll', '/r:System.Web.Extensions.dll',
         "/resource:$maintenanceScript,Uninstall.ps1", "/out:$testExecutable",
         (Join-Path $installerDirectory 'Setup.cs'), (Join-Path $installerDirectory 'InstallTransaction.cs'), (Join-Path $PSScriptRoot 'InstallerSafetyTest.cs')
     )
@@ -116,7 +135,7 @@ try {
     Assert-True ($LASTEXITCODE -eq 0) 'C# installer regression compilation failed'
     & $testExecutable
     Assert-True ($LASTEXITCODE -eq 0) 'C# uninstaller generation regression failed'
-    Write-Output 'PASS installer safety suite (8 cases)'
+    Write-Output 'PASS installer safety suite (10 cases)'
 }
 finally {
     if ($testRoot.StartsWith($temporaryRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($testRoot).StartsWith('EasyTunnel-InstallerTests-')) {

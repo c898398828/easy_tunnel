@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -12,51 +13,210 @@ import 'widgets/port_config_dialog.dart';
 import 'widgets/update_dialog.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  final Future<ProcessResult> Function(String, List<String>)? startupRunner;
+
+  const SettingsPage({super.key, this.startupRunner});
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  Future<void> _setStartup(bool enabled) async {
-    final provider = context.read<TunnelProvider>();
-    var ok = false;
+  bool _changingStartup = false;
+  bool? _startupObservedExists;
+  bool _startupStateUnknown = false;
+  String? _startupWarning;
+
+  static const _readStartupScript = r'''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+try {
+  if ($null -eq $key -or $key.GetValueNames() -notcontains 'EasyTunnel') {
+    @{ exists = $false } | ConvertTo-Json -Compress
+  } else {
+    $kind = $key.GetValueKind('EasyTunnel').ToString()
+    $raw = $key.GetValue('EasyTunnel', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    switch ($kind) {
+      'DWord' { $value = $raw.ToString([Globalization.CultureInfo]::InvariantCulture) }
+      'QWord' { $value = $raw.ToString([Globalization.CultureInfo]::InvariantCulture) }
+      'Binary' { $value = [Convert]::ToBase64String([byte[]]$raw) }
+      'None' { $value = [Convert]::ToBase64String([byte[]]$raw) }
+      'MultiString' { $value = [string[]]@($raw) }
+      'String' { $value = [string]$raw }
+      'ExpandString' { $value = [string]$raw }
+      default { throw 'Unsupported startup value kind' }
+    }
+    @{ exists = $true; kind = $kind; value = $value } | ConvertTo-Json -Compress -Depth 4
+  }
+} finally {
+  if ($null -ne $key) { $key.Dispose() }
+}
+''';
+
+  Future<ProcessResult> _runStartupScript(String script) {
+    final arguments = ['-NoProfile', '-NonInteractive', '-Command', script];
+    final runner = widget.startupRunner;
+    return runner != null
+        ? runner('powershell.exe', arguments)
+        : Process.run(
+            'powershell.exe',
+            arguments,
+            stdoutEncoding: utf8,
+            stderrEncoding: utf8,
+          );
+  }
+
+  Future<Map<String, dynamic>> _readStartupValue() async {
     try {
-      final result = enabled
-          ? await Process.run('reg', [
-              'add',
-              r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
-              '/v',
-              'EasyTunnel',
-              '/t',
-              'REG_SZ',
-              '/d',
-              '"${Platform.resolvedExecutable}"',
-              '/f',
-            ])
-          : await Process.run('reg', [
-              'delete',
-              r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
-              '/v',
-              'EasyTunnel',
-              '/f',
-            ]);
-      ok = result.exitCode == 0;
+      final result = await _runStartupScript(_readStartupScript);
+      if (result.exitCode != 0) throw StateError('无法读取开机启动项');
+      final state = jsonDecode(result.stdout as String);
+      if (state is! Map<String, dynamic> || state['exists'] is! bool) {
+        throw StateError('开机启动项数据无效');
+      }
+      if (state['exists'] == false) return {'exists': false};
+      final kind = state['kind'];
+      final value = state['value'];
+      if (kind == 'MultiString') {
+        if (value is! List || value.any((item) => item is! String)) {
+          throw StateError('开机启动项数据无效');
+        }
+      } else {
+        if (value is! String ||
+            !const [
+              'String',
+              'ExpandString',
+              'DWord',
+              'QWord',
+              'Binary',
+              'None',
+            ].contains(kind)) {
+          throw StateError('开机启动项数据无效');
+        }
+        if (kind == 'DWord' || kind == 'QWord') {
+          final number = int.tryParse(value);
+          if (number == null ||
+              (kind == 'DWord' &&
+                  (number < -2147483648 || number > 2147483647))) {
+            throw StateError('开机启动项数据无效');
+          }
+        }
+        if (kind == 'Binary' || kind == 'None') base64Decode(value);
+      }
+      return state;
     } catch (_) {
-      ok = false;
+      throw StateError('开机启动项无法核对');
     }
-    if (!ok) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('开机自启设置失败，请检查系统权限', style: TextStyle(fontSize: 12)),
+  }
+
+  Future<void> _writeStartupValue(Map<String, dynamic> state) async {
+    final encoded = base64Encode(utf8.encode(jsonEncode(state)));
+    final script =
+        r"$ErrorActionPreference = 'Stop'"
+        '\n'
+        r'$state = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('
+        "'$encoded')) | ConvertFrom-Json\n"
+        r'''
+$path = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$key = if ($state.exists) {
+  [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($path)
+} else {
+  [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path, $true)
+}
+try {
+  if ($state.exists) {
+    $kind = [Enum]::Parse([Microsoft.Win32.RegistryValueKind], [string]$state.kind)
+    switch ([string]$state.kind) {
+      'DWord' { $value = [int]::Parse([string]$state.value, [Globalization.CultureInfo]::InvariantCulture) }
+      'QWord' { $value = [long]::Parse([string]$state.value, [Globalization.CultureInfo]::InvariantCulture) }
+      'Binary' { $value = [Convert]::FromBase64String([string]$state.value) }
+      'None' { $value = [Convert]::FromBase64String([string]$state.value) }
+      'MultiString' { $value = [string[]]@($state.value) }
+      'String' { $value = [string]$state.value }
+      'ExpandString' { $value = [string]$state.value }
+      default { throw 'Unsupported startup value kind' }
+    }
+    $key.SetValue('EasyTunnel', $value, $kind)
+  } elseif ($null -ne $key) {
+    $key.DeleteValue('EasyTunnel', $false)
+  }
+} finally {
+  if ($null -ne $key) { $key.Dispose() }
+}
+''';
+    final result = await _runStartupScript(script);
+    if (result.exitCode != 0) throw StateError('无法修改开机启动项');
+  }
+
+  void _showSettingsError(TunnelProvider provider, Object error) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '设置保存失败。${provider.describeError(error)}${_startupWarning ?? ''}',
+          style: const TextStyle(fontSize: 12),
+        ),
         behavior: SnackBarBehavior.floating,
-        duration: Duration(seconds: 2),
-      ));
-      return;
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
+  Future<void> _updateSettings(Map<String, dynamic> change) async {
+    final provider = context.read<TunnelProvider>();
+    try {
+      await provider.updateSettings(change);
+    } catch (error) {
+      _showSettingsError(provider, error);
     }
-    provider.settings.launchAtStartup = enabled;
-    await provider.saveSettings();
+  }
+
+  Future<void> _setStartup(bool enabled) async {
+    if (_changingStartup) return;
+    final provider = context.read<TunnelProvider>();
+    setState(() => _changingStartup = true);
+    Map<String, dynamic>? previous;
+    var changeAttempted = false;
+    try {
+      previous = await _readStartupValue();
+      changeAttempted = true;
+      await _writeStartupValue(
+        enabled
+            ? {
+                'exists': true,
+                'kind': 'String',
+                'value': '"${Platform.resolvedExecutable}"',
+              }
+            : {'exists': false},
+      );
+      await provider.updateSettings({'launchAtStartup': enabled});
+      _startupObservedExists = null;
+      _startupStateUnknown = false;
+      _startupWarning = null;
+    } catch (error) {
+      if (previous != null && changeAttempted) {
+        try {
+          await _writeStartupValue(previous);
+          _startupObservedExists = null;
+          _startupStateUnknown = false;
+          _startupWarning = null;
+        } catch (_) {
+          _startupWarning = '开机启动项恢复失败，请在系统启动应用中核对实际状态。';
+          try {
+            final actual = await _readStartupValue();
+            _startupObservedExists = actual['exists'] as bool;
+            _startupStateUnknown = false;
+          } catch (_) {
+            _startupObservedExists = null;
+            _startupStateUnknown = true;
+          }
+        }
+      }
+      _showSettingsError(provider, error);
+    } finally {
+      if (mounted) setState(() => _changingStartup = false);
+    }
   }
 
   String _mask(String token) {
@@ -75,31 +235,31 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _setUpdateChannel(String channel) async {
     final provider = context.read<TunnelProvider>();
     try {
-      await provider.setUpdateChannel(channel);
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('更新频道保存失败，请检查数据目录')),
-        );
+      final normalized = UpdateService.normalizeChannel(channel);
+      await provider.setUpdateChannel(normalized);
+      if (!mounted || provider.settings.updateChannel != normalized) return;
+      final result = await provider.checkForUpdates(manual: false);
+      if (!mounted ||
+          provider.settings.updateChannel != normalized ||
+          !identical(provider.updateResult, result)) {
+        return;
       }
-      return;
+      final label = UpdateService.channelLabel(normalized);
+      final message = result.hasUpdate
+          ? '已切换至$label，发现新版本 ${result.latestVersionDisplay}'
+          : result.isUpToDate
+          ? '已切换至$label，当前已是最新版本'
+          : '已切换至$label，检查更新失败，可稍后重试';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message, style: const TextStyle(fontSize: 12)),
+          duration: const Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (error) {
+      _showSettingsError(provider, error);
     }
-    if (!mounted || provider.settings.updateChannel != channel) return;
-    final result = await provider.checkForUpdates(manual: false);
-    if (!mounted || !identical(provider.updateResult, result)) return;
-    final label = UpdateService.channelLabel(channel);
-    final message = result.hasUpdate
-        ? '已切换至$label：发现新版本 ${result.latestVersionDisplay}'
-        : result.isUpToDate
-            ? '已切换至$label：当前已是最新版本'
-            : '已切换至$label：检查更新失败，可稍后重试';
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message, style: const TextStyle(fontSize: 12)),
-        duration: const Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
   }
 
   @override
@@ -163,8 +323,11 @@ class _SettingsPageState extends State<SettingsPage> {
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(color: AppColors.border),
                   ),
-                  child: const Icon(Icons.refresh_rounded,
-                      size: 14, color: AppColors.textSub),
+                  child: const Icon(
+                    Icons.refresh_rounded,
+                    size: 14,
+                    color: AppColors.textSub,
+                  ),
                 ),
               ),
             ],
@@ -314,10 +477,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     ModernSwitch(
                       value: settings.autoCheckUpdates,
-                      onChanged: (v) async {
-                        settings.autoCheckUpdates = v;
-                        await provider.saveSettings();
-                      },
+                      onChanged: (v) =>
+                          _updateSettings({'autoCheckUpdates': v}),
                     ),
                   ],
                 ),
@@ -408,17 +569,17 @@ class _SettingsPageState extends State<SettingsPage> {
                       SizedBox(height: 2),
                       Text(
                         '额外保存完整请求和流响应；默认只保存时间、状态与用量。',
-                        style: TextStyle(fontSize: 11, color: AppColors.textSub),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AppColors.textSub,
+                        ),
                       ),
                     ],
                   ),
                 ),
                 ModernSwitch(
                   value: settings.detailedLogs,
-                  onChanged: (v) async {
-                    settings.detailedLogs = v;
-                    await provider.saveSettings();
-                  },
+                  onChanged: (v) => _updateSettings({'detailedLogs': v}),
                 ),
               ],
             ),
@@ -439,15 +600,41 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Row(
                   children: [
-                    const Text('指标起始端口', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      '指标起始端口',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const SizedBox(width: 16),
-                    Text('${settings.metricsPort}',
-                        style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas', fontWeight: FontWeight.w600, color: Colors.white)),
+                    Text(
+                      '${settings.metricsPort}',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontFamily: 'Consolas',
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
                     const SizedBox(width: 32),
-                    const Text('健康巡检', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      '健康巡检',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const SizedBox(width: 16),
-                    Text('每 ${settings.inspectIntervalSeconds} 秒',
-                        style: const TextStyle(fontSize: 12.5, fontFamily: 'Consolas', fontWeight: FontWeight.w600, color: Colors.white)),
+                    Text(
+                      '每 ${settings.inspectIntervalSeconds} 秒',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontFamily: 'Consolas',
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -467,20 +654,31 @@ class _SettingsPageState extends State<SettingsPage> {
             actionText: '编辑',
             onAction: () => showDialog(
               context: context,
-              builder: (_) => const EngineConfigDialog(engine: EngineType.cloudflare),
+              builder: (_) =>
+                  const EngineConfigDialog(engine: EngineType.cloudflare),
             ),
             child: Column(
               children: [
                 Row(
                   children: [
-                    const Text('Cloudflare 模式', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      'Cloudflare 模式',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const Spacer(),
                     Text(
-                      provider.isCloudflareApiMode ? 'API 全自动（独立 Tunnel）' : '手动 Tunnel Token',
+                      provider.isCloudflareApiMode
+                          ? 'API 全自动（独立 Tunnel）'
+                          : '手动 Tunnel Token',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
-                        color: provider.isCloudflareApiMode ? AppColors.sky : AppColors.amber,
+                        color: provider.isCloudflareApiMode
+                            ? AppColors.sky
+                            : AppColors.amber,
                       ),
                     ),
                   ],
@@ -491,8 +689,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 Row(
                   children: [
                     Text(
-                      provider.isCloudflareApiMode ? 'Cloudflare API Token' : 'Cloudflare Tunnel Token',
-                      style: const TextStyle(fontSize: 11.5, color: AppColors.textSub),
+                      provider.isCloudflareApiMode
+                          ? 'Cloudflare API Token'
+                          : 'Cloudflare Tunnel Token',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
                     ),
                     const Spacer(),
                     Text(
@@ -501,7 +704,11 @@ class _SettingsPageState extends State<SettingsPage> {
                             ? settings.cloudflareApiToken
                             : settings.cloudflareToken,
                       ),
-                      style: const TextStyle(fontSize: 11.5, fontFamily: 'Consolas', color: Colors.white),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontFamily: 'Consolas',
+                        color: Colors.white,
+                      ),
                     ),
                   ],
                 ),
@@ -510,11 +717,21 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    const Text('本机设备标识', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      '本机设备标识',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const Spacer(),
                     Text(
                       provider.deviceShortId,
-                      style: const TextStyle(fontSize: 11.5, fontFamily: 'Consolas', color: Colors.white),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontFamily: 'Consolas',
+                        color: Colors.white,
+                      ),
                     ),
                   ],
                 ),
@@ -523,11 +740,21 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    const Text('ngrok Authtoken', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      'ngrok Authtoken',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const Spacer(),
                     Text(
                       _mask(settings.ngrokToken),
-                      style: const TextStyle(fontSize: 11.5, fontFamily: 'Consolas', color: Colors.white),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontFamily: 'Consolas',
+                        color: Colors.white,
+                      ),
                     ),
                   ],
                 ),
@@ -543,12 +770,22 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Row(
                   children: [
-                    const Text('配置与统计目录', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      '配置与统计目录',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
                         dataDir,
-                        style: const TextStyle(fontSize: 11, fontFamily: 'Consolas', color: Colors.white),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'Consolas',
+                          color: Colors.white,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -558,13 +795,22 @@ class _SettingsPageState extends State<SettingsPage> {
                       onTap: () => _openFolder(dataDir),
                       borderRadius: BorderRadius.circular(4),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xFF262626),
                           borderRadius: BorderRadius.circular(4),
                           border: Border.all(color: AppColors.borderLight),
                         ),
-                        child: const Text('打开目录', style: TextStyle(fontSize: 10.5, color: AppColors.sky)),
+                        child: const Text(
+                          '打开目录',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: AppColors.sky,
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -574,12 +820,22 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    const Text('依赖程序目录', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      '依赖程序目录',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
                         binDirPath,
-                        style: const TextStyle(fontSize: 11, fontFamily: 'Consolas', color: Colors.white),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'Consolas',
+                          color: Colors.white,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -589,13 +845,22 @@ class _SettingsPageState extends State<SettingsPage> {
                       onTap: () => _openFolder(binDirPath),
                       borderRadius: BorderRadius.circular(4),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xFF262626),
                           borderRadius: BorderRadius.circular(4),
                           border: Border.all(color: AppColors.borderLight),
                         ),
-                        child: const Text('打开目录', style: TextStyle(fontSize: 10.5, color: AppColors.sky)),
+                        child: const Text(
+                          '打开目录',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: AppColors.sky,
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -613,19 +878,25 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Row(
                   children: [
-                    const Text('关闭窗口行为', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      '关闭窗口行为',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const Spacer(),
                     Text(
                       settings.closeToTray ? '最小化到系统托盘' : '直接退出程序',
-                      style: const TextStyle(fontSize: 11.5, color: Colors.white),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: Colors.white,
+                      ),
                     ),
                     const SizedBox(width: 10),
                     ModernSwitch(
                       value: settings.closeToTray,
-                      onChanged: (v) async {
-                        settings.closeToTray = v;
-                        await provider.saveSettings();
-                      },
+                      onChanged: (v) => _updateSettings({'closeToTray': v}),
                     ),
                   ],
                 ),
@@ -634,19 +905,48 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    const Text('开机自启动', style: TextStyle(fontSize: 11.5, color: AppColors.textSub)),
+                    const Text(
+                      '开机自启动',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
                     const Spacer(),
                     Text(
-                      settings.launchAtStartup ? '已启用' : '未启用',
-                      style: const TextStyle(fontSize: 11.5, color: Colors.white),
+                      _changingStartup
+                          ? '正在设置'
+                          : _startupStateUnknown
+                          ? '启动项状态待核对'
+                          : _startupObservedExists != null
+                          ? (_startupObservedExists!
+                                ? '启动项存在，配置待核对'
+                                : '启动项不存在，配置待核对')
+                          : settings.launchAtStartup
+                          ? '已启用'
+                          : '未启用',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: Colors.white,
+                      ),
                     ),
                     const SizedBox(width: 10),
                     ModernSwitch(
-                      value: settings.launchAtStartup,
+                      value: _startupObservedExists ?? settings.launchAtStartup,
                       onChanged: _setStartup,
                     ),
                   ],
                 ),
+                if (_startupWarning != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    _startupWarning!,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppColors.amber,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -670,13 +970,21 @@ class _SettingsPageState extends State<SettingsPage> {
             },
             child: Row(
               children: [
-                _DepPill(name: 'cloudflared.exe', ready: provider.cloudflaredReady),
+                _DepPill(
+                  name: 'cloudflared.exe',
+                  ready: provider.cloudflaredReady,
+                ),
                 const SizedBox(width: 14),
                 _DepPill(name: 'ngrok.exe', ready: provider.ngrokReady),
                 const Spacer(),
                 Text(
-                  provider.cloudflaredReady && provider.ngrokReady ? '全部组件就绪' : '组件检测就绪',
-                  style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted),
+                  provider.cloudflaredReady && provider.ngrokReady
+                      ? '全部组件就绪'
+                      : '组件检测就绪',
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    color: AppColors.textMuted,
+                  ),
                 ),
               ],
             ),
@@ -728,7 +1036,10 @@ class _SettingCard extends StatelessWidget {
                 InkWell(
                   onTap: onAction,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 2,
+                    ),
                     child: Text(
                       actionText!,
                       style: const TextStyle(

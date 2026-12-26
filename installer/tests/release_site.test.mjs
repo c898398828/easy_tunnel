@@ -50,7 +50,9 @@ test('numeric order and supported suffixes',()=>{
   assert.ok(compare('2.0.0-rc.10','2.0.0-rc.9')>0);
   assert.ok(compare('2.0.0','2.0.0-rc.10')>0);
   assert.ok(compare('2.0.0-beta.1','2.0.0-rc.1')<0);
-  for (const v of ['2.0.0-beta.0','1.0.0/../foo','v1.0.0','1.0.0\n','1.0.0-alpha.1']) {
+  assert.equal(parse('2.0.0-beta.0').channel,'beta');
+  assert.equal(parse('2.0.0-rc.0').channel,'rc');
+  for (const v of ['2.0.0-beta.00','1.0.0/../foo','v1.0.0','1.0.0\n','1.0.0-alpha.1']) {
     assert.throws(()=>parse(v));
   }
 });
@@ -189,4 +191,61 @@ test('local package build has no upload path',()=>{
     const source = readFileSync(new URL('../'+f,import.meta.url),'utf8');
     assert.doesNotMatch(source,/R2_ACCESS|AWS_SECRET|sync_release|publish_release/);
   }
+});
+
+test('origin readback failure leaves channel metadata unchanged',async()=>{
+  const s = bucket();
+  const read = s.read.bind(s);
+  s.read = key => {
+    const entry = read(key);
+    if (entry && key.endsWith('.exe')) {
+      const body = Buffer.from(entry.body);
+      body[body.length-1] ^= 1;
+      return {...entry,body};
+    }
+    return entry;
+  };
+  await assert.rejects(publish(s,await fixture('2.0.0-rc.0')),/Origin content mismatch/);
+  assert.equal(read('channels/rc/latest.json'),null);
+  assert.equal(read('index.html'),null);
+});
+
+for (const corrupt of [false,true]) {
+  test('immutable concurrent creation verifies the winning bytes corrupt='+corrupt,async()=>{
+    const s = bucket();
+    const put = s.put.bind(s);
+    let raced = false;
+    s.put = (key,body,previous,immutable) => {
+      if (key.endsWith('.exe') && !raced) {
+        raced = true;
+        assert.equal(immutable,true);
+        const winner = Buffer.from(body);
+        if (corrupt) winner[winner.length-1] ^= 1;
+        s.objects.set(key,{body:winner,etag:sha256(winner)});
+        throw Object.assign(Error('Concurrent creation'),{conflict:true});
+      }
+      return put(key,body,previous,immutable);
+    };
+    const operation = publish(s,await fixture('2.0.0-beta.0'));
+    if (corrupt) {
+      await assert.rejects(operation,/Origin content mismatch/);
+      assert.equal(s.read('channels/beta/latest.json'),null);
+    } else {
+      await operation;
+      assert.equal(JSON.parse(s.body('channels/beta/latest.json')).version,'2.0.0-beta.0');
+    }
+    assert.equal(raced,true);
+  });
+}
+
+test('version notes and metadata remain immutable across repeated synchronization',async()=>{
+  const s = bucket();
+  const release = await fixture('2.0.0-rc.1');
+  await publish(s,release);
+  assert.equal(s.body('channels/rc/health.txt'),'EasyTunnel OK\nversion=2.0.0-rc.1\nchannel=rc\n');
+  assert.equal(s.body('releases/v2.0.0-rc.1/CHANGELOG.md'),'Release notes');
+  assert.equal(JSON.parse(s.body('releases/v2.0.0-rc.1/release.json')).version,'2.0.0-rc.1');
+  const before = s.writes.length;
+  await assert.rejects(publish(s,{...release,notes:Buffer.from('changed notes')}),/Immutable/);
+  assert.equal(s.writes.length,before);
 });

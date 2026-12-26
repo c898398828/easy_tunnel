@@ -237,6 +237,44 @@ void main() {
     });
   });
 
+  group('parseCounterSample', () {
+    for (final entry in {
+      '1.234567e+06': 1234567,
+      '1.200e1': 12,
+      '1200e-2': 12,
+      '.5e1': 5,
+      '1.00': 1,
+      '+0001': 1,
+      '-0.000e+50': 0,
+      '9007199254740993': 9007199254740993,
+      '9223372036854775807': 9223372036854775807,
+      '9.223372036854775807e18': 9223372036854775807,
+    }.entries) {
+      test('精确解析整数样本 ${entry.key}', () {
+        expect(parseCounterSample(entry.key), entry.value);
+      });
+    }
+
+    for (final sample in [
+      '-1',
+      '0.2',
+      '1e-1',
+      '1.0000000000000001e0',
+      '9223372036854775808',
+      '9.223372036854775808e18',
+      '1e1000000000000000000000',
+      'NaN',
+      'Infinity',
+      '1e',
+      '1x',
+      '',
+    ]) {
+      test('拒绝无效或超范围样本 $sample', () {
+        expect(parseCounterSample(sample), isNull);
+      });
+    }
+  });
+
   group('parseCloudflarePrometheusMetrics', () {
     test('解析请求总数与错误数', () {
       const metricsText = '''
@@ -256,6 +294,59 @@ cloudflared_tunnel_total_requests 100
 
     test('无匹配时返回 null', () {
       expect(parseCloudflarePrometheusMetrics('some other text'), isNull);
+    });
+
+    test('按完整样本求和并接受带括号和转义引号的标签', () {
+      const metrics = r'''
+cloudflared_tunnel_total_requests{route="a{b}",edge="a\"b"} 1.234567e+06
+cloudflared_tunnel_total_requests{route="other"} 2e0
+cloudflared_tunnel_request_errors{route="a{b}"} 1.0
+cloudflared_tunnel_request_errors{route="other"} 2.0
+''';
+      final stats = parseCloudflarePrometheusMetrics(metrics)!;
+      expect(stats.totalRequests, 1234569);
+      expect(stats.errorCount, 3);
+      expect(stats.successCount, 1234566);
+    });
+
+    test('允许最大计数，拒绝累加溢出与错误数超过总数', () {
+      expect(
+        parseCloudflarePrometheusMetrics(
+          'cloudflared_tunnel_total_requests 9223372036854775807',
+        )!.totalRequests,
+        9223372036854775807,
+      );
+      expect(
+        parseCloudflarePrometheusMetrics(
+          'cloudflared_tunnel_total_requests 9223372036854775807\n'
+          'cloudflared_tunnel_total_requests 1',
+        ),
+        isNull,
+      );
+      expect(
+        parseCloudflarePrometheusMetrics(
+          'cloudflared_tunnel_total_requests 1\n'
+          'cloudflared_tunnel_request_errors 2',
+        ),
+        isNull,
+      );
+    });
+
+    test('同一指标中的异常行使整次采样失效', () {
+      for (final invalid in [
+        'cloudflared_tunnel_total_requests NaN',
+        'cloudflared_tunnel_total_requests 1.0000000000000001e0',
+        'cloudflared_tunnel_total_requests{route="broken" 2',
+        'cloudflared_tunnel_request_errors -1',
+      ]) {
+        expect(
+          parseCloudflarePrometheusMetrics(
+            'cloudflared_tunnel_total_requests 5\n$invalid',
+          ),
+          isNull,
+          reason: invalid,
+        );
+      }
     });
   });
 

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { channels, compare, homepage, host, legacy, parse, prefix, render, repo, sha256, validate } from './release_site.mjs';
 
@@ -11,6 +12,72 @@ const json = data => Buffer.from(JSON.stringify(data, null, 2)+'\n');
 const text = value => Buffer.from(value,'utf8');
 const manifestKey = channel => prefix(channel)+'latest.json';
 const github = 'https://github.com/'+repo+'/releases/download/';
+
+export function publicVerificationUrl(key, body, url = host+'/'+key) {
+  const target = new URL(url);
+  target.searchParams.set('sha256', sha256(body));
+  target.searchParams.set('verify', randomUUID());
+  return target.href;
+}
+
+function assertStoredTarget(store, target) {
+  const current = store.read(target.objectKey);
+  if (!current || !current.body.equals(target.body)) {
+    throw Error('Origin content mismatch: '+target.objectKey);
+  }
+}
+
+export async function publishTargets(store, targets) {
+  const prepared = targets.map(target => {
+    if (typeof target.objectKey !== 'string' ||
+        target.objectKey.includes('\\') ||
+        target.objectKey.split('/').some(part => !part || part === '.' || part === '..') ||
+        typeof target.immutable !== 'boolean' || !Buffer.isBuffer(target.body)) {
+      throw Error('Invalid publication target');
+    }
+    const body = Buffer.from(target.body);
+    if ((target.size != null && target.size !== body.length) ||
+        (target.sha256 != null && target.sha256 !== sha256(body))) {
+      throw Error('Publication input changed: '+target.objectKey);
+    }
+    return {...target, body};
+  });
+  const immutable = prepared.filter(target => target.immutable);
+  const mutable = prepared.filter(target => !target.immutable);
+  const existing = new Map();
+  for (const target of immutable) {
+    const previous = store.read(target.objectKey);
+    if (previous && !previous.body.equals(target.body)) {
+      throw Error('Immutable object differs: '+target.objectKey);
+    }
+    existing.set(target.objectKey, previous);
+  }
+  for (const target of immutable) {
+    if (!existing.get(target.objectKey)) {
+      try {
+        store.put(target.objectKey, target.body, null, true);
+      } catch (error) {
+        if (!error.conflict) throw error;
+      }
+    }
+    assertStoredTarget(store, target);
+  }
+  for (const target of immutable) {
+    await store.verify(target.objectKey, target.body, target.url);
+  }
+  for (const target of mutable) {
+    const previous = store.read(target.objectKey);
+    if (!previous?.body.equals(target.body)) {
+      store.put(target.objectKey, target.body, previous);
+    }
+    assertStoredTarget(store, target);
+  }
+  if (mutable.length) {
+    for (const target of prepared) {
+      await store.verify(target.objectKey, target.body, target.url);
+    }
+  }
+}
 
 async function download(url, maxBytes) {
   const headers = {'User-Agent':'EasyTunnel-Release-Sync'};
@@ -62,7 +129,7 @@ export async function fromGitHub(tag, get = download) {
   const root = 'releases/'+tag+'/';
   const manifest = {
     schemaVersion:1, version, tag, channel, publishedAt:release.published_at,
-    releaseNotesUrl:host+'/changelog/'+version+'.md',
+    releaseNotesUrl:host+'/'+root+'CHANGELOG.md',
     downloads:{'windows-x64':{fileName:name,url:host+'/'+root+name,size:bytes.length,sha256:hash}},
     mirrors:[url]
   };
@@ -100,7 +167,7 @@ export function r2(directory) {
       if (/\((PreconditionFailed|ConditionalRequestConflict|412|409)\)/.test(error.stderr)) {
         throw Object.assign(Error('Concurrent change: '+key),{conflict:true});
       }
-      throw Error('R2 '+operation+' failed for '+key+': '+(error.stderr || error.code));
+      throw Error('R2 '+operation+' failed for '+key);
     }
   }
   return {
@@ -119,10 +186,10 @@ export function r2(directory) {
       args.push(...(previous ? ['--if-match', previous.etag] : ['--if-none-match','*']));
       request('put-object',key,...args);
     },
-    async verify(key,body) {
+    async verify(key,body,url) {
       for (let attempt=0; ; attempt++) {
         try {
-          const remote = await download(host+'/'+key,body.length+1048576);
+          const remote = await download(publicVerificationUrl(key,body,url),body.length+1048576);
           if (!remote.equals(body)) throw Error('Public content mismatch: /'+key);
           return;
         } catch (error) {
@@ -171,34 +238,55 @@ function refreshPage(store,key,channel) {
   }
 }
 
+function refreshHealth(store, channel) {
+  const key = prefix(channel)+'health.txt';
+  for (let attempt=0; attempt<4; attempt++) {
+    const previous = store.read(key);
+    const {manifest} = readChannel(store,channel);
+    if (!manifest) throw Error('Missing health source: '+key);
+    const body = text('EasyTunnel OK\nversion='+manifest.version+'\nchannel='+channel+'\n');
+    if (previous?.body.equals(body)) return body;
+    try {
+      store.put(key,body,previous);
+      return body;
+    } catch (error) {
+      if (!error.conflict || attempt===3) throw error;
+    }
+  }
+}
+
 export async function publish(store,{manifest,bytes,sums,notes}) {
   const {tag,version,channel} = manifest;
   validate(manifest,channel);
   const {entry,manifest:prior} = readChannel(store,channel);
   if (prior && compare(prior.version,version)>0) throw Error('Refusing channel downgrade to '+tag);
   const d = manifest.downloads['windows-x64'];
-  if (sha256(bytes)!==d.sha256 || (prior?.tag === tag && prior.downloads['windows-x64'].sha256 !== d.sha256))
+  if (bytes.length!==d.size || sha256(bytes)!==d.sha256 || (prior?.tag === tag && prior.downloads['windows-x64'].sha256 !== d.sha256))
     throw Error('Installer changed for '+tag);
   const root = 'releases/'+tag+'/';
-  for (const [key,body] of [[root+d.fileName,bytes],[root+'SHA256SUMS.txt',sums]]) {
-    const old = store.read(key);
-    if (!old) store.put(key,body,null,true);
-    else if (!old.body.equals(body)) throw Error('Immutable object differs: '+key);
-    await store.verify(key,body);
-  }
-  const notesKey = 'changelog/'+version+'.md';
-  const previousNotes = store.read(notesKey);
-  if (!previousNotes?.body.equals(notes)) store.put(notesKey,notes,previousNotes);
-  await store.verify(notesKey,notes);
-  const healthKey = prefix(channel)+'health.txt';
-  const health = store.read(healthKey);
-  if (!health) store.put(healthKey,text('EasyTunnel OK\n'),null);
+  const immutable = [
+    {objectKey:root+d.fileName, body:bytes, immutable:true},
+    {objectKey:root+'SHA256SUMS.txt', body:sums, immutable:true},
+    {objectKey:root+'CHANGELOG.md', body:notes, immutable:true},
+    {objectKey:'changelog/'+version+'.md', body:notes, immutable:true}
+  ];
+  const objects = immutable.filter(target => target.objectKey.startsWith(root))
+    .map(target => ({objectKey:target.objectKey, size:target.body.length, sha256:sha256(target.body)}))
+    .sort((left,right) => left.objectKey.localeCompare(right.objectKey));
+  const versionManifest = {schemaVersion:1,version,tag,channel,objects};
+  if (manifest.buildNumber != null) versionManifest.buildNumber = manifest.buildNumber;
+  immutable.push({objectKey:root+'release.json', body:json(versionManifest), immutable:true});
+  await publishTargets(store,immutable);
   // Only promote a release after the exact public installer and checksum pass.
   const key = manifestKey(channel);
   const body = json(manifest);
   if (!entry?.body.equals(body)) store.put(key,body,entry);
   const all = readCatalog(store);
   const pages = new Map();
+  for (const c of Object.keys(all)) {
+    const health = refreshHealth(store,c);
+    await store.verify(prefix(c)+'health.txt',health);
+  }
   for (const c of ['rc','beta']) {
     if (!all[c]) continue;
     const path = prefix(c)+'index.html';
@@ -209,6 +297,10 @@ export async function publish(store,{manifest,bytes,sums,notes}) {
   for (const [path,page] of pages) await store.verify(path,page);
   await store.verify('index.html',home);
   await store.verify('',home);
+  for (const target of immutable) {
+    assertStoredTarget(store,target);
+    await store.verify(target.objectKey,target.body);
+  }
   console.log('Published and verified '+tag+' ('+channel+') at '+host+'/index.html');
 }
 

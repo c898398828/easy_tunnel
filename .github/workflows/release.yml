@@ -22,6 +22,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       version: ${{ steps.release.outputs.version }}
+      base: ${{ steps.release.outputs.base }}
       build: ${{ steps.release.outputs.build }}
       channel: ${{ steps.release.outputs.channel }}
       prerelease: ${{ steps.release.outputs.prerelease }}
@@ -40,14 +41,12 @@ jobs:
           . ./installer/release_layout.ps1
           if (-not $env:RELEASE_TAG.StartsWith('v')) { throw 'Release tag must begin with v.' }
           $layout = Get-EasyTunnelReleaseLayout -Version $env:RELEASE_TAG.Substring(1)
-          $line = Get-Content app/pubspec.yaml | Where-Object { $_ -match '^version:\s*([^+\s]+)' } | Select-Object -First 1
-          $applicationVersion = ([regex]::Match($line, '^version:\s*([^+\s]+)')).Groups[1].Value
-          if ($applicationVersion -ne $layout.Version) { throw 'Tag and application version differ.' }
+          $application = Get-EasyTunnelApplicationVersion -PubspecPath app/pubspec.yaml
+          if ($application.Version -cne $layout.Version) { throw 'Tag and application version differ.' }
           if ($layout.Channel -eq 'stable' -and $env:APPROVE_STABLE -ne 'true') { throw 'Stable releases require an approved workflow dispatch.' }
           "version=$($layout.Version)" >> $env:GITHUB_OUTPUT
-          $build = [regex]::Match($line, '\+([0-9]+)\s*$').Groups[1].Value
-          if (-not $build) { throw 'Missing build number in pubspec.yaml.' }
-          "build=$build" >> $env:GITHUB_OUTPUT
+          "base=$($layout.BaseVersion)" >> $env:GITHUB_OUTPUT
+          "build=$($application.BuildNumber)" >> $env:GITHUB_OUTPUT
           "channel=$($layout.Channel)" >> $env:GITHUB_OUTPUT
           "prerelease=$($layout.Prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "tag=$($layout.Tag)" >> $env:GITHUB_OUTPUT
@@ -66,6 +65,9 @@ jobs:
           channel: stable
           flutter-version: '3.50.0'
           cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
         working-directory: app
@@ -73,12 +75,31 @@ jobs:
         working-directory: app
       - run: flutter test --no-pub
         working-directory: app
+      - name: Installer and publication regressions
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test installer/tests/release_site.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Node publication regressions failed.' }
+          foreach ($test in Get-ChildItem installer/tests/*_test.ps1) {
+            & powershell -NoProfile -File $test.FullName
+            if ($LASTEXITCODE -ne 0) { throw "$($test.Name) failed." }
+          }
       - name: Build Windows application once
         working-directory: app
-        run: flutter build windows --release --no-pub --dart-define=EASY_TUNNEL_BUILD=${{ needs.validate.outputs.build }} --dart-define=EASY_TUNNEL_VERSION=${{ needs.validate.outputs.version }}
+        run: flutter build windows --release --no-pub --build-name "${{ needs.validate.outputs.base }}" --build-number "${{ needs.validate.outputs.build }}" --dart-define=EASY_TUNNEL_VERSION=${{ needs.validate.outputs.version }} --dart-define=EASY_TUNNEL_CHANNEL=${{ needs.validate.outputs.channel }} --dart-define=EASY_TUNNEL_BUILD_NUMBER=${{ needs.validate.outputs.build }}
       - name: Package exact Release bundle
         shell: powershell
-        run: ./installer/build_installer.ps1 -Version "${{ needs.validate.outputs.version }}" -OutputDirectory "app/build/github-release"
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./installer/build_installer.ps1 -Version $env:RELEASE_VERSION -OutputDirectory 'app/build/github-release'
+          if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed.' }
+          $name = "EasyTunnel-Setup-v$($env:RELEASE_VERSION).exe"
+          $path = Join-Path 'app/build/github-release' $name
+          $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path 'app/build/github-release' 'SHA256SUMS.txt'), "$hash *$name`n", (New-Object Text.UTF8Encoding($false)))
       - name: Publish exact assets
         uses: softprops/action-gh-release@v2
         with:

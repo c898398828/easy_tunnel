@@ -56,12 +56,14 @@ List<DockerContainer> parseDockerPs(String output) {
       final p = int.tryParse(m.group(1)!);
       if (p != null) ports.add(p);
     }
-    result.add(DockerContainer(
-      id: parts[0],
-      name: parts[1],
-      hostPorts: ports,
-      status: parts[3],
-    ));
+    result.add(
+      DockerContainer(
+        id: parts[0],
+        name: parts[1],
+        hostPorts: ports,
+        status: parts[3],
+      ),
+    );
   }
   return result;
 }
@@ -107,8 +109,8 @@ bool looksLikeErrorOrHelpLine(String line) {
 /// 从任意一行子进程输出中提取分配到的公网 URL（忽略错误/帮助行中的链接）。
 String? extractPublicUrl(String line) {
   if (looksLikeErrorOrHelpLine(line)) return null;
-  final cf =
-      RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com').firstMatch(line);
+  final cf = RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
+      .firstMatch(line);
   if (cf != null) return cf.group(0);
   final ng = RegExp(r'https://[a-zA-Z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev|io)')
       .firstMatch(line);
@@ -125,30 +127,33 @@ String? extractProviderPublicUrl(
   if (looksLikeErrorOrHelpLine(line)) return null;
 
   if (provider == 'cloudflare') {
-    final cf =
-        RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com').firstMatch(line);
+    final cf = RegExp(r'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
+        .firstMatch(line);
     return cf?.group(0);
   }
 
   if (provider == 'ngrok') {
     final lower = line.toLowerCase();
-    final isStartupSignal = lower.contains('forwarding') ||
+    final isStartupSignal =
+        lower.contains('forwarding') ||
         lower.contains('started tunnel') ||
         RegExp(r'(?:^|\s)url=https://', caseSensitive: false).hasMatch(line);
     if (!isStartupSignal) return null;
 
-    final ng =
-        RegExp(r'https://[a-zA-Z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev|io)')
-            .firstMatch(line);
+    final ng = RegExp(
+      r'https://[a-zA-Z0-9.-]+\.ngrok(?:-free)?\.(?:app|dev|io)',
+    ).firstMatch(line);
     if (ng != null) return ng.group(0);
 
-    final normalizedCustom =
-        customDomain != null ? normalizePublicEndpoint(customDomain) : '';
+    final normalizedCustom = customDomain != null
+        ? normalizePublicEndpoint(customDomain)
+        : '';
     if (normalizedCustom.isNotEmpty) {
       final escaped = RegExp.escape(normalizedCustom);
-      final customMatch =
-          RegExp('https://$escaped(?::\\d+)?', caseSensitive: false)
-              .firstMatch(line);
+      final customMatch = RegExp(
+        'https://$escaped(?::\\d+)?',
+        caseSensitive: false,
+      ).firstMatch(line);
       if (customMatch != null) return customMatch.group(0);
     }
 
@@ -182,7 +187,8 @@ bool isCloudflareConnectionRegistered(String line) {
 /// 也不误伤随机子域名包含 429 如 `https://demo-429.trycloudflare.com` 的正常上线日志）。
 bool isCloudflareQuickRateLimit(String line) {
   final l = line.toLowerCase();
-  final hasQuickContext = l.contains('quick tunnel') ||
+  final hasQuickContext =
+      l.contains('quick tunnel') ||
       l.contains('trycloudflare.com') ||
       l.contains('provisioning failed');
   if (!hasQuickContext) return false;
@@ -192,7 +198,8 @@ bool isCloudflareQuickRateLimit(String line) {
       .replaceAll(RegExp(r'https?://\S+'), ' ')
       .replaceAll(RegExp(r'[a-z0-9-]+\.trycloudflare\.com'), ' ');
 
-  final has429Token = stripped.contains('too many requests') ||
+  final has429Token =
+      stripped.contains('too many requests') ||
       RegExp(r'(?:^|[\s:,=(\[])429(?:$|[\s:,;)\].!])').hasMatch(stripped);
   if (!has429Token) return false;
 
@@ -209,8 +216,10 @@ bool isCloudflareQuickRateLimit(String line) {
 
 /// 从限流日志中提取 `Retry-After` 秒数（如有）。
 int? extractRetryAfterSeconds(String line) {
-  final m = RegExp(r'retry[-_\s]?after\s*[:=]\s*(\d+)', caseSensitive: false)
-      .firstMatch(line);
+  final m = RegExp(
+    r'retry[-_\s]?after\s*[:=]\s*(\d+)',
+    caseSensitive: false,
+  ).firstMatch(line);
   if (m == null) return null;
   final seconds = int.tryParse(m.group(1)!);
   if (seconds == null || seconds <= 0) return null;
@@ -237,11 +246,15 @@ bool isNgrokSessionLimitError(String line) {
 int? extractNgrokSessionLimit(String line) {
   final patterns = [
     RegExp(r'limited to\s+(\d+)\s+simultaneous', caseSensitive: false),
-    RegExp(r'limit(?:ed)? to\s+(\d+)\s+(?:concurrent\s+)?(?:ngrok\s+)?agent',
-        caseSensitive: false),
+    RegExp(
+      r'limit(?:ed)? to\s+(\d+)\s+(?:concurrent\s+)?(?:ngrok\s+)?agent',
+      caseSensitive: false,
+    ),
     RegExp(r'maximum of\s+(\d+)\s+simultaneous', caseSensitive: false),
-    RegExp(r'(\d+)\s+simultaneous\s+ngrok\s+agent\s+session',
-        caseSensitive: false),
+    RegExp(
+      r'(\d+)\s+simultaneous\s+ngrok\s+agent\s+session',
+      caseSensitive: false,
+    ),
   ];
   for (final re in patterns) {
     final m = re.firstMatch(line);
@@ -314,18 +327,63 @@ class TunnelStats {
 }
 
 /// 解析 Cloudflare Prometheus metrics 文本输出
+int? parseCounterSample(String value) {
+  final sample = RegExp(r'^([+-]?)(\d+(?:\.\d*)?|\.\d+)(?:[eE]([+-]?\d+))?$')
+      .firstMatch(value);
+  if (sample == null) return null;
+  final mantissa = sample.group(2)!;
+  final point = mantissa.indexOf('.');
+  final fractionalLength = point < 0 ? 0 : mantissa.length - point - 1;
+  var digits = mantissa.replaceAll('.', '').replaceFirst(RegExp(r'^0+'), '');
+  if (digits.isEmpty) return 0;
+  if (sample.group(1) == '-') return null;
+  final exponent = int.tryParse(sample.group(3) ?? '0');
+  if (exponent == null ||
+      exponent > fractionalLength + 19 ||
+      exponent < -digits.length) {
+    return null;
+  }
+  final shift = exponent - fractionalLength;
+  if (shift < 0) {
+    final places = -shift;
+    if (places >= digits.length ||
+        !RegExp(r'^0+$').hasMatch(digits.substring(digits.length - places))) {
+      return null;
+    }
+    digits = digits.substring(0, digits.length - places);
+  } else if (shift > 0) {
+    if (digits.length + shift > 19) return null;
+    digits += List.filled(shift, '0').join();
+  }
+  return int.tryParse(digits);
+}
+
 TunnelStats? parseCloudflarePrometheusMetrics(String body) {
-  final totalMatch = RegExp(r'^cloudflared_tunnel_total_requests\s+(\d+)', multiLine: true).firstMatch(body);
-  if (totalMatch == null) return null;
-  final total = int.tryParse(totalMatch.group(1)!) ?? 0;
+  int? samples(String name, {bool required = false}) {
+    final prefix = RegExp('^${RegExp.escape(name)}' r'(?=[{\s]|$)');
+    final samplePattern = RegExp(
+      '^${RegExp.escape(name)}'
+      r'(?:\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})?\s+([^\s]+)',
+    );
+    final lines = body.split('\n').where(prefix.hasMatch).toList();
+    if (lines.isEmpty) return required ? null : 0;
+    var sum = 0;
+    for (final line in lines) {
+      final match = samplePattern.firstMatch(line);
+      if (match == null) return null;
+      final count = parseCounterSample(match.group(1)!);
+      if (count == null || count > 9223372036854775807 - sum) return null;
+      sum += count;
+    }
+    return sum;
+  }
 
-  final errMatch = RegExp(r'^cloudflared_tunnel_request_errors\s+(\d+)', multiLine: true).firstMatch(body);
-  final errors = (errMatch != null ? int.tryParse(errMatch.group(1)!) : 0) ?? 0;
-  final successes = (total - errors).clamp(0, total);
-
+  final total = samples('cloudflared_tunnel_total_requests', required: true);
+  final errors = samples('cloudflared_tunnel_request_errors');
+  if (total == null || errors == null || errors > total) return null;
   return TunnelStats(
     totalRequests: total,
-    successCount: successes,
+    successCount: total - errors,
     errorCount: errors,
   );
 }
@@ -344,8 +402,8 @@ TunnelStats? parseNgrokMetrics(
   if (tunnels == null || tunnels.isEmpty) return null;
 
   final normalizedExpectedUrl = expectedPublicUrl?.trim().toLowerCase();
-  final hasFilter = (normalizedExpectedUrl != null &&
-          normalizedExpectedUrl.isNotEmpty) ||
+  final hasFilter =
+      (normalizedExpectedUrl != null && normalizedExpectedUrl.isNotEmpty) ||
       expectedPort != null;
 
   bool matchesTunnel(Map<String, dynamic> t) {
@@ -360,7 +418,8 @@ TunnelStats? parseNgrokMetrics(
       final config = t['config'] as Map<String, dynamic>?;
       final addr = (config?['addr'] as String?)?.trim() ?? '';
       final portMatch = RegExp(r':(\d+)$').firstMatch(addr);
-      if (portMatch != null && int.tryParse(portMatch.group(1)!) == expectedPort) {
+      if (portMatch != null &&
+          int.tryParse(portMatch.group(1)!) == expectedPort) {
         return true;
       }
       if (addr == '$expectedPort') return true;
@@ -379,7 +438,9 @@ TunnelStats? parseNgrokMetrics(
       if (name != null && name.isNotEmpty) matchedNames.add(name);
       final metrics = t['metrics'] as Map<String, dynamic>?;
       final http = metrics?['http'] as Map<String, dynamic>?;
-      final count = (http?['count'] as num?)?.toInt() ?? 0;
+      final rawCount = http?['count'];
+      final count = rawCount == null ? 0 : parseCounterSample('$rawCount');
+      if (count == null || count > 9223372036854775807 - total) return null;
       total += count;
     }
   }
@@ -417,7 +478,7 @@ TunnelStats? parseNgrokMetrics(
             }
           }
           final dur = (r['duration'] as num?)?.toDouble();
-          if (dur != null && dur > 0) {
+          if (dur != null && dur.isFinite && dur > 0) {
             totalDurationNs += dur;
             durationCount++;
           }
