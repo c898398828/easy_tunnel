@@ -85,6 +85,47 @@ void main() {
     servers.clear();
   });
 
+  test('官网下载页跟随更新频道', () {
+    final service = UpdateService(baseUrl: 'https://example.test');
+    expect(service.pageUrlForChannel('stable'), 'https://example.test/index.html');
+    for (final channel in ['rc', 'beta']) {
+      expect(
+        service.pageUrlForChannel(channel),
+        'https://example.test/channels/$channel/index.html',
+      );
+    }
+  });
+
+  test('根清单仍是历史候选版时不能将它当作正式版', () async {
+    final server = await startServer([], {
+      '/latest.json': _Reply(
+        200,
+        _jsonBytes({'channel': 'rc', 'version': '1.2.0'}),
+      ),
+    });
+    final service = UpdateService(
+      currentVersion: '1.1.1',
+      baseUrl: 'http://127.0.0.1:${server.port}',
+      githubApiUrl: '',
+    );
+    final result = await service.checkForUpdate();
+    expect(result.isFailed, isTrue);
+    expect(result.downloadUrl, isNull);
+  });
+
+  test('Beta 清单缺失时不会将 GitHub 的 latest 当成测试版', () async {
+    final paths = <String>[];
+    final server = await startServer(paths, {
+      '/channels/beta/latest.json': const _Reply(404, []),
+      '/latest': _Reply(200, _jsonBytes({'tag_name': 'v3.0.0'})),
+    });
+    final base = 'http://127.0.0.1:${server.port}';
+    final service = UpdateService(baseUrl: base, githubApiUrl: '$base/latest');
+    final result = await service.checkForUpdate(channel: 'beta');
+    expect(result.isFailed, isTrue);
+    expect(paths, ['/channels/beta/latest.json']);
+  });
+
   test('版本号比较支持语义化与预发布标签', () {
     expect(UpdateService.compareVersions('1.3.0', '1.2.0'), greaterThan(0));
     expect(UpdateService.compareVersions('1.2.0', '1.2.0'), 0);
@@ -175,6 +216,7 @@ void main() {
     expect(result.isUpToDate, isTrue);
     expect(result.channel, 'rc');
     expect(result.channelLabel, '候选版');
+    expect(result.downloadPageUrl, service.pageUrlForChannel('rc'));
   });
 
   test('R2 不可达时自动回退 GitHub Releases', () async {

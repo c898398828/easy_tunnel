@@ -4872,12 +4872,24 @@ class TunnelProvider extends ChangeNotifier {
     return result;
   }
 
-  Future<void> setUpdateChannel(String channel) async {
+  Future<void> setUpdateChannel(String channel) => _trackConfigMutation(() async {
     final normalized = UpdateService.normalizeChannel(channel);
     if (settings.updateChannel == normalized) return;
+    if (_dataReadIncomplete) {
+      throw FileSystemException('启动数据尚未成功读取', storage.file.path);
+    }
+    final candidate = AppSettings.fromJson(settings.toJson())
+      ..updateChannel = normalized;
+    await storage.save(AppConfig(tunnels: tunnels, settings: candidate));
     settings.updateChannel = normalized;
-    await saveSettings();
-  }
+    // Detach the old future. Its completion must not replace this channel's UI.
+    _updateCheckGeneration++;
+    _inFlightUpdateCheck = null;
+    isCheckingUpdate = false;
+    updateResult = null;
+    lastUpdateCheckAt = null;
+    notifyListeners();
+  });
 
   /// 供 UI 层清空某条隧道日志（notifyListeners 是 @protected，外部不可直接调用）。
   void clearLogs(String id) {

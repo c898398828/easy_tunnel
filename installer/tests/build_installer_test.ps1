@@ -113,6 +113,9 @@ try {
         $fixture = New-BuildFixture 'Failed assemble & stale output' -FlutterExitCode 37
         $result = Invoke-BuildFixture $fixture
         Assert-True ($result.ExitCode -eq 0) "Valid Release bundle failed: $($result.Output)"
+        $sums = Join-Path $fixture.Root 'dist\SHA256SUMS.txt'
+        $hash = (Get-FileHash -LiteralPath $fixture.Setup -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-True ([IO.File]::ReadAllText($sums).Trim() -ceq "$hash *EasyTunnel-Setup-v1.2.1-rc.1.exe") 'Wrong release checksum'
         Assert-True (-not $result.Output.Contains('mock Flutter assemble')) 'Builder invoked a second Flutter assemble'
         Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Builder changed the Release snapshot'
     }

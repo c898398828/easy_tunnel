@@ -1,20 +1,16 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.2.0',
-    [ValidateSet('stable', 'beta', 'rc')]
-    [string]$Channel = 'stable',
+    [string]$Version = '',
+    [string]$Channel = '',
     [string]$InstallerPath = '',
     [string]$ChangelogPath = '',
     [string]$CloudflaredPath = '',
     [string]$NgrokPath = '',
     [string]$DependencyDirectory = '',
     [string]$BaseUrl = 'https://tunnel.0uu0.xyz',
-    [string]$R2Endpoint = 'https://088cbcbbdfd882e0dc9aa68cde040ad2.r2.cloudflarestorage.com',
-    [string]$R2Bucket = 'easy-tunnel-r2',
     [string]$OutputDirectory = '',
     [string]$PublishedAt = '',
     [switch]$AllowMissingDependencies,
-    [switch]$PromptForCredentials,
     [switch]$DryRun,
     [switch]$Upload
 )
@@ -67,24 +63,6 @@ function ConvertTo-HtmlText {
     return [Net.WebUtility]::HtmlEncode($Value)
 }
 
-function ConvertTo-CurlConfigValue {
-    param([Parameter(Mandatory = $true)][string]$Value)
-    return $Value.Replace('\', '\\').Replace('"', '\"')
-}
-
-function Read-PlainSecret {
-    param([Parameter(Mandatory = $true)][string]$Prompt)
-    $secure = Read-Host -Prompt $Prompt -AsSecureString
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-    try {
-        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
-    }
-    finally {
-        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
-        $secure.Dispose()
-    }
-}
-
 function New-DependencyHtml {
     param($Dependencies)
     $items = @()
@@ -105,30 +83,26 @@ function New-DependencyHtml {
 if ($DryRun -and $Upload) {
     throw 'Choose either -DryRun or -Upload, not both.'
 }
-if (-not $DryRun -and -not $Upload) {
-    $DryRun = $true
+if (!$Version) {
+    $spec = [IO.File]::ReadAllText((Join-Path $projectDir 'app\pubspec.yaml'))
+    $Version = [regex]::Match($spec, '(?m)^version:\s*([^+\s]+)').Groups[1].Value
 }
-if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
-    throw "Invalid version: $Version"
+. (Join-Path $scriptDir 'release_layout.ps1')
+$layout = Get-EasyTunnelReleaseLayout -Version $Version -Channel $Channel
+$Channel = $layout.Channel
+$tag = $layout.Tag
+if ($Upload) {
+    throw 'R2 sync runs only from a published GitHub Release. Run Sync published release to R2 with an existing tag on GitHub.'
 }
-$tag = "v$Version"
 $channelLabel = switch ($Channel) {
     'stable' { ([string][char]0x7A33) + ([string][char]0x5B9A) + ([string][char]0x7248) }
     'rc' { ([string][char]0x5019) + ([string][char]0x9009) + ([string][char]0x7248) }
     'beta' { ([string][char]0x6D4B) + ([string][char]0x8BD5) + ([string][char]0x7248) }
 }
 $base = $BaseUrl.TrimEnd('/')
-$r2Base = $R2Endpoint.TrimEnd('/')
 if ($base -notmatch '^https://') {
     throw 'BaseUrl must use https://'
 }
-if ($r2Base -notmatch '^https://') {
-    throw 'R2Endpoint must use https://'
-}
-if ([string]::IsNullOrWhiteSpace($R2Bucket) -or $R2Bucket -match '[/\\]') {
-    throw "Invalid R2 bucket name: $R2Bucket"
-}
-
 if ([string]::IsNullOrWhiteSpace($InstallerPath)) {
     $InstallerPath = Join-Path $projectDir "dist\EasyTunnel-Setup-v$Version.exe"
 }
@@ -200,7 +174,8 @@ else {
 $outputFull = [IO.Path]::GetFullPath($OutputDirectory)
 $releaseRelative = "releases/$tag/$installerName"
 $releaseDir = Join-Path $outputFull "releases\$tag"
-$binDir = Join-Path $outputFull 'bin'
+$binDir = Join-Path $outputFull $layout.DependencyRoot
+$null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName((Join-Path $outputFull $layout.ManifestKey)))
 $changelogDir = Join-Path $outputFull 'changelog'
 foreach ($directory in @($releaseDir, $binDir, $changelogDir)) {
     $null = [IO.Directory]::CreateDirectory($directory)
@@ -229,7 +204,7 @@ if ($null -ne $cloudflaredFull) {
     $cloudflaredHash = Get-Sha256 $stagedCloudflared
     $cloudflaredSize = (Get-Item -LiteralPath $stagedCloudflared).Length
     $dependencies['cloudflared'] = [ordered]@{
-        url = "$base/bin/cloudflared.exe"
+        url = "$base/$($layout.DependencyRoot)/cloudflared.exe"
         size = $cloudflaredSize
         sha256 = $cloudflaredHash
     }
@@ -241,7 +216,7 @@ if ($null -ne $ngrokFull) {
     $ngrokHash = Get-Sha256 $stagedNgrok
     $ngrokSize = (Get-Item -LiteralPath $stagedNgrok).Length
     $dependencies['ngrok'] = [ordered]@{
-        url = "$base/bin/ngrok.exe"
+        url = "$base/$($layout.DependencyRoot)/ngrok.exe"
         size = $ngrokSize
         sha256 = $ngrokHash
     }
@@ -277,7 +252,7 @@ if ($dependencies.Count -gt 0) {
     $manifest['dependencies'] = $dependencies
 }
 $manifestJson = ($manifest | ConvertTo-Json -Depth 10) + "`n"
-$manifestPath = Join-Path $outputFull 'latest.json'
+$manifestPath = Join-Path $outputFull $layout.ManifestKey
 [IO.File]::WriteAllText($manifestPath, $manifestJson, $utf8NoBom)
 
 $templatePath = Join-Path $scriptDir 'templates\release_index.html'
@@ -286,6 +261,8 @@ if (-not (Test-Path -LiteralPath $templatePath -PathType Leaf)) {
 }
 $html = [IO.File]::ReadAllText($templatePath)
 $replacements = [ordered]@{
+    '__PREFIX__' = $layout.Prefix
+    '__CHANNEL_LINKS__' = "<a aria-current=`"page`" href=`"./index.html`">$channelLabel v$Version</a>"
     '__VERSION__' = ConvertTo-HtmlText $Version
     '__CHANNEL_LABEL__' = ConvertTo-HtmlText $channelLabel
     '__PUBLISHED_AT__' = ConvertTo-HtmlText $publishedAtUtc
@@ -304,153 +281,12 @@ foreach ($token in $replacements.Keys) {
 if ($html -match '__[A-Z0-9_]+__') {
     throw 'Release page contains unresolved template tokens.'
 }
-$indexPath = Join-Path $outputFull 'index.html'
+$indexPath = Join-Path $outputFull $layout.IndexKey
 [IO.File]::WriteAllText($indexPath, $html, $utf8NoBom)
 
-if ($DryRun) {
-    Write-Host "Dry run complete: $outputFull" -ForegroundColor Cyan
-    Write-Host "Channel:   $Channel ($channelLabel)"
-    Write-Host "Installer: $installerName ($(Format-Megabytes $installerSize) MB)"
-    Write-Host "SHA256:    $installerHash"
-    Write-Host "Manifest:  $manifestPath"
-    Write-Host "Page:      $indexPath"
-    return
-}
-
-$accessKey = [Environment]::GetEnvironmentVariable('R2_ACCESS_KEY_ID')
-$secretKey = [Environment]::GetEnvironmentVariable('R2_SECRET_ACCESS_KEY')
-if ([string]::IsNullOrWhiteSpace($accessKey) -or [string]::IsNullOrWhiteSpace($secretKey)) {
-    if (-not $PromptForCredentials) {
-        throw 'Set R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY, or pass -PromptForCredentials.'
-    }
-    if ([string]::IsNullOrWhiteSpace($accessKey)) {
-        $accessKey = Read-PlainSecret 'R2 Access Key ID'
-    }
-    if ([string]::IsNullOrWhiteSpace($secretKey)) {
-        $secretKey = Read-PlainSecret 'R2 Secret Access Key'
-    }
-    if ([string]::IsNullOrWhiteSpace($accessKey) -or [string]::IsNullOrWhiteSpace($secretKey)) {
-        throw 'R2 credentials were not provided.'
-    }
-}
-if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
-    throw 'curl.exe was not found. Windows 10/11 includes curl; install it before uploading.'
-}
-$curlHelp = (& curl.exe --help all 2>$null | Out-String)
-if ($curlHelp -notmatch '--aws-sigv4') {
-    throw 'This curl.exe does not support --aws-sigv4. Update Windows curl before uploading.'
-}
-$curlAuthConfig = "user = `"$((ConvertTo-CurlConfigValue $accessKey))`:$((ConvertTo-CurlConfigValue $secretKey))`"`naws-sigv4 = `"aws:amz:auto:s3`"`n"
-
-function Invoke-R2Upload {
-    param(
-        [Parameter(Mandatory = $true)][string]$LocalPath,
-        [Parameter(Mandatory = $true)][string]$ObjectKey,
-        [Parameter(Mandatory = $true)][string]$ContentType,
-        [Parameter(Mandatory = $true)][string]$CacheControl,
-        [string]$ContentDisposition = ''
-    )
-    $url = "$r2Base/$R2Bucket/$ObjectKey"
-    $curlArgs = @(
-        '--config', '-',
-        '--fail',
-        '--silent',
-        '--show-error',
-        '--retry', '2',
-        '--retry-delay', '2',
-        '--connect-timeout', '15',
-        '--max-time', '900',
-        '--request', 'PUT',
-        '--upload-file', $LocalPath,
-        '--header', "Content-Type: $ContentType",
-        '--header', "Cache-Control: $CacheControl"
-    )
-    if (-not [string]::IsNullOrWhiteSpace($ContentDisposition)) {
-        $curlArgs += @('--header', "Content-Disposition: $ContentDisposition")
-    }
-    $curlArgs += $url
-    Write-Host "Uploading $ObjectKey ..." -ForegroundColor Yellow
-    $curlAuthConfig | & curl.exe @curlArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "R2 upload failed for $ObjectKey (curl exit code $LASTEXITCODE)."
-    }
-}
-
-if ($null -ne $cloudflaredFull) {
-    Invoke-R2Upload -LocalPath (Join-Path $binDir 'cloudflared.exe') -ObjectKey 'bin/cloudflared.exe' -ContentType 'application/octet-stream' -CacheControl 'public, max-age=86400' -ContentDisposition 'attachment; filename="cloudflared.exe"'
-}
-if ($null -ne $ngrokFull) {
-    Invoke-R2Upload -LocalPath (Join-Path $binDir 'ngrok.exe') -ObjectKey 'bin/ngrok.exe' -ContentType 'application/octet-stream' -CacheControl 'public, max-age=86400' -ContentDisposition 'attachment; filename="ngrok.exe"'
-}
-if ($binSums.Count -gt 0) {
-    Invoke-R2Upload -LocalPath (Join-Path $binDir 'SHA256SUMS.txt') -ObjectKey 'bin/SHA256SUMS.txt' -ContentType 'text/plain; charset=utf-8' -CacheControl 'public, max-age=300'
-}
-Invoke-R2Upload -LocalPath $stagedInstaller -ObjectKey $releaseRelative -ContentType 'application/octet-stream' -CacheControl 'public, max-age=31536000, immutable' -ContentDisposition "attachment; filename=`"$installerName`""
-Invoke-R2Upload -LocalPath (Join-Path $releaseDir 'SHA256SUMS.txt') -ObjectKey "releases/$tag/SHA256SUMS.txt" -ContentType 'text/plain; charset=utf-8' -CacheControl 'public, max-age=31536000, immutable'
-Invoke-R2Upload -LocalPath $stagedChangelog -ObjectKey "changelog/$Version.md" -ContentType 'text/markdown; charset=utf-8' -CacheControl 'public, max-age=300'
-Invoke-R2Upload -LocalPath $manifestPath -ObjectKey 'latest.json' -ContentType 'application/json; charset=utf-8' -CacheControl 'no-cache, max-age=60'
-Invoke-R2Upload -LocalPath $indexPath -ObjectKey 'index.html' -ContentType 'text/html; charset=utf-8' -CacheControl 'no-cache, max-age=60'
-
-function Wait-PublicHead {
-    param([Parameter(Mandatory = $true)][string]$Url)
-    for ($attempt = 1; $attempt -le 5; $attempt++) {
-        & curl.exe --fail --silent --show-error --head --connect-timeout 8 --max-time 30 $Url *> $null
-        if ($LASTEXITCODE -eq 0) {
-            return
-        }
-        & curl.exe --fail --silent --show-error --range '0-0' --output NUL --connect-timeout 8 --max-time 30 $Url *> $null
-        if ($LASTEXITCODE -eq 0) {
-            return
-        }
-        if ($attempt -lt 5) {
-            Start-Sleep -Seconds 2
-        }
-    }
-    throw "Public verification failed: $Url"
-}
-
-function Wait-PublicText {
-    param(
-        [Parameter(Mandatory = $true)][string]$Url,
-        [string]$Contains = ''
-    )
-    for ($attempt = 1; $attempt -le 5; $attempt++) {
-        $body = (& curl.exe --fail --silent --show-error --connect-timeout 8 --max-time 30 $Url 2>$null | Out-String)
-        if ($LASTEXITCODE -eq 0 -and ([string]::IsNullOrEmpty($Contains) -or $body.Contains($Contains))) {
-            return $body
-        }
-        if ($attempt -lt 5) {
-            Start-Sleep -Seconds 2
-        }
-    }
-    throw "Public verification failed: $Url"
-}
-
-Wait-PublicHead "$base/$releaseRelative"
-if ($null -ne $cloudflaredFull) {
-    Wait-PublicHead "$base/bin/cloudflared.exe"
-}
-if ($null -ne $ngrokFull) {
-    Wait-PublicHead "$base/bin/ngrok.exe"
-}
-$publicManifest = Wait-PublicText "$base/latest.json"
-$parsedManifest = ConvertFrom-Json $publicManifest
-if ($parsedManifest.version -ne $Version) {
-    throw "Public latest.json version mismatch: $($parsedManifest.version)"
-}
-$null = Wait-PublicText "$base/index.html" -Contains $installerName
-try {
-    $health = Wait-PublicText "$base/health.txt"
-    if (-not $health.Contains('EasyTunnel OK')) {
-        Write-Warning 'health.txt is reachable but does not contain EasyTunnel OK.'
-    }
-}
-catch {
-    Write-Warning 'health.txt verification failed; the release files are still published.'
-}
-
-Write-Host 'Release published and verified.' -ForegroundColor Green
-Write-Host "Download: $base/index.html"
-Write-Host "Manifest: $base/latest.json"
-Write-Host "Installer: $base/$releaseRelative"
-Write-Host "SHA256: $installerHash"
+Write-Host "Local preview only: $outputFull" -ForegroundColor Cyan
+Write-Host "Channel:   $Channel ($channelLabel)"
+Write-Host "Installer: $installerName ($(Format-Megabytes $installerSize) MB)"
+Write-Host "SHA256:    $installerHash"
+Write-Host "Manifest:  $manifestPath"
+Write-Host "Page:      $indexPath"

@@ -51,7 +51,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       _notesLoadedFor = null;
     });
     final result = await provider.checkForUpdates(manual: true);
-    if (!mounted) return;
+    if (!mounted || !identical(provider.updateResult, result)) return;
     _loadNotes(result);
   }
 
@@ -252,7 +252,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 children: [
                   InkWell(
                     onTap: () => _openUrl(
-                      result?.downloadPageUrl ?? UpdateService.downloadPageUrl,
+                      provider.updateService.pageUrlForChannel(channel),
                     ),
                     borderRadius: BorderRadius.circular(6),
                     child: const Padding(

@@ -50,7 +50,9 @@ foreach ($relative in $requiredFiles) {
     if (-not [IO.File]::Exists($source) -or (Get-Item -LiteralPath $source).Length -eq 0) { throw "Required release artifact is missing or empty: $source" }
 }
 if (-not [IO.Directory]::Exists($assetsPath)) { throw 'The release bundle has no Flutter assets.' }
-if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $releaseDir 'easy_tunnel.exe')).FileVersion -ne $fileVersion) { throw "Release executable version differs from expected $fileVersion." }
+$runner = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $releaseDir 'easy_tunnel.exe'))
+$runnerVersion = @($runner.FileMajorPart, $runner.FileMinorPart, $runner.FileBuildPart, $runner.FilePrivatePart) -join '.'
+if ($runnerVersion -ne $fileVersion -or $runner.FileVersion -notin @($pubspecVersion, $fileVersion)) { throw "Release executable version differs from expected $fileVersion." }
 $assetDirectories = New-Object 'System.Collections.Generic.Stack[string]'
 $assetDirectories.Push($assetsPath)
 $nonemptyAssets = 0
@@ -149,7 +151,13 @@ try { if ($versionReader.ReadToEnd() -ne $Version) { throw 'Compiled installer v
 finally { $versionReader.Dispose() }
 if ([IO.File]::Exists($outExe)) { [IO.File]::Replace($temporaryExe, $outExe, (Join-Path $stageRoot 'previous-installer.exe')) }
 else { [IO.File]::Move($temporaryExe, $outExe) }
-Write-Output ([pscustomobject]@{ Installer = $outExe; Version = $Version; Size = (Get-Item -LiteralPath $outExe).Length; SHA256 = (Get-FileHash -LiteralPath $outExe -Algorithm SHA256).Hash.ToLowerInvariant() })
+$hash = (Get-FileHash -LiteralPath $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$sums = Join-Path $distDir 'SHA256SUMS.txt'
+$stagedSums = Join-Path $stageRoot 'SHA256SUMS.txt'
+[IO.File]::WriteAllText($stagedSums, "$hash *$([IO.Path]::GetFileName($outExe))`n", (New-Object Text.UTF8Encoding($false)))
+if ([IO.File]::Exists($sums)) { [IO.File]::Replace($stagedSums, $sums, (Join-Path $stageRoot 'previous-sums.txt')) }
+else { [IO.File]::Move($stagedSums, $sums) }
+Write-Output ([pscustomobject]@{ Installer = $outExe; Version = $Version; Size = (Get-Item -LiteralPath $outExe).Length; SHA256 = $hash })
 
 } finally {
     if ($stageRoot.StartsWith($distPrefix, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($stageRoot) -match '^\.easy_tunnel_build_[0-9a-f]{32}$') {

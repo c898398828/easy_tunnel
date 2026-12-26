@@ -685,6 +685,24 @@
       .btn-hero, .btn-hero-alt { width: 100%; justify-content: center; }
       .note-list li { grid-template-columns: 70px 1fr; }
     }
+    .channels {
+      display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
+      gap: 8px; margin: 0 auto 24px; font-size: 13px; line-height: 1.5;
+    }
+    .channels a, .channels .channel-missing {
+      border: 1px solid var(--line-hi); padding: 8px 13px;
+      border-radius: 10px; background: var(--card); color: var(--ink-2);
+    }
+    .channels a:hover, .channels a:focus-visible, .channels [aria-current] {
+      border-color: var(--gold-line); color: var(--gold); background: var(--gold-soft);
+    }
+    .channels .mono { font-size: 12px; margin-left: 4px; }
+    .channels .channel-missing { color: var(--ink-2); background: transparent; border-style: dashed; }
+    @media (max-width: 560px) {
+      .channels { gap: 5px; font-size: 12px; }
+      .channels a, .channels .channel-missing { padding: 6px 8px; }
+      .channels .mono { display: block; font-size: 11px; margin: 2px 0 0; }
+    }
   </style>
 </head>
 <body>
@@ -744,14 +762,15 @@
         </div>
 
         <h1 class="reveal in">
-          Windows 内网穿透，装完即通
-          <span class="h1-dim">双引擎合一，稳态在线</span>
+          让本地服务从公网访问
+          <span class="h1-dim">适用于 Windows 10 和 11</span>
         </h1>
 
         <p class="hero-sub reveal in">
-          统一托管 Cloudflare Tunnel 与 ngrok，自动守护云端 DNS 与路径规则，内置 Cloudflare R2 镜像容灾与 SHA256 校验。
+          用一个桌面应用管理 Cloudflare Tunnel 和 ngrok，把本地服务或 Docker 容器发布到公网。
         </p>
 
+        <nav class="channels" aria-label="下载频道">__CHANNEL_LINKS__</nav>
         <div class="cta-row reveal in">
           <a id="dl-btn" href="__INSTALLER_URL__" download="__INSTALLER_NAME__" onclick="onDownloadClick()" class="btn-hero">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -871,8 +890,8 @@
                       <span class="m-panel-title">版本与软件更新</span>
                       <button type="button" class="m-action-btn" id="mock-check-btn" onclick="mockCheckUpdate()">检查更新</button>
                     </div>
-                    <div class="m-kv"><span>当前版本</span><b class="mono">v__VERSION__ (Build 4)</b></div>
-                    <div class="m-kv"><span>更新状态</span><b id="mock-update-status" style="color:var(--w-gold);">发现新版本 v1.3.0</b></div>
+                    <div class="m-kv"><span>当前版本</span><b class="mono">v__VERSION__</b></div>
+                    <div class="m-kv"><span>更新状态</span><b id="mock-update-status" style="color:var(--w-gold);">演示 · 发现可用更新</b></div>
                     <div class="m-kv">
                       <span>更新频道</span>
                       <span class="m-chips">
@@ -882,7 +901,7 @@
                       </span>
                     </div>
                     <div class="m-update-banner" id="mock-update-banner">
-                      <span style="color:var(--w-ink);">发现新版本 v1.3.0（Cloudflare R2 主源）</span>
+                      <span style="color:var(--w-ink);">演示 · 发现可用更新（Cloudflare R2 主源）</span>
                       <span class="mono" style="color:var(--w-gold);">查看更新 →</span>
                     </div>
                   </div>
@@ -1127,9 +1146,9 @@
             </div>
 
             <div class="release-actions" id="api">
-              <button type="button" class="release-link-btn mono" onclick="openSheet('latest')">/latest.json</button>
+              <button type="button" class="release-link-btn mono" onclick="openSheet('latest')">/__PREFIX__latest.json</button>
               <button type="button" class="release-link-btn mono" onclick="openSheet('sums')">SHA256SUMS.txt</button>
-              <button type="button" class="release-link-btn mono" onclick="probeR2()">/health.txt</button>
+              <button type="button" class="release-link-btn mono" onclick="probeR2()">/__PREFIX__health.txt</button>
               <a class="release-link-btn" href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">完整更新说明 ↗</a>
             </div>
           </aside>
@@ -1169,7 +1188,7 @@
           <div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="mono notes-ver">v__VERSION__</span>
-              <span class="latest-badge">Latest</span>
+              <span class="latest-badge">__CHANNEL_LABEL__</span>
             </div>
             <time class="mono notes-date" id="notes-date" datetime="__PUBLISHED_AT__">__PUBLISHED_AT__</time>
             <a class="notes-link" href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">查看完整更新说明 ↗</a>
@@ -1177,12 +1196,7 @@
 
           <div>
             <p id="release-summary" class="notes-intro" hidden></p>
-            <ul id="note-list" class="note-list">
-              <li><span class="note-tag">并发安全</span><span>引入操作序号与手动停止锁，杜绝已停止隧道被队列任务误拉起。</span></li>
-              <li><span class="note-tag">规则保护</span><span>Cloudflare Ingress 精确域名优先合并，失败回滚保留云端快照。</span></li>
-              <li><span class="note-tag">高速镜像</span><span>新增 R2 主下载源，依赖自动核验 SHA256 并支持官方源回退。</span></li>
-              <li><span class="note-tag">细节打磨</span><span>修复流量统计刷新、退出落盘保存、端口释放保护与安装清理范围。</span></li>
-            </ul>
+            <ul id="note-list" class="note-list"></ul>
           </div>
         </div>
       </div>
@@ -1203,7 +1217,7 @@
         </div>
         <div class="footer-links">
           <a href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">版本说明</a>
-          <a href="./latest.json" target="_blank" rel="noopener noreferrer">latest.json</a>
+          <a href="/__PREFIX__latest.json" target="_blank" rel="noopener noreferrer">latest.json</a>
           <a href="https://github.com/c898398828/easy_tunnel" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a href="https://github.com/c898398828/easy_tunnel/releases" target="_blank" rel="noopener noreferrer">Releases</a>
         </div>
@@ -1215,7 +1229,7 @@
   <div id="sheet-mask" class="sheet-mask" role="dialog" aria-modal="true" aria-labelledby="sheet-title" onclick="if(event.target===this)closeSheet()">
     <div class="sheet-box">
       <div class="sheet-head">
-        <strong id="sheet-title" class="mono sheet-title">/latest.json</strong>
+        <strong id="sheet-title" class="mono sheet-title">/__PREFIX__latest.json</strong>
         <div class="sheet-actions">
           <a id="sheet-raw-link" class="mini-btn mono" target="_blank" rel="noopener noreferrer">原始文件 ↗</a>
           <button type="button" id="sheet-close-btn" onclick="closeSheet()" class="mini-btn">关闭</button>
@@ -1245,14 +1259,14 @@
 
     function resolveRelative(relPath, fallbackBase) {
       if (location.protocol === 'file:') {
-        return `${fallbackBase.replace(/\/+$/, '')}/${relPath}`;
+        return new URL(relPath, fallbackBase).href;
       }
       return new URL(relPath, location.href).href;
     }
 
     const URLS = {
-      manifest: resolveRelative('latest.json', DATA.baseUrl),
-      health: resolveRelative('health.txt', DATA.baseUrl),
+      manifest: resolveRelative('/__PREFIX__latest.json', DATA.baseUrl),
+      health: resolveRelative('/__PREFIX__health.txt', DATA.baseUrl),
       sums: (() => {
         try { return new URL('SHA256SUMS.txt', DATA.r2Url).href; }
         catch (_) { return `${DATA.baseUrl}/releases/v${DATA.version}/SHA256SUMS.txt`; }
@@ -1492,7 +1506,7 @@
         depContent.querySelectorAll('.note').forEach(el => { el.hidden = true; });
       }
       if (depTitle) depTitle.textContent = '离线引擎镜像（本次发布未附带）';
-      if (depNote) depNote.textContent = '本次发布未上传依赖镜像，客户端首次启动时将自动从官方源下载 cloudflared / ngrok。';
+      if (depNote) depNote.textContent = '本次发布未附带引擎文件。首次启动时，客户端会尝试现有镜像和官方源。';
     }
 
     function loadChangelog() {
@@ -1619,10 +1633,10 @@
       const sub = document.getElementById('win-side-update-sub');
       if (!status || !banner || !sub) return;
       if (state.mockUpdateAvailable) {
-        status.textContent = '发现新版本 v1.3.0';
+        status.textContent = '演示 · 发现可用更新';
         status.style.color = 'var(--w-gold)';
         banner.classList.remove('hidden');
-        sub.textContent = '发现新版本 v1.3.0';
+        sub.textContent = '演示 · 发现可用更新';
         sub.style.color = 'var(--w-gold)';
       } else {
         status.textContent = '已是最新版本';
@@ -1646,7 +1660,7 @@
         btn.disabled = false;
         state.mockUpdateAvailable = !state.mockUpdateAvailable;
         renderMockUpdate();
-        toast(state.mockUpdateAvailable ? '发现新版本 v1.3.0' : '当前已是最新版本 v1.2.0');
+        toast(state.mockUpdateAvailable ? '演示 · 发现可用更新' : '演示 · 当前已是最新版本');
       }, 650);
     }
 
@@ -1765,7 +1779,7 @@
       const rawLink = document.getElementById('sheet-raw-link');
 
       if (kind === 'latest') {
-        title.textContent = '/latest.json';
+        title.textContent = '/__PREFIX__latest.json';
         rawLink.href = URLS.manifest;
         openSheetModal();
         pre.textContent = '正在加载 latest.json ...';
@@ -1806,8 +1820,9 @@
       const start = performance.now();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
-      fetch(URLS.health, { mode: 'no-cors', cache: 'no-store', signal: controller.signal })
-        .then(() => {
+      fetch(URLS.health, { cache: 'no-store', signal: controller.signal })
+        .then(response => {
+          if (!response.ok) throw new Error('Health check failed');
           clearTimeout(timer);
           const ms = Math.max(1, Math.round(performance.now() - start));
           if (textEl) textEl.textContent = `R2 · ${ms}ms`;

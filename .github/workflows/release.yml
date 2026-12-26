@@ -22,7 +22,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       version: ${{ steps.release.outputs.version }}
-      base: ${{ steps.release.outputs.base }}
+      build: ${{ steps.release.outputs.build }}
       channel: ${{ steps.release.outputs.channel }}
       prerelease: ${{ steps.release.outputs.prerelease }}
       tag: ${{ steps.release.outputs.tag }}
@@ -31,7 +31,7 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
       - id: release
-        shell: powershell
+        shell: pwsh
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
           APPROVE_STABLE: ${{ github.event.inputs.approve_stable }}
@@ -45,7 +45,9 @@ jobs:
           if ($applicationVersion -ne $layout.Version) { throw 'Tag and application version differ.' }
           if ($layout.Channel -eq 'stable' -and $env:APPROVE_STABLE -ne 'true') { throw 'Stable releases require an approved workflow dispatch.' }
           "version=$($layout.Version)" >> $env:GITHUB_OUTPUT
-          "base=$($layout.BaseVersion)" >> $env:GITHUB_OUTPUT
+          $build = [regex]::Match($line, '\+([0-9]+)\s*$').Groups[1].Value
+          if (-not $build) { throw 'Missing build number in pubspec.yaml.' }
+          "build=$build" >> $env:GITHUB_OUTPUT
           "channel=$($layout.Channel)" >> $env:GITHUB_OUTPUT
           "prerelease=$($layout.Prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "tag=$($layout.Tag)" >> $env:GITHUB_OUTPUT
@@ -73,7 +75,7 @@ jobs:
         working-directory: app
       - name: Build Windows application once
         working-directory: app
-        run: flutter build windows --release --no-pub --build-name "${{ needs.validate.outputs.base }}" --dart-define=EASY_TUNNEL_VERSION=${{ needs.validate.outputs.version }} --dart-define=EASY_TUNNEL_CHANNEL=${{ needs.validate.outputs.channel }}
+        run: flutter build windows --release --no-pub --dart-define=EASY_TUNNEL_BUILD=${{ needs.validate.outputs.build }} --dart-define=EASY_TUNNEL_VERSION=${{ needs.validate.outputs.version }}
       - name: Package exact Release bundle
         shell: powershell
         run: ./installer/build_installer.ps1 -Version "${{ needs.validate.outputs.version }}" -OutputDirectory "app/build/github-release"
@@ -88,3 +90,15 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ needs.validate.outputs.prerelease }}
           draft: false
+
+  # Publishing with GITHUB_TOKEN does not send a second workflow run.
+  sync-r2:
+    needs: [validate, build-release]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sync-r2.yml
+    with:
+      tag: ${{ needs.validate.outputs.tag }}
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

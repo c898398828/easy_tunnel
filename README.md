@@ -124,7 +124,7 @@ Easy Tunnel 采用 **Flutter Windows 原生单进程托管架构**，无需复�
 
 ### 方式一：下载 Windows 独立安装包（推荐）
 
-1. 从 [主下载页](https://tunnel.0uu0.xyz/index.html) 下载最新的 `EasyTunnel-Setup-v1.2.0.exe`；无法访问时使用 [GitHub Releases](https://github.com/c898398828/easy_tunnel/releases) 备用地址；
+1. 从 [主下载页](https://tunnel.0uu0.xyz/index.html) 选择稳定版、候选版或测试版，下载对应的 Windows 安装包；无法访问时使用 [GitHub Releases](https://github.com/c898398828/easy_tunnel/releases) 备用地址；
 2. 双击运行安装向导（默认安装至用户目录 `%LOCALAPPDATA%\Programs\EasyTunnel`，**无需管理员 UAC 权限**）；
 3. 安装完成后自动在开始菜单和桌面生成快捷方式，打开即可使用；
 4. 首次启动软件会优先从主下载源准备 `cloudflared` 与 `ngrok`，失败后自动回退官方源；离线环境可提前把两个 exe 放入程序数据目录的 `bin` 文件夹。
@@ -173,8 +173,26 @@ flutter build windows --release
 ```powershell
 cd easy_tunnel\installer
 .\build_installer.ps1
-# 输出安装包: easy_tunnel\dist\EasyTunnel-Setup-v1.2.0.exe
+# 输出安装包: easy_tunnel\dist\EasyTunnel-Setup-v<版本>.exe
 ```
+
+### 官网和 R2 同步
+
+[官网](https://tunnel.0uu0.xyz/index.html) 只展示已发布的 GitHub Release。普通提交、打 Tag 后尚未发布、草稿、本地打包和安装器测试均不会上传。旧的 `publish_release.ps1` 只生成本地预览，`-Upload` 已停用。
+
+1. 在 [Actions Secrets](https://github.com/c898398828/easy_tunnel/settings/secrets/actions) 添加 `R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。请使用仅对 `easy-tunnel-r2` 桶授予对象读写权限的 R2 S3 凭据。无需把密钥写进文件。确认 Actions 可以运行。
+2. 发布 Release 时附上 `EasyTunnel-Setup-v<版本>.exe` 和 `SHA256SUMS.txt`。仓库的 Windows 发版流程会生成这两个文件，并在成功发布后调用同步任务。手动发布的 Release 也会触发同一任务。若清单缺失，必须能从 GitHub 取得该文件的 SHA256 摘要。
+3. 首次迁移或需要补同步时，在 [Sync published release to R2](https://github.com/c898398828/easy_tunnel/actions/workflows/sync-r2.yml) 选主分支，点击 **Run workflow**，填已发布的完整 Tag。首次可用历史预发布版 `v1.2.0`。同步使用原附件，不创建 Tag 或修改 Release。任务拒绝同频道降级及同名安装包内容变化。
+
+| 频道 | Tag 示例 | GitHub 预发布 | 客户端清单 | 下载页 |
+| --- | --- | --- | --- | --- |
+| 稳定版 | `v1.2.1` | 否 | `/latest.json` | `/index.html` |
+| 候选版 | `v1.2.1-rc.1` | 是 | `/channels/rc/latest.json` | `/channels/rc/index.html` |
+| 测试版 | `v1.2.1-beta.1` | 是 | `/channels/beta/latest.json` | `/channels/beta/index.html` |
+
+首页主下载按钮优先提供稳定版。尚无稳定版时显示版本号最高的预发布版，并标明频道。旧的 `v1.2.0` 仅按已知安装包摘要归为候选版。上传会先回读公网安装包和摘要，再更新本频道的清单和各页面，不覆盖现有 `bin/` 依赖。请确保域名根路径映射到 `index.html`，清单和首页不被 CDN 强制缓存。同步任务会回读官网原始地址，若内容不符，请检查 Cloudflare 缓存规则后重试同一 Tag。
+
+在仓库根目录执行 `node --test installer/tests/release_site.test.mjs` 可离线验证发版逻辑（Node.js 22，无需 npm 安装）。
 
 ---
 

@@ -69,8 +69,14 @@ class UpdateCheckResult {
 }
 
 class UpdateService {
-  static const String appVersion = '1.2.0';
-  static const String appBuildNumber = '4';
+  static const appVersion = String.fromEnvironment(
+    'EASY_TUNNEL_VERSION',
+    defaultValue: '1.2.1-rc.1',
+  );
+  static const appBuildNumber = String.fromEnvironment(
+    'EASY_TUNNEL_BUILD',
+    defaultValue: '5',
+  );
   static const String appVersionDisplay = 'v$appVersion';
   static const String mirrorBaseUrl = 'https://tunnel.0uu0.xyz';
   static const String downloadPageUrl = '$mirrorBaseUrl/index.html';
@@ -98,7 +104,7 @@ class UpdateService {
     this.timeout = const Duration(seconds: 8),
   }) : _httpClientFactory = httpClientFactory ?? (() => HttpClient()),
        _githubApiUrl = githubApiUrl ?? defaultGithubApiUrl,
-       _downloadPageUrl = downloadPageUrl ?? UpdateService.downloadPageUrl,
+       _downloadPageUrl = downloadPageUrl ?? '$baseUrl/index.html',
        _githubReleasesPageUrl =
            githubReleasesPageUrl ?? UpdateService.githubReleasesPageUrl;
 
@@ -120,6 +126,12 @@ class UpdateService {
     final normalized = normalizeChannel(channel);
     if (normalized == 'stable') return '$baseUrl/latest.json';
     return '$baseUrl/channels/$normalized/latest.json';
+  }
+
+  String pageUrlForChannel(String channel) {
+    final normalized = normalizeChannel(channel);
+    if (normalized == 'stable') return _downloadPageUrl;
+    return '$baseUrl/channels/$normalized/index.html';
   }
 
   static String normalizeVersion(String raw) {
@@ -209,7 +221,10 @@ class UpdateService {
       errors.add('主源 R2：$error');
     }
 
-    if (allowGitHubFallback && _githubApiUrl.trim().isNotEmpty) {
+    // GitHub's latest endpoint only returns stable releases.
+    if (allowGitHubFallback &&
+        normalizedChannel == 'stable' &&
+        _githubApiUrl.trim().isNotEmpty) {
       try {
         final json = await _getJson(Uri.parse(_githubApiUrl));
         return _resultFromGitHub(json, normalizedChannel);
@@ -237,9 +252,18 @@ class UpdateService {
     if (versionRaw.isEmpty) {
       throw const FormatException('版本清单缺少 version 字段');
     }
-    final channel = normalizeChannel(
-      (json['channel'] as String?) ?? requestedChannel,
-    );
+    final channel = json['channel'];
+    if (channel is! String || channel != requestedChannel) {
+      throw const FormatException('更新清单与所选频道不一致');
+    }
+    final version = normalizeVersion(versionRaw);
+    final pattern = RegExp(r'^\d+\.\d+\.\d+(?:-(rc|beta)\.[1-9]\d*)?$');
+    final match = pattern.firstMatch(version);
+    final legacyRc = version == '1.2.0' && channel == 'rc';
+    if (match == null ||
+        (!legacyRc && (match.group(1) ?? 'stable') != channel)) {
+      throw const FormatException('版本号与所选频道不一致');
+    }
     final downloads = json['downloads'];
     Map<String, dynamic>? windowsDownload;
     if (downloads is Map<String, dynamic>) {
@@ -278,7 +302,7 @@ class UpdateService {
       downloadUrl: (downloadUrl != null && downloadUrl.isNotEmpty)
           ? downloadUrl
           : null,
-      downloadPageUrl: _downloadPageUrl,
+      downloadPageUrl: pageUrlForChannel(channel),
       fileName: (fileName != null && fileName.isNotEmpty) ? fileName : null,
       fileSize: fileSize,
       sha256: (sha256 != null && sha256.isNotEmpty) ? sha256 : null,
@@ -293,8 +317,10 @@ class UpdateService {
   ) {
     final tag = (json['tag_name'] as String?)?.trim() ?? '';
     final latestVersion = normalizeVersion(tag);
-    if (latestVersion.isEmpty) {
-      throw const FormatException('GitHub Release 缺少 tag_name');
+    if (json['prerelease'] == true ||
+        json['draft'] == true ||
+        !RegExp(r'^\d+\.\d+\.\d+$').hasMatch(latestVersion)) {
+      throw const FormatException('GitHub 未返回稳定版');
     }
 
     String? fileName;

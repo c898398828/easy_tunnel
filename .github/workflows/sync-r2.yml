@@ -1,0 +1,57 @@
+name: Sync published release to R2
+run-name: Sync ${{ inputs.tag || github.event.release.tag_name }} to Easy Tunnel
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published release tag to sync or repair
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+# Serialize duplicate deliveries without dropping releases from other channels.
+concurrency:
+  group: r2-sync-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'c898398828/easy_tunnel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Use the publishing tools on the default branch, including for older tags
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: installer
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify release and channel logic without credentials
+        run: |
+          aws --version
+          node --test installer/tests/release_site.test.mjs
+      - name: Mirror published GitHub assets and verify the public site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: node installer/sync_release.mjs

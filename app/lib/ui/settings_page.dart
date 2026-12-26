@@ -74,10 +74,19 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _setUpdateChannel(String channel) async {
     final provider = context.read<TunnelProvider>();
-    await provider.setUpdateChannel(channel);
-    if (!mounted) return;
+    try {
+      await provider.setUpdateChannel(channel);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('更新频道保存失败，请检查数据目录')),
+        );
+      }
+      return;
+    }
+    if (!mounted || provider.settings.updateChannel != channel) return;
     final result = await provider.checkForUpdates(manual: false);
-    if (!mounted) return;
+    if (!mounted || !identical(provider.updateResult, result)) return;
     final label = UpdateService.channelLabel(channel);
     final message = result.hasUpdate
         ? '已切换至$label：发现新版本 ${result.latestVersionDisplay}'

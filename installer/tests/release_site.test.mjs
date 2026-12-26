@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { fromGitHub, publish } from '../sync_release.mjs';
+import { compare, host, parse, render, sha256, validate } from '../release_site.mjs';
+
+function fixture(version, change = {}) {
+  const tag = 'v'+version;
+  const name = 'EasyTunnel-Setup-'+tag+'.exe';
+  const bytes = Buffer.alloc(2048);
+  bytes.write('MZ'+tag);
+  const checksum = sha256(bytes);
+  const metadata = {
+    tag_name:tag, prerelease:version.includes('-'), draft:false, published_at:'2026-12-24T01:02:03Z',
+    body:'Release notes', assets:[
+      {name, size:bytes.length, state:'uploaded', digest:'sha256:'+checksum},
+      {name:'SHA256SUMS.txt', state:'uploaded'}
+    ]
+  };
+  const sums = Buffer.from(checksum+' *'+name+'\n');
+  const f = {metadata,bytes,sums,...change};
+  return fromGitHub(tag,async url=>{
+    if (url.endsWith('/tags/'+tag)) return Buffer.from(JSON.stringify(f.metadata));
+    if (url.endsWith('/'+name)) return f.bytes;
+    if (url.endsWith('/SHA256SUMS.txt')) return f.sums;
+    throw Error('Unexpected static asset '+url);
+  });
+}
+
+function bucket() {
+  const objects = new Map();
+  return {
+    objects, writes:[], checks:[],
+    read(key) { return objects.get(key) ?? null; },
+    put(key,body,previous) {
+      assert.equal(previous?.etag, objects.get(key)?.etag);
+      this.writes.push(key);
+      objects.set(key,{body,etag:sha256(body)});
+    },
+    body(key) { return objects.get(key).body.toString(); },
+    async verify(key,body) {
+      this.checks.push(key);
+      assert.deepEqual(this.read(key||'index.html').body,body);
+    }
+  };
+}
+
+test('numeric order and supported suffixes',()=>{
+  assert.ok(compare('2.0.0-rc.10','2.0.0-rc.9')>0);
+  assert.ok(compare('2.0.0','2.0.0-rc.10')>0);
+  assert.ok(compare('2.0.0-beta.1','2.0.0-rc.1')<0);
+  for (const v of ['2.0.0-beta.0','1.0.0/../foo','v1.0.0','1.0.0\n','1.0.0-alpha.1']) {
+    assert.throws(()=>parse(v));
+  }
+});
+
+test('draft, channel mismatch and missing assets never publish',async()=>{
+  const metadata = {tag_name:'v2.0.0',draft:true,published_at:'2026-12-24T01:02:03Z',assets:[]};
+  await assert.rejects(fixture('2.0.0',{metadata}),/not published/);
+  metadata.draft = false;
+  await assert.rejects(fixture('2.0.0',{metadata}),/missing/);
+  const release = await fixture('2.0.0');
+  metadata.assets = [{name:'EasyTunnel-Setup-v2.0.0.exe',state:'uploaded',size:2048,
+    digest:'sha256:'+sha256(release.bytes)}];
+  metadata.prerelease = true;
+  await assert.rejects(fixture('2.0.0',{metadata}),/prerelease/);
+  metadata.prerelease = false;
+  assert.deepEqual((await fixture('2.0.0',{metadata})).sums,release.sums);
+  delete metadata.assets[0].digest;
+  await assert.rejects(fixture('2.0.0',{metadata}),/No trusted checksum/);
+});
+
+test('corrupt installer, wrong and duplicate checksum files rejected',async()=>{
+  const release = await fixture('2.1.0');
+  release.bytes[128]++;
+  await assert.rejects(fixture('2.1.0',{bytes:release.bytes}),/digest mismatch/);
+  await assert.rejects(fixture('2.1.0',{sums:Buffer.from('wrong')}),/SHA256SUMS/);
+  await assert.rejects(fixture('2.1.0',{sums:Buffer.concat([release.sums,release.sums])}),/SHA256SUMS/);
+});
+
+test('only the exact historical prerelease can omit the rc suffix',async()=>{
+  const m = (await fixture('1.2.0')).manifest;
+  m.channel = 'rc';
+  assert.throws(()=>validate(m,'rc'));
+  m.downloads['windows-x64'].sha256 = '795587cbaf35bbf43637804ac3b2d69031d8735293338fed5f694f19d17b8676';
+  validate(m,'rc');
+  assert.throws(()=>validate(m,'stable'));
+  const s = bucket();
+  s.put('latest.json',Buffer.from(JSON.stringify(m)),null);
+  await publish(s,await fixture('1.2.1-rc.1'));
+  assert.match(s.body('index.html'),/候选版.*1\.2\.1-rc\.1/);
+  assert.match(s.body('index.html'),/稳定版 · 暂未发布/);
+  assert.equal(JSON.parse(s.body('latest.json')).version,'1.2.0');
+});
+
+test('homepage with three channels; stable and public dependencies remain untouched',async()=>{
+  const s = bucket();
+  await publish(s,await fixture('2.0.0'));
+  const original = s.read('latest.json');
+  await publish(s,await fixture('2.1.0-rc.1'));
+  await publish(s,await fixture('2.2.0-beta.3'));
+  assert.equal(s.read('latest.json'),original);
+  assert.equal(s.writes.some(path=>path.startsWith('bin/')),false);
+  for (const [path,v] of [['','2.0.0'],['channels/rc/','2.1.0-rc.1'],['channels/beta/','2.2.0-beta.3']]) {
+    const html = s.body(path+'index.html');
+    for (const other of ['2.0.0','2.1.0-rc.1','2.2.0-beta.3']) assert.ok(html.includes('v'+other+'</span></a>'));
+    const m = JSON.parse(s.body(path+'latest.json'));
+    assert.equal(m.version,v);
+    assert.ok(html.includes('href="/'+path+'latest.json"'));
+    assert.ok(html.includes('id="dl-btn" href="'+m.downloads['windows-x64'].url+'"'));
+    assert.ok(html.includes(m.downloads['windows-x64'].sha256));
+    assert.doesNotMatch(html,/__[A-Z0-9_]+__/);
+    for (const script of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(script[1]);
+  }
+  assert.ok(s.checks.includes(''));
+  assert.ok(s.checks.includes('index.html'));
+});
+
+test('no stable yet: show newest prerelease and label it explicitly',async()=>{
+  const s = bucket();
+  await publish(s,await fixture('2.0.0-beta.1'));
+  await publish(s,await fixture('2.0.0-rc.2'));
+  assert.equal(s.read('latest.json'),null);
+  assert.ok(s.body('index.html').includes('href="/channels/rc/latest.json"'));
+  assert.ok(s.body('index.html').includes('<title>Easy Tunnel v2.0.0-rc.2 · 候选版</title>'));
+});
+
+test('failed public checksum does not advance a channel or the homepage',async()=>{
+  const s = bucket();
+  await publish(s, await fixture('2.0.0'));
+  const home = s.read('index.html'), manifest = s.read('latest.json');
+  s.verify = async key=>{ if(key.endsWith('.exe')) throw Error('cache mismatch'); };
+  await assert.rejects(publish(s, await fixture('2.0.1')),/cache mismatch/);
+  assert.equal(s.read('latest.json'),manifest);
+  assert.equal(s.read('index.html'),home);
+});
+
+test('an older release cannot roll back the current channel',async()=>{
+  const s = bucket();
+  await publish(s,await fixture('2.1.0-rc.10'));
+  const before = s.writes.length;
+  await assert.rejects(publish(s,await fixture('2.1.0-rc.9')),/downgrade/);
+  assert.equal(s.writes.length,before);
+});
+
+test('same release can repair a missing page without replacing immutable binaries',async()=>{
+  const s = bucket(), release = await fixture('2.2.3');
+  await publish(s,release);
+  const before = s.writes.length;
+  await publish(s,release);
+  assert.equal(s.writes.length,before);
+  s.objects.delete('index.html');
+  await publish(s,release);
+  assert.deepEqual(s.writes.slice(before),['index.html']);
+  const key = 'releases/v2.2.3/EasyTunnel-Setup-v2.2.3.exe';
+  s.objects.set(key,{body:Buffer.from('changed')});
+  await assert.rejects(publish(s,release),/Immutable/);
+});
+
+test('a concurrent change of homepage causes a fresh catalog read',async()=>{
+  const s = bucket();
+  const stable = (await fixture('1.9.0')).manifest;
+  const put = s.put.bind(s);
+  let raced = false;
+  s.put = (key,...args)=>{
+    if(key === 'index.html' && !raced) {
+      raced = true;
+      put('latest.json',Buffer.from(JSON.stringify(stable)),null);
+      throw Object.assign(Error('conflict'),{conflict:true});
+    }
+    put(key,...args);
+  };
+  await publish(s,await fixture('2.0.0-beta.1'));
+  assert.ok(s.body('index.html').includes('id="dl-btn" href="'+stable.downloads['windows-x64'].url+'"'));
+  assert.ok(s.body('index.html').includes('v2.0.0-beta.1</span></a>'));
+});
+
+test('untrusted URLs and release fields cannot add script to template',async()=>{
+  const {manifest} = await fixture('2.3.4');
+  manifest.mirrors = ["javascript:alert(1)"];
+  assert.ok(!render(manifest,{stable:manifest}).includes('javascript:alert'));
+  manifest.downloads['windows-x64'].url = host+"/bad'url";
+  assert.throws(()=>render(manifest,{stable:manifest}));
+});
+
+test('local package build has no upload path',()=>{
+  for(const f of ['build_installer.ps1','build_installer.bat']) {
+    const source = readFileSync(new URL('../'+f,import.meta.url),'utf8');
+    assert.doesNotMatch(source,/R2_ACCESS|AWS_SECRET|sync_release|publish_release/);
+  }
+});
