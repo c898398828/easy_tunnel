@@ -4,10 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/tunnel_provider.dart';
+import '../services/update_service.dart';
 import '../theme.dart';
 import 'widgets/engine_config_dialog.dart';
 import 'widgets/modern_switch.dart';
 import 'widgets/port_config_dialog.dart';
+import 'widgets/update_dialog.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -68,6 +70,27 @@ class _SettingsPageState extends State<SettingsPage> {
         Process.run('explorer.exe', [path]);
       }
     } catch (_) {}
+  }
+
+  Future<void> _setUpdateChannel(String channel) async {
+    final provider = context.read<TunnelProvider>();
+    await provider.setUpdateChannel(channel);
+    if (!mounted) return;
+    final result = await provider.checkForUpdates(manual: false);
+    if (!mounted) return;
+    final label = UpdateService.channelLabel(channel);
+    final message = result.hasUpdate
+        ? '已切换至$label：发现新版本 ${result.latestVersionDisplay}'
+        : result.isUpToDate
+            ? '已切换至$label：当前已是最新版本'
+            : '已切换至$label：检查更新失败，可稍后重试';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: const TextStyle(fontSize: 12)),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   @override
@@ -139,6 +162,222 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
 
           const SizedBox(height: 14),
+
+          // 0. 版本与软件更新
+          _SettingCard(
+            title: '版本与软件更新',
+            actionText: provider.isCheckingUpdate ? '检查中...' : '检查更新',
+            onAction: () async {
+              if (provider.isCheckingUpdate) return;
+              final result = await provider.checkForUpdates(manual: true);
+              if (!context.mounted) return;
+              if (result.hasUpdate) {
+                await showUpdateDialog(context, forceCheck: false);
+                return;
+              }
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    result.isUpToDate
+                        ? '当前已是最新版本 ${result.currentVersionDisplay}'
+                        : '检查更新失败：${result.errorMessage ?? "请稍后重试"}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  duration: const Duration(seconds: 2),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            },
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      '当前版本',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '${provider.currentVersionDisplay} (Build ${UpdateService.appBuildNumber})',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontFamily: 'Consolas',
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Divider(height: 1, color: Color(0xFF262626)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Text(
+                      '更新状态',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
+                    const Spacer(),
+                    _UpdateStatusBadge(provider: provider),
+                    if (provider.updateResult != null &&
+                        !provider.isCheckingUpdate) ...[
+                      const SizedBox(width: 8),
+                      InkWell(
+                        onTap: () =>
+                            showUpdateDialog(context, forceCheck: false),
+                        borderRadius: BorderRadius.circular(4),
+                        child: Text(
+                          provider.hasUpdateAvailable ? '查看详情' : '查看结果',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.sky,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Divider(height: 1, color: Color(0xFF262626)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Text(
+                      '更新频道',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSub,
+                      ),
+                    ),
+                    const Spacer(),
+                    _ChannelChip(
+                      label: '稳定版',
+                      selected: provider.settings.updateChannel == 'stable',
+                      onTap: () => _setUpdateChannel('stable'),
+                    ),
+                    const SizedBox(width: 6),
+                    _ChannelChip(
+                      label: '候选版',
+                      selected: provider.settings.updateChannel == 'rc',
+                      onTap: () => _setUpdateChannel('rc'),
+                    ),
+                    const SizedBox(width: 6),
+                    _ChannelChip(
+                      label: '测试版',
+                      selected: provider.settings.updateChannel == 'beta',
+                      onTap: () => _setUpdateChannel('beta'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Divider(height: 1, color: Color(0xFF262626)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '启动时自动检查更新',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.textMain,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            '后台静默检查最新版本，不会打断正在运行的隧道',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ModernSwitch(
+                      value: settings.autoCheckUpdates,
+                      onChanged: (v) async {
+                        settings.autoCheckUpdates = v;
+                        await provider.saveSettings();
+                      },
+                    ),
+                  ],
+                ),
+                if (provider.hasUpdateAvailable &&
+                    provider.updateResult != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF172235),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: AppColors.blue.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.system_update_rounded,
+                          size: 15,
+                          color: AppColors.blueLight,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '发现新版本 ${provider.updateResult!.latestVersionDisplay}（${provider.updateResult!.sourceLabel}）',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        InkWell(
+                          onTap: () =>
+                              showUpdateDialog(context, forceCheck: false),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.blue,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              '查看更新',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 10),
 
           // 1. 调用观测 (对标参考图 2 第一张卡片)
           _SettingCard(
@@ -544,6 +783,113 @@ class _DepPill extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _UpdateStatusBadge extends StatelessWidget {
+  final TunnelProvider provider;
+
+  const _UpdateStatusBadge({required this.provider});
+
+  @override
+  Widget build(BuildContext context) {
+    final checking = provider.isCheckingUpdate;
+    final result = provider.updateResult;
+    final hasUpdate = provider.hasUpdateAvailable;
+
+    final Color color;
+    final String label;
+    if (checking) {
+      color = AppColors.sky;
+      label = '检查中...';
+    } else if (hasUpdate && result != null) {
+      color = AppColors.blueLight;
+      label = '发现新版本 ${result.latestVersionDisplay}';
+    } else if (result != null && result.isUpToDate) {
+      color = AppColors.green;
+      label = '已是最新版本';
+    } else if (result != null && result.isFailed) {
+      color = AppColors.amber;
+      label = '检查失败';
+    } else {
+      color = AppColors.textMuted;
+      label = '未检查';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (checking)
+            SizedBox(
+              width: 9,
+              height: 9,
+              child: CircularProgressIndicator(strokeWidth: 1.3, color: color),
+            )
+          else
+            Container(
+              width: 5,
+              height: 5,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChannelChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ChannelChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(5),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected
+              ? AppColors.blue.withValues(alpha: 0.16)
+              : const Color(0xFF181818),
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(
+            color: selected ? AppColors.blue : AppColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            color: selected ? Colors.white : AppColors.textSub,
+          ),
+        ),
       ),
     );
   }

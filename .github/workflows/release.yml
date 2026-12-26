@@ -2,57 +2,89 @@ name: Build & Release Windows Installer
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact release tag
+        required: true
+        type: string
+      approve_stable:
+        description: Approve publishing the stable release
+        default: false
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
-  build-release:
-    name: Build & Publish Release
+  validate:
     runs-on: windows-latest
-
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      base: ${{ steps.release.outputs.base }}
+      channel: ${{ steps.release.outputs.channel }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      tag: ${{ steps.release.outputs.tag }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - uses: actions/checkout@v4
         with:
-          channel: 'stable'
-          cache: true
-
-      - name: Enable Windows Desktop
-        run: flutter config --enable-windows-desktop
-
-      - name: Install Dependencies
-        working-directory: app
-        run: flutter pub get
-
-      - name: Analyze Code
-        working-directory: app
-        run: flutter analyze
-
-      - name: Run Tests
-        working-directory: app
-        run: flutter test --no-pub
-
-      - name: Build Flutter Windows Application
-        working-directory: app
-        run: |
-          flutter build windows --release
-
-      - name: Compile Windows Installer Wizard
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - id: release
         shell: powershell
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          APPROVE_STABLE: ${{ github.event.inputs.approve_stable }}
         run: |
-          cd installer
-          .\build_installer.ps1
+          $ErrorActionPreference = 'Stop'
+          . ./installer/release_layout.ps1
+          if (-not $env:RELEASE_TAG.StartsWith('v')) { throw 'Release tag must begin with v.' }
+          $layout = Get-EasyTunnelReleaseLayout -Version $env:RELEASE_TAG.Substring(1)
+          $line = Get-Content app/pubspec.yaml | Where-Object { $_ -match '^version:\s*([^+\s]+)' } | Select-Object -First 1
+          $applicationVersion = ([regex]::Match($line, '^version:\s*([^+\s]+)')).Groups[1].Value
+          if ($applicationVersion -ne $layout.Version) { throw 'Tag and application version differ.' }
+          if ($layout.Channel -eq 'stable' -and $env:APPROVE_STABLE -ne 'true') { throw 'Stable releases require an approved workflow dispatch.' }
+          "version=$($layout.Version)" >> $env:GITHUB_OUTPUT
+          "base=$($layout.BaseVersion)" >> $env:GITHUB_OUTPUT
+          "channel=$($layout.Channel)" >> $env:GITHUB_OUTPUT
+          "prerelease=$($layout.Prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "tag=$($layout.Tag)" >> $env:GITHUB_OUTPUT
 
-      - name: Create GitHub Release
+  build-release:
+    needs: validate
+    name: Build and publish exact release
+    runs-on: windows-latest
+    environment: ${{ needs.validate.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.0'
+          cache: true
+      - run: flutter config --enable-windows-desktop
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter analyze --no-pub
+        working-directory: app
+      - run: flutter test --no-pub
+        working-directory: app
+      - name: Build Windows application once
+        working-directory: app
+        run: flutter build windows --release --no-pub --build-name "${{ needs.validate.outputs.base }}" --dart-define=EASY_TUNNEL_VERSION=${{ needs.validate.outputs.version }} --dart-define=EASY_TUNNEL_CHANNEL=${{ needs.validate.outputs.channel }}
+      - name: Package exact Release bundle
+        shell: powershell
+        run: ./installer/build_installer.ps1 -Version "${{ needs.validate.outputs.version }}" -OutputDirectory "app/build/github-release"
+      - name: Publish exact assets
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/EasyTunnel-Setup-*.exe
+          tag_name: ${{ needs.validate.outputs.tag }}
+          files: |
+            app/build/github-release/EasyTunnel-Setup-v${{ needs.validate.outputs.version }}.exe
+            app/build/github-release/SHA256SUMS.txt
+          fail_on_unmatched_files: true
           generate_release_notes: true
+          prerelease: ${{ needs.validate.outputs.prerelease }}
           draft: false
-          prerelease: false

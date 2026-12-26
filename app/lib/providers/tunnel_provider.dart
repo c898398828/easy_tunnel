@@ -14,6 +14,7 @@ import '../services/parsers.dart';
 import '../services/port_monitor_service.dart';
 import '../services/storage_service.dart';
 import '../services/tunnel_engine.dart';
+import '../services/update_service.dart';
 import '../services/usage_history_service.dart';
 
 abstract final class TunnelErrorCode {
@@ -68,6 +69,7 @@ class TunnelProvider extends ChangeNotifier {
   final PortMonitorService portMonitor;
   final DockerService docker;
   final TunnelEngine engine;
+  final UpdateService updateService;
   final CloudflareApiService Function(String apiToken) _cfApiFactory;
   final void Function(String title, String body) _notify;
   final DateTime Function() _now;
@@ -87,6 +89,11 @@ class TunnelProvider extends ChangeNotifier {
   AppSettings settings = AppSettings();
   String deviceId = '';
   List<DockerContainer> dockerContainers = [];
+  UpdateCheckResult? updateResult;
+  bool isCheckingUpdate = false;
+  DateTime? lastUpdateCheckAt;
+  int _updateCheckGeneration = 0;
+  Future<UpdateCheckResult>? _inFlightUpdateCheck;
   Map<String, PortStatus> portStatuses = {};
   int eventsToday = 0;
   final UsageHistory usage = UsageHistory();
@@ -457,6 +464,7 @@ class TunnelProvider extends ChangeNotifier {
     PortMonitorService? portMonitor,
     DockerService? docker,
     TunnelEngine? engine,
+    UpdateService? updateService,
     CloudflareApiService Function(String apiToken)? cloudflareApiFactory,
     void Function(String title, String body)? notify,
     DateTime Function()? now,
@@ -469,6 +477,7 @@ class TunnelProvider extends ChangeNotifier {
   })  : portMonitor = portMonitor ?? PortMonitorService(),
         docker = docker ?? DockerService(),
         engine = engine ?? TunnelEngine(),
+        updateService = updateService ?? UpdateService(),
         _cfApiFactory = cloudflareApiFactory ?? _defaultCfApiFactory,
         _notify = notify ?? _noop,
         _now = now ?? DateTime.now,
@@ -4802,6 +4811,74 @@ class TunnelProvider extends ChangeNotifier {
     notifyListeners();
   });
 
+  bool get hasUpdateAvailable => updateResult?.hasUpdate ?? false;
+  String get currentVersion => updateService.currentVersion;
+  String get currentVersionDisplay => UpdateService.appVersionDisplay;
+
+  Future<UpdateCheckResult> checkForUpdates({bool manual = false}) async {
+    final inFlight = _inFlightUpdateCheck;
+    if (inFlight != null) return inFlight;
+    final future = _checkForUpdatesImpl(manual: manual);
+    _inFlightUpdateCheck = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightUpdateCheck, future)) {
+        _inFlightUpdateCheck = null;
+      }
+    }
+  }
+
+  Future<UpdateCheckResult> _checkForUpdatesImpl({required bool manual}) async {
+    if (_disposed) {
+      return UpdateCheckResult(
+        status: UpdateCheckStatus.failed,
+        currentVersion: currentVersion,
+        latestVersion: currentVersion,
+        channel: UpdateService.normalizeChannel(settings.updateChannel),
+        channelLabel: UpdateService.channelLabel(settings.updateChannel),
+        sourceLabel: '自动检测',
+        errorMessage: '应用已退出',
+      );
+    }
+    final generation = ++_updateCheckGeneration;
+    final channel = UpdateService.normalizeChannel(settings.updateChannel);
+    isCheckingUpdate = true;
+    notifyListeners();
+    UpdateCheckResult result;
+    try {
+      result = await updateService.checkForUpdate(channel: channel);
+    } catch (error) {
+      result = UpdateCheckResult(
+        status: UpdateCheckStatus.failed,
+        currentVersion: currentVersion,
+        latestVersion: currentVersion,
+        channel: channel,
+        channelLabel: UpdateService.channelLabel(channel),
+        sourceLabel: '自动检测',
+        errorMessage: '$error',
+      );
+    }
+    if (_disposed || generation != _updateCheckGeneration) {
+      return result;
+    }
+    updateResult = result;
+    lastUpdateCheckAt = _now();
+    isCheckingUpdate = false;
+    notifyListeners();
+    if (manual && result.isFailed) {
+      _notify('检查更新失败', result.errorMessage ?? '请检查网络连接后重试');
+    }
+    return result;
+  }
+
+  Future<void> setUpdateChannel(String channel) async {
+    final normalized = UpdateService.normalizeChannel(channel);
+    if (settings.updateChannel == normalized) return;
+    settings.updateChannel = normalized;
+    await saveSettings();
+  }
+
   /// 供 UI 层清空某条隧道日志（notifyListeners 是 @protected，外部不可直接调用）。
   void clearLogs(String id) {
     tunnelById(id)?.logs.clear();
@@ -4816,6 +4893,9 @@ class TunnelProvider extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _updateCheckGeneration += 1;
+    _inFlightUpdateCheck = null;
+    isCheckingUpdate = false;
     _inspectTimer?.cancel();
     _dockerTimer?.cancel();
     _cancelQuickCooldownTimers();

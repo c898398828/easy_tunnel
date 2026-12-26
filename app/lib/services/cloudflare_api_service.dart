@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'request_executor.dart';
+
 class CloudflareZone {
   final String id;
   final String name;
@@ -168,16 +170,17 @@ class CloudflareDnsConflictException implements Exception {
 
 class CloudflareApiService {
   final String apiToken;
-  final HttpClient _client;
+  final RequestExecutor _requests;
+  final RequestLimits requestLimits;
   final String baseUrl;
 
   CloudflareApiService({
     required this.apiToken,
     HttpClient? client,
     this.baseUrl = _defaultBaseUrl,
-  }) : _client = client ?? HttpClient() {
-    _client.connectionTimeout = const Duration(seconds: 15);
-  }
+    this.requestLimits = RequestLimits.api,
+    RequestExecutor? requests,
+  }) : _requests = requests ?? RequestExecutor(client: client);
 
   static const String _defaultBaseUrl = 'https://api.cloudflare.com/client/v4';
   static const Set<String> _cnameConflictingTypes = {
@@ -195,33 +198,36 @@ class CloudflareApiService {
     Map<String, dynamic>? body,
   }) async {
     final uri = Uri.parse('$baseUrl$path');
-    final request = await _client.openUrl(method, uri);
-    request.headers.set('Authorization', 'Bearer $apiToken');
-    request.headers.set('Content-Type', 'application/json; charset=utf-8');
-
-    if (body != null) {
-      final jsonStr = jsonEncode(body);
-      request.write(jsonStr);
-    }
-
-    final response = await request.close();
-    final respText = await response.transform(utf8.decoder).join();
+    final response = await _requests.execute(
+      method,
+      uri,
+      limits: requestLimits,
+      headers: {
+        'Authorization': 'Bearer $apiToken',
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      body: body == null ? null : utf8.encode(jsonEncode(body)),
+    );
+    final respText = utf8.decode(response.bytes);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw CloudflareApiException(
         statusCode: response.statusCode,
-        message: respText,
+        message: 'Cloudflare 请求返回 HTTP ${response.statusCode}',
         uri: uri,
       );
     }
 
-    final json = jsonDecode(respText) as Map<String, dynamic>;
+    final Map<String, dynamic> json;
+    try {
+      json = jsonDecode(respText) as Map<String, dynamic>;
+    } on FormatException {
+      throw const FormatException('Cloudflare 返回的数据格式错误');
+    } on TypeError {
+      throw const FormatException('Cloudflare 返回的数据结构错误');
+    }
     if (json['success'] != true) {
-      final errors = (json['errors'] as List?) ?? [];
-      final msg = errors.isNotEmpty
-          ? (errors.first['message'] ?? '未知错误').toString()
-          : 'API 请求失败';
-      throw Exception('Cloudflare API 错误: $msg');
+      throw Exception('Cloudflare API 请求未成功');
     }
 
     return json;
@@ -259,7 +265,9 @@ class CloudflareApiService {
     final zones = <CloudflareZone>[];
     for (var page = 1; page <= maxPages; page++) {
       final res = await _request(
-          'GET', '/zones?status=active&per_page=$perPage&page=$page');
+        'GET',
+        '/zones?status=active&per_page=$perPage&page=$page',
+      );
       final list = (res['result'] as List?) ?? [];
       zones.addAll(
         list.map((e) => CloudflareZone.fromJson(e as Map<String, dynamic>)),
@@ -288,7 +296,8 @@ class CloudflareApiService {
       final list = (res['result'] as List?) ?? [];
       tunnels.addAll(
         list.map(
-            (e) => CloudflareTunnelSummary.fromJson(e as Map<String, dynamic>)),
+          (e) => CloudflareTunnelSummary.fromJson(e as Map<String, dynamic>),
+        ),
       );
       final resultInfo = res['result_info'] as Map<String, dynamic>?;
       final totalPages = (resultInfo?['total_pages'] as num?)?.toInt();
@@ -368,7 +377,10 @@ class CloudflareApiService {
   }) async {
     final suffix = cascade ? '?cascade=true' : '';
     try {
-      await _request('DELETE', '/accounts/$accountId/cfd_tunnel/$tunnelId$suffix');
+      await _request(
+        'DELETE',
+        '/accounts/$accountId/cfd_tunnel/$tunnelId$suffix',
+      );
     } on CloudflareApiException catch (e) {
       if (e.statusCode == 404) return;
       rethrow;
@@ -377,8 +389,10 @@ class CloudflareApiService {
 
   /// 获取隧道的运行长 Token (可直接用于拉起 cloudflared)
   Future<String> getTunnelToken(String accountId, String tunnelId) async {
-    final res =
-        await _request('GET', '/accounts/$accountId/cfd_tunnel/$tunnelId/token');
+    final res = await _request(
+      'GET',
+      '/accounts/$accountId/cfd_tunnel/$tunnelId/token',
+    );
     return (res['result'] as String?) ?? '';
   }
 
@@ -388,7 +402,10 @@ class CloudflareApiService {
     required String hostname,
   }) async {
     final encoded = Uri.encodeQueryComponent(hostname.trim().toLowerCase());
-    final res = await _request('GET', '/zones/$zoneId/dns_records?name=$encoded');
+    final res = await _request(
+      'GET',
+      '/zones/$zoneId/dns_records?name=$encoded',
+    );
     final list = (res['result'] as List?) ?? [];
     return list
         .map((e) => CloudflareDnsRecord.fromJson(e as Map<String, dynamic>))
@@ -717,7 +734,10 @@ class CloudflareApiService {
         }
       }
       final originalRuleOrder = mergedIngress
-          .where((rule) => previousIngress.any((original) => _sameJson(original, rule)))
+          .where(
+            (rule) =>
+                previousIngress.any((original) => _sameJson(original, rule)),
+          )
           .toList();
       restoredInPlace = _sameJson(originalRuleOrder, previousIngress);
     }
@@ -747,7 +767,9 @@ class CloudflareApiService {
           needsRestore(rule) ? previousRestoredRules[restoredIndex++] : rule,
         );
       }
-      final restoredPriority = mergedIngress.where((rule) => !isAnchor(rule)).toList();
+      final restoredPriority = mergedIngress
+          .where((rule) => !isAnchor(rule))
+          .toList();
       if (!_sameJson(currentPriority, restoredPriority)) {
         return false;
       }
@@ -855,8 +877,10 @@ class CloudflareApiService {
     final normalizedHost = hostname.trim().toLowerCase();
     final cnameTarget = '$tunnelId.cfargotunnel.com';
     final effectiveAllowOverwrite = createOnly ? false : allowOverwrite;
-    final records =
-        await listDnsRecords(zoneId: zoneId, hostname: normalizedHost);
+    final records = await listDnsRecords(
+      zoneId: zoneId,
+      hostname: normalizedHost,
+    );
 
     CloudflareDnsRecord? reusableRecord;
     final conflicting = <CloudflareDnsRecord>[];
@@ -968,8 +992,11 @@ class CloudflareApiService {
     }
 
     try {
-      final res =
-          await _request('POST', '/zones/$zoneId/dns_records', body: payload);
+      final res = await _request(
+        'POST',
+        '/zones/$zoneId/dns_records',
+        body: payload,
+      );
       final createdId =
           (res['result'] as Map<String, dynamic>?)?['id'] as String?;
       return createdId ?? '';
@@ -1028,7 +1055,8 @@ class CloudflareApiService {
     final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
     final sameType = record.type.trim().toUpperCase() == 'CNAME';
     final sameTarget = record.content.trim().toLowerCase() == expectedTarget;
-    final sameHost = expectedHostname == null ||
+    final sameHost =
+        expectedHostname == null ||
         expectedHostname.trim().isEmpty ||
         record.name.trim().toLowerCase() ==
             expectedHostname.trim().toLowerCase();
@@ -1086,7 +1114,8 @@ class CloudflareApiService {
         'ttl': ttl,
       },
     );
-    final createdId = (res['result'] as Map<String, dynamic>?)?['id'] as String?;
+    final createdId =
+        (res['result'] as Map<String, dynamic>?)?['id'] as String?;
     return createdId ?? '';
   }
 
@@ -1113,7 +1142,8 @@ class CloudflareApiService {
         'ttl': ttl,
       },
     );
-    final updatedId = (res['result'] as Map<String, dynamic>?)?['id'] as String?;
+    final updatedId =
+        (res['result'] as Map<String, dynamic>?)?['id'] as String?;
     return updatedId ?? recordId;
   }
 
@@ -1231,6 +1261,6 @@ class CloudflareApiService {
   }
 
   void close() {
-    _client.close();
+    _requests.close();
   }
 }

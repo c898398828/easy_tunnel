@@ -24,11 +24,12 @@ function New-Fixture {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
         [switch]$InvalidInstaller,
-        [switch]$NoDependencies
+        [switch]$NoDependencies,
+        [string]$Version = '1.2.0'
     )
     $root = Join-Path $testRoot $Name
     $null = [IO.Directory]::CreateDirectory($root)
-    $installer = Join-Path $root 'EasyTunnel-Setup-v1.2.0.exe'
+    $installer = Join-Path $root "EasyTunnel-Setup-v$Version.exe"
     if ($InvalidInstaller) {
         [IO.File]::WriteAllText($installer, 'not a portable executable')
     }
@@ -44,6 +45,7 @@ function New-Fixture {
         New-PeFile (Join-Path $dependencies 'ngrok.exe')
     }
     return [pscustomobject]@{
+        Version = $Version
         Root = $root
         Installer = $installer
         Changelog = $changelog
@@ -61,7 +63,7 @@ function Invoke-Publish {
         '-NoProfile',
         '-ExecutionPolicy', 'Bypass',
         '-File', $publishScript,
-        '-Version', '1.2.0',
+        '-Version', $Fixture.Version,
         '-InstallerPath', $Fixture.Installer,
         '-ChangelogPath', $Fixture.Changelog,
         '-DependencyDirectory', $Fixture.Dependencies,
@@ -113,8 +115,8 @@ try {
         Assert-True (Test-Path -LiteralPath $latestPath -PathType Leaf) 'latest.json was not generated'
         Assert-True (Test-Path -LiteralPath $indexPath -PathType Leaf) 'index.html was not generated'
         Assert-True (Test-Path -LiteralPath (Join-Path $fixture.Output 'releases\v1.2.0\EasyTunnel-Setup-v1.2.0.exe') -PathType Leaf) 'staged installer is missing'
-        Assert-True (Test-Path -LiteralPath (Join-Path $fixture.Output 'bin\cloudflared.exe') -PathType Leaf) 'staged cloudflared is missing'
-        Assert-True (Test-Path -LiteralPath (Join-Path $fixture.Output 'bin\ngrok.exe') -PathType Leaf) 'staged ngrok is missing'
+        Assert-True (Test-Path -LiteralPath (Join-Path $fixture.Output 'releases\v1.2.0\bin\cloudflared.exe') -PathType Leaf) 'staged cloudflared is missing'
+        Assert-True (Test-Path -LiteralPath (Join-Path $fixture.Output 'releases\v1.2.0\bin\ngrok.exe') -PathType Leaf) 'staged ngrok is missing'
 
         $raw = [IO.File]::ReadAllText($latestPath)
         Assert-True ($raw -match '"mirrors"\s*:\s*\[') 'mirrors must be a JSON array'
@@ -126,8 +128,8 @@ try {
         Assert-True ($download.size -eq 2048) 'manifest size mismatch'
         Assert-True ($download.sha256 -eq $expectedHash) 'manifest hash mismatch'
         Assert-True ($download.url -eq 'https://updates.example.test/releases/v1.2.0/EasyTunnel-Setup-v1.2.0.exe') 'manifest download URL mismatch'
-        Assert-True ($manifest.dependencies.cloudflared.url -eq 'https://updates.example.test/bin/cloudflared.exe') 'cloudflared mirror URL mismatch'
-        Assert-True ($manifest.dependencies.ngrok.url -eq 'https://updates.example.test/bin/ngrok.exe') 'ngrok mirror URL mismatch'
+        Assert-True ($manifest.dependencies.cloudflared.url -eq 'https://updates.example.test/releases/v1.2.0/bin/cloudflared.exe') 'cloudflared mirror URL mismatch'
+        Assert-True ($manifest.dependencies.ngrok.url -eq 'https://updates.example.test/releases/v1.2.0/bin/ngrok.exe') 'ngrok mirror URL mismatch'
         Assert-True ($manifest.mirrors -contains 'https://github.com/c898398828/easy_tunnel/releases/download/v1.2.0/EasyTunnel-Setup-v1.2.0.exe') 'GitHub fallback URL missing'
 
         $html = [IO.File]::ReadAllText($indexPath)
@@ -135,18 +137,18 @@ try {
         Assert-True ($html.Contains($stableLabel)) 'stable channel label missing'
         Assert-True ($html.Contains($expectedHash)) 'installer hash missing from page'
         Assert-True ($html.Contains('https://updates.example.test/releases/v1.2.0/EasyTunnel-Setup-v1.2.0.exe')) 'installer URL missing from page'
-        Assert-True ($html.Contains('https://updates.example.test/bin/cloudflared.exe')) 'cloudflared URL missing from page'
+        Assert-True ($html.Contains('https://updates.example.test/releases/v1.2.0/bin/cloudflared.exe')) 'cloudflared URL missing from page'
         Assert-True ($html.Contains('https://github.com/c898398828/easy_tunnel/releases/download/v1.2.0/EasyTunnel-Setup-v1.2.0.exe')) 'GitHub fallback missing from page'
         Assert-True ($html -notmatch '__[A-Z0-9_]+__') 'unresolved template token remains'
     }
 
     Invoke-TestCase 'rc channel is shown as candidate release' {
-        $fixture = New-Fixture 'RC channel'
+        $fixture = New-Fixture 'RC channel' -Version '1.2.1-rc.1'
         $result = Invoke-Publish $fixture -ExtraArguments @('-Channel', 'rc')
         Assert-True ($result.ExitCode -eq 0) "RC dry run failed: $($result.Output)"
-        $manifest = [IO.File]::ReadAllText((Join-Path $fixture.Output 'latest.json')) | ConvertFrom-Json
+        $manifest = [IO.File]::ReadAllText((Join-Path $fixture.Output 'channels\rc\latest.json')) | ConvertFrom-Json
         Assert-True ($manifest.channel -eq 'rc') 'RC channel missing from manifest'
-        $html = [IO.File]::ReadAllText((Join-Path $fixture.Output 'index.html'))
+        $html = [IO.File]::ReadAllText((Join-Path $fixture.Output 'channels\rc\index.html'))
         $candidateLabel = ([string][char]0x5019) + ([string][char]0x9009) + ([string][char]0x7248)
         Assert-True ($html.Contains($candidateLabel)) 'candidate label missing from page'
     }

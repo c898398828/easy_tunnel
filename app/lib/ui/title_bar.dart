@@ -1,15 +1,20 @@
 // window_manager 0.7.0 moved the 0.5.x-compatible API to legacy.dart.
 // ignore_for_file: deprecated_member_use
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 import 'package:window_manager/legacy.dart';
 
+import '../providers/tunnel_provider.dart';
+import '../services/update_service.dart';
 import '../theme.dart';
+import 'widgets/update_dialog.dart';
 
 class TitleBar extends StatelessWidget {
   const TitleBar({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final provider = context.watch<TunnelProvider>();
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onPanStart: (_) => windowManager.startDragging(),
@@ -48,13 +53,9 @@ class TitleBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 6),
-            const Text(
-              'v1.2.0',
-              style: TextStyle(
-                fontSize: 10,
-                fontFamily: 'Consolas',
-                color: AppColors.textMuted,
-              ),
+            _TitleVersionPill(
+              provider: provider,
+              onTap: () => showUpdateDialog(context),
             ),
             const Spacer(),
             _WindowButton(
@@ -78,6 +79,103 @@ class TitleBar extends StatelessWidget {
               onTap: () => windowManager.close(),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TitleVersionPill extends StatefulWidget {
+  final TunnelProvider provider;
+  final VoidCallback onTap;
+
+  const _TitleVersionPill({
+    required this.provider,
+    required this.onTap,
+  });
+
+  @override
+  State<_TitleVersionPill> createState() => _TitleVersionPillState();
+}
+
+class _TitleVersionPillState extends State<_TitleVersionPill> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = widget.provider;
+    final hasUpdate = provider.hasUpdateAvailable;
+    final checking = provider.isCheckingUpdate;
+    final result = provider.updateResult;
+
+    final text = hasUpdate && result != null
+        ? '${UpdateService.appVersionDisplay} → ${result.latestVersionDisplay}'
+        : UpdateService.appVersionDisplay;
+
+    return Tooltip(
+      message: hasUpdate
+          ? '发现新版本 ${result?.latestVersionDisplay ?? ''}，点击查看'
+          : '当前版本 ${UpdateService.appVersionDisplay}，点击检查更新',
+      waitDuration: const Duration(milliseconds: 450),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          behavior: HitTestBehavior.opaque,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: hasUpdate
+                  ? AppColors.blue.withValues(alpha: _hover ? 0.26 : 0.16)
+                  : (_hover ? const Color(0xFF262626) : Colors.transparent),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: hasUpdate
+                    ? AppColors.blue.withValues(alpha: 0.5)
+                    : (_hover ? AppColors.borderLight : Colors.transparent),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (checking) ...[
+                  const SizedBox(
+                    width: 8,
+                    height: 8,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.2,
+                      color: AppColors.sky,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ] else if (hasUpdate) ...[
+                  Container(
+                    width: 5,
+                    height: 5,
+                    decoration: const BoxDecoration(
+                      color: AppColors.blueLight,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontFamily: 'Consolas',
+                    fontWeight: hasUpdate ? FontWeight.w600 : FontWeight.w400,
+                    color: hasUpdate
+                        ? AppColors.blueLight
+                        : (_hover ? Colors.white : AppColors.textMuted),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

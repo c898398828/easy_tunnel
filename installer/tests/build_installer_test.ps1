@@ -24,22 +24,24 @@ function New-BuildFixture {
         [int]$FlutterExitCode = 0,
         [switch]$MissingSnapshot,
         [switch]$MissingAssets,
-        [AllowEmptyString()][string]$Snapshot = 'assembled-snapshot'
+        [AllowEmptyString()][string]$Snapshot = 'release-snapshot'
     )
     $root = Join-Path $testRoot $Name
     $installer = Join-Path $root 'installer'
     $release = Join-Path $root 'app\build\windows\x64\runner\Release'
     $toolsDirectory = Join-Path $root 'mock-tools'
-    $setup = Join-Path $root 'dist\EasyTunnel-Setup-v1.2.0.exe'
+    $setup = Join-Path $root 'dist\EasyTunnel-Setup-v1.2.1-rc.1.exe'
     $null = [IO.Directory]::CreateDirectory($installer)
     Copy-Item -LiteralPath $builderScript -Destination (Join-Path $installer 'build_installer.ps1')
+    Copy-Item -LiteralPath (Join-Path $installerDirectory 'InstallTransaction.cs') -Destination (Join-Path $installer 'InstallTransaction.cs')
     Write-TestFile (Join-Path $installer 'Setup.cs') 'public static class Program { public static void Main() {} }'
     Write-TestFile (Join-Path $installer 'Uninstall.ps1') 'Write-Output "fixture"'
-    Write-TestFile (Join-Path $release 'easy_tunnel.exe')
+    Write-TestFile (Join-Path $root 'app\pubspec.yaml') ('version: 1.2.1-rc.1+5' + [Environment]::NewLine)
     Write-TestFile (Join-Path $release 'flutter_windows.dll')
+    Copy-Item -LiteralPath (Join-Path $testRoot 'runner-fixture.exe') -Destination (Join-Path $release 'easy_tunnel.exe')
     Write-TestFile (Join-Path $release 'data\icudtl.dat')
-    Write-TestFile (Join-Path $release 'data\app.so') 'release-snapshot'
-    Write-TestFile (Join-Path $release 'data\flutter_assets\asset.txt') 'release-asset'
+    if (-not $MissingSnapshot) { Write-TestFile (Join-Path $release 'data\app.so') $Snapshot }
+    if (-not $MissingAssets) { Write-TestFile (Join-Path $release 'data\flutter_assets\asset.txt') 'release-asset' }
     Write-TestFile (Join-Path $release 'data\config.json') 'private-token'
     Write-TestFile (Join-Path $release 'data\device.json') 'private-device'
     Write-TestFile $setup 'old-installer'
@@ -65,13 +67,13 @@ function New-BuildFixture {
 }
 
 function Invoke-BuildFixture {
-    param($Fixture)
+    param($Fixture, [string[]]$ExtraArguments = @())
     $originalPath = $env:PATH
     $originalErrorAction = $ErrorActionPreference
     try {
         $env:PATH = $Fixture.Tools + [IO.Path]::PathSeparator + $originalPath
         $ErrorActionPreference = 'Continue'
-        $output = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $Fixture.Builder 2>&1)
+        $output = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $Fixture.Builder $ExtraArguments 2>&1)
         $exitCode = $LASTEXITCODE
     }
     finally {
@@ -101,13 +103,18 @@ Assert-True ($testRoot.StartsWith($temporaryRoot + [IO.Path]::DirectorySeparator
 $null = [IO.Directory]::CreateDirectory($testRoot)
 
 try {
-    Invoke-TestCase 'failed Flutter assemble preserves old installer and release bundle' {
+    $runnerSource = Join-Path $testRoot 'Runner.cs'
+    Write-TestFile $runnerSource 'using System.Reflection; [assembly: AssemblyFileVersion("1.2.1.5")] public static class Runner { public static void Main() {} }'
+    $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    & $compiler /nologo /target:exe ("/out:" + (Join-Path $testRoot 'runner-fixture.exe')) $runnerSource
+    Assert-True ($LASTEXITCODE -eq 0) 'Fixture runner compilation failed'
+
+    Invoke-TestCase 'single release bundle is packaged without invoking Flutter' {
         $fixture = New-BuildFixture 'Failed assemble & stale output' -FlutterExitCode 37
         $result = Invoke-BuildFixture $fixture
-        Assert-True ($result.ExitCode -ne 0) "Failed Flutter assemble reported success: $($result.Output)"
-        Assert-True ($result.Output.Contains('exit code 37')) "Flutter failure reason was lost: $($result.Output)"
-        Assert-True ([IO.File]::ReadAllText($fixture.Setup) -eq 'old-installer') 'Failed assemble replaced the existing installer'
-        Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Failed assemble copied a stale snapshot'
+        Assert-True ($result.ExitCode -eq 0) "Valid Release bundle failed: $($result.Output)"
+        Assert-True (-not $result.Output.Contains('mock Flutter assemble')) 'Builder invoked a second Flutter assemble'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Builder changed the Release snapshot'
     }
 
     Invoke-TestCase 'successful command without snapshot is rejected' {
@@ -117,11 +124,11 @@ try {
         Assert-True ([IO.File]::ReadAllText($fixture.Setup) -eq 'old-installer') 'Missing snapshot replaced the installer'
     }
 
-    Invoke-TestCase 'empty assembled snapshot is rejected' {
+    Invoke-TestCase 'empty release snapshot is rejected' {
         $fixture = New-BuildFixture 'Empty snapshot' -Snapshot ''
         $result = Invoke-BuildFixture $fixture
         Assert-True ($result.ExitCode -ne 0) "Empty snapshot was packaged: $($result.Output)"
-        Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Empty snapshot replaced the release snapshot'
+        Assert-True ([IO.File]::ReadAllText($fixture.Setup) -eq 'old-installer') 'Empty snapshot replaced the existing installer'
     }
 
     Invoke-TestCase 'missing assembled assets is rejected before release synchronization' {
@@ -133,18 +140,18 @@ try {
 
     Invoke-TestCase 'empty assembled assets cannot reuse old release resources' {
         $fixture = New-BuildFixture 'Empty assets' -MissingAssets
-        $null = [IO.Directory]::CreateDirectory((Join-Path $fixture.Root 'app\build\flutter_assets\empty'))
+        $null = [IO.Directory]::CreateDirectory((Join-Path $fixture.Release 'data\flutter_assets\empty'))
         $result = Invoke-BuildFixture $fixture
         Assert-True ($result.ExitCode -ne 0) "Empty assets were accepted: $($result.Output)"
         Assert-True ([IO.File]::ReadAllText($fixture.Setup) -eq 'old-installer') 'Empty assets replaced the previous installer'
         Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Empty assets replaced the previous snapshot'
     }
 
-    Invoke-TestCase 'installer contains exactly the currently assembled Flutter assets' {
+    Invoke-TestCase 'installer contains exactly the Release input assets' {
         $fixture = New-BuildFixture 'Deleted release asset'
-        Write-TestFile (Join-Path $fixture.Release 'data\flutter_assets\removed.txt') 'deleted'
-        Write-TestFile (Join-Path $fixture.Release 'data\flutter_assets\nested\obsolete.bin') 'deleted'
-        Write-TestFile (Join-Path $fixture.Root 'app\build\flutter_assets\nested\current.bin') 'current'
+        Write-TestFile (Join-Path $fixture.Root 'app\build\flutter_assets\removed.txt') 'deleted'
+        Write-TestFile (Join-Path $fixture.Root 'app\build\flutter_assets\nested\obsolete.bin') 'deleted'
+        Write-TestFile (Join-Path $fixture.Release 'data\flutter_assets\nested\current.bin') 'current'
         $result = Invoke-BuildFixture $fixture
         Assert-True ($result.ExitCode -eq 0) "Valid fresh assets failed: $($result.Output)"
         $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($fixture.Setup))
@@ -156,7 +163,7 @@ try {
             Assert-True (($assets -join ',') -eq 'data/flutter_assets/asset.txt,data/flutter_assets/nested/current.bin') "Unexpected asset set: $($assets -join ', ')"
             $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq 'data/flutter_assets/asset.txt' }
             $reader = New-Object IO.StreamReader($entry.Open())
-            try { Assert-True ($reader.ReadToEnd() -eq 'assembled-asset') 'Packaged asset content is stale' }
+            try { Assert-True ($reader.ReadToEnd() -eq 'release-asset') 'Packaged asset content is stale' }
             finally { $reader.Dispose() }
         }
         finally {
@@ -165,12 +172,12 @@ try {
         }
     }
 
-    Invoke-TestCase 'cached successful assemble is packaged without private runtime state' {
+    Invoke-TestCase 'Release bundle is packaged without private runtime state' {
         $fixture = New-BuildFixture 'Cached successful assemble'
         $result = Invoke-BuildFixture $fixture
         Assert-True ($result.ExitCode -eq 0) "Successful assemble failed: $($result.Output)"
-        Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'assembled-snapshot') 'Snapshot was not synchronized'
-        Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\flutter_assets\asset.txt')) -eq 'assembled-asset') 'Assets were not synchronized'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Snapshot source was changed'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\flutter_assets\asset.txt')) -eq 'release-asset') 'Asset source was changed'
         $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($fixture.Setup))
         $stream = $assembly.GetManifestResourceStream('app_package.zip')
         Assert-True ($null -ne $stream) 'Installer archive is missing'
@@ -184,7 +191,7 @@ try {
             $snapshotEntry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq 'data/app.so' }
             $reader = New-Object IO.StreamReader($snapshotEntry.Open())
             try {
-                Assert-True ($reader.ReadToEnd() -eq 'assembled-snapshot') 'Packaged snapshot is stale'
+                Assert-True ($reader.ReadToEnd() -eq 'release-snapshot') 'Packaged snapshot is stale'
             }
             finally { $reader.Dispose() }
         }
@@ -192,6 +199,28 @@ try {
             $archive.Dispose()
             $stream.Dispose()
         }
+    }
+
+    Invoke-TestCase 'version disagreement preserves the previous installer' {
+        $fixture = New-BuildFixture 'Version mismatch'
+        $result = Invoke-BuildFixture $fixture -ExtraArguments @('-Version','1.2.2-rc.1')
+        Assert-True ($result.ExitCode -ne 0) 'Version disagreement was accepted'
+        Assert-True ([IO.File]::ReadAllText($fixture.Setup) -eq 'old-installer') 'Version disagreement replaced installer'
+    }
+    Invoke-TestCase 'compiler failure preserves the previous installer' {
+        $fixture = New-BuildFixture 'Compiler failure'
+        Write-TestFile (Join-Path $fixture.Root 'installer\Setup.cs') 'invalid C# source'
+        $result = Invoke-BuildFixture $fixture
+        Assert-True ($result.ExitCode -ne 0) 'Compiler failure was accepted'
+        Assert-True ([IO.File]::ReadAllText($fixture.Setup) -eq 'old-installer') 'Compiler failure replaced installer'
+    }
+    Invoke-TestCase 'explicit output directory preserves default outputs' {
+        $fixture = New-BuildFixture 'Explicit output'
+        $output = Join-Path $fixture.Root 'candidate output'
+        $result = Invoke-BuildFixture $fixture -ExtraArguments @('-ReleaseDirectory',$fixture.Release,'-OutputDirectory',$output)
+        Assert-True ($result.ExitCode -eq 0) $result.Output
+        Assert-True ([IO.File]::Exists((Join-Path $output 'EasyTunnel-Setup-v1.2.1-rc.1.exe'))) 'Explicit output is missing'
+        Assert-True ([IO.File]::ReadAllText($fixture.Setup) -eq 'old-installer') 'Explicit output changed default output'
     }
 
     Assert-True ($script:failed -eq 0) "Installer build regressions: $script:passed passed, $script:failed failed"

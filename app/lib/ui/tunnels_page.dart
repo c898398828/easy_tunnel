@@ -66,6 +66,37 @@ class TunnelsPage extends StatelessWidget {
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 6),
+                            Tooltip(
+                              message: '当前检测到的 Docker 容器数量',
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF1E232E),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                      color: const Color(0xFF2C3442)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.dns_outlined,
+                                        size: 11, color: AppColors.sky),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Docker ${provider.dockerContainers.length}',
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontFamily: 'Consolas',
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textSub,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 3),

@@ -8,6 +8,9 @@ import 'package:uuid/uuid.dart';
 import '../models/tunnel_model.dart';
 import 'stored_json.dart';
 import 'usage_history_service.dart';
+import 'safe_errors.dart';
+
+import 'package:crypto/crypto.dart';
 
 void _checkFields<T>(
   Map<String, dynamic> json,
@@ -94,6 +97,13 @@ class PendingCloudCleanup {
       'writtenTunnelConfiguration',
     ], path);
     if (strict) {
+      final cleanupId = json['id'];
+      if (cleanupId is! String || cleanupId.trim().isEmpty) {
+        throw FormatException('$path.id 必须为非空字符串');
+      }
+      if (!['tunnel', 'dns', 'dns_restore'].contains(json['resourceType'])) {
+        throw FormatException('$path.resourceType 无效');
+      }
       final records = json['previousDnsRecords'];
       if (json.containsKey('previousDnsRecords')) {
         if (records is! List) {
@@ -179,6 +189,8 @@ class AppSettings {
   bool detailedLogs;
   bool launchAtStartup;
   bool closeToTray;
+  bool autoCheckUpdates;
+  String updateChannel; // 'stable' | 'rc' | 'beta'
   int metricsPort;
   int inspectIntervalSeconds;
   String? quickCooldownUntilIso;
@@ -196,6 +208,8 @@ class AppSettings {
     this.detailedLogs = true,
     this.launchAtStartup = false,
     this.closeToTray = true,
+    this.autoCheckUpdates = true,
+    this.updateChannel = 'stable',
     this.metricsPort = 20241,
     this.inspectIntervalSeconds = 6,
     this.quickCooldownUntilIso,
@@ -221,8 +235,10 @@ class AppSettings {
       'detailedLogs',
       'launchAtStartup',
       'closeToTray',
+      'autoCheckUpdates',
       'quickQueuePaused',
     ], 'settings');
+    _checkFields<String>(json, ['updateChannel'], 'settings');
     _checkFields<int>(json, [
       'metricsPort',
       'inspectIntervalSeconds',
@@ -243,9 +259,15 @@ class AppSettings {
       throw const FormatException('settings.pendingCloudCleanups 必须为数组');
     }
     if (rawCleanups is List) {
+      final cleanupIds = <String>{};
       for (var index = 0; index < rawCleanups.length; index++) {
         final item = rawCleanups[index];
         if (item is Map<String, dynamic>) {
+          if (strict && !cleanupIds.add((item['id'] as String?) ?? '')) {
+            throw FormatException(
+              'settings.pendingCloudCleanups[$index].id 重复',
+            );
+          }
           cleanups.add(
             PendingCloudCleanup.fromJson(
               item,
@@ -259,6 +281,12 @@ class AppSettings {
       }
     }
 
+    final rawUpdateChannel = (json['updateChannel'] as String?) ?? 'stable';
+    final updateChannel =
+        const ['stable', 'rc', 'beta'].contains(rawUpdateChannel)
+        ? rawUpdateChannel
+        : 'stable';
+
     return AppSettings(
       cloudflareAuthMode: inferredMode,
       cloudflareToken: cfToken,
@@ -269,6 +297,8 @@ class AppSettings {
       detailedLogs: (json['detailedLogs'] as bool?) ?? true,
       launchAtStartup: (json['launchAtStartup'] as bool?) ?? false,
       closeToTray: (json['closeToTray'] as bool?) ?? true,
+      autoCheckUpdates: (json['autoCheckUpdates'] as bool?) ?? true,
+      updateChannel: updateChannel,
       metricsPort: (json['metricsPort'] as int?) ?? 20241,
       inspectIntervalSeconds: (json['inspectIntervalSeconds'] as int?) ?? 6,
       quickCooldownUntilIso: json['quickCooldownUntilIso'] as String?,
@@ -279,26 +309,28 @@ class AppSettings {
   }
 
   Map<String, dynamic> toJson() => {
-        'cloudflareAuthMode': cloudflareAuthMode,
-        'cloudflareToken': cloudflareToken,
-        'cloudflareApiToken': cloudflareApiToken,
-        'cloudflareAccountId': cloudflareAccountId,
-        'cloudflareTunnelId': cloudflareTunnelId,
-        'ngrokToken': ngrokToken,
-        'detailedLogs': detailedLogs,
-        'launchAtStartup': launchAtStartup,
-        'closeToTray': closeToTray,
-        'metricsPort': metricsPort,
-        'inspectIntervalSeconds': inspectIntervalSeconds,
-        if (quickCooldownUntilIso != null && quickCooldownUntilIso!.isNotEmpty)
-          'quickCooldownUntilIso': quickCooldownUntilIso,
-        if (quickRateLimitStreak > 0)
-          'quickRateLimitStreak': quickRateLimitStreak,
-        if (quickQueuePaused) 'quickQueuePaused': quickQueuePaused,
-        if (pendingCloudCleanups.isNotEmpty)
-          'pendingCloudCleanups':
-              pendingCloudCleanups.map((c) => c.toJson()).toList(),
-      };
+    'cloudflareAuthMode': cloudflareAuthMode,
+    'cloudflareToken': cloudflareToken,
+    'cloudflareApiToken': cloudflareApiToken,
+    'cloudflareAccountId': cloudflareAccountId,
+    'cloudflareTunnelId': cloudflareTunnelId,
+    'ngrokToken': ngrokToken,
+    'detailedLogs': detailedLogs,
+    'launchAtStartup': launchAtStartup,
+    'closeToTray': closeToTray,
+    'autoCheckUpdates': autoCheckUpdates,
+    'updateChannel': updateChannel,
+    'metricsPort': metricsPort,
+    'inspectIntervalSeconds': inspectIntervalSeconds,
+    if (quickCooldownUntilIso != null && quickCooldownUntilIso!.isNotEmpty)
+      'quickCooldownUntilIso': quickCooldownUntilIso,
+    if (quickRateLimitStreak > 0) 'quickRateLimitStreak': quickRateLimitStreak,
+    if (quickQueuePaused) 'quickQueuePaused': quickQueuePaused,
+    if (pendingCloudCleanups.isNotEmpty)
+      'pendingCloudCleanups': pendingCloudCleanups
+          .map((c) => c.toJson())
+          .toList(),
+  };
 }
 
 class AppConfig {
@@ -322,6 +354,7 @@ class AppConfig {
     }
 
     final tunnels = <TunnelModel>[];
+    final tunnelIds = <String>{};
     for (var index = 0; index < rawTunnels.length; index++) {
       final entry = rawTunnels[index];
       try {
@@ -342,6 +375,10 @@ class AppConfig {
             required: true,
           );
           _readCleanupPort(entry['targetPort'], 'tunnels[$index].targetPort');
+          final tunnelId = entry['id'] as String;
+          if (tunnelId.trim().isEmpty || !tunnelIds.add(tunnelId)) {
+            throw FormatException('tunnels[$index].id 为空或重复');
+          }
           _checkFields<String>(entry, [
             'dockerContainerName',
             'provider',
@@ -397,9 +434,7 @@ class _InstallationData {
     p.join(shared.path, 'installations', id),
   );
   late final File location = File(p.join(fallback.path, 'active-data'));
-  late final String? recorded = location.existsSync()
-      ? location.readAsStringSync().trim()
-      : null;
+  late final String? recorded = _readLocation();
   late final Directory? previous = _previousBase();
 
   _InstallationData(String executablePath, String appDataPath)
@@ -411,6 +446,21 @@ class _InstallationData {
 
   File configIn(Directory base) =>
       File(p.join(base.path, 'data', 'config.json'));
+
+  String? _readLocation() {
+    final String value;
+    try {
+      value = location.readAsStringSync().trim();
+    } on PathNotFoundException {
+      return null;
+    } on FormatException {
+      throw FileSystemException('数据目录标记编码错误，请修复后重试', location.path);
+    }
+    if (!['portable', 'appdata'].contains(value)) {
+      throw FileSystemException('数据目录标记无效，请修复后重试', location.path);
+    }
+    return value;
+  }
 
   Directory? _previousBase() {
     if (recorded == 'appdata') return fallback;
@@ -497,7 +547,6 @@ class _DataMigration {
     p.join(installation.fallback.path, 'data-migration'),
   );
   late final File journal = File(p.join(directory.path, 'state.json'));
-
   _DataMigration(this.installation);
 
   Map<String, File> _targets(String base) {
@@ -506,81 +555,237 @@ class _DataMigration {
         : installation.portable;
     final config = installation.configIn(destination);
     return {
-      'config': config,
       'history': File(p.join(config.parent.path, 'usage_history.json')),
+      'config': config,
       'location': installation.location,
     };
   }
 
+  File _snapshot(String key, String suffix) =>
+      File(p.join(directory.path, '$key.$suffix'));
+  String _hash(List<int> bytes) => sha256.convert(bytes).toString();
+  Never _invalid(String reason) =>
+      throw FileSystemException('$reason，恢复材料已保留', journal.path);
+
+  Future<void> _writeState(Map<String, dynamic> state) async {
+    final pending = File(p.join(directory.path, 'state.next.json'));
+    await pending.writeAsBytes(utf8.encode(jsonEncode(state)), flush: true);
+    await pending.rename(journal.path);
+  }
+
+  void _validate(Map<String, dynamic> state) {
+    if (!['portable', 'appdata'].contains(state['base']) ||
+        state['committed'] is! bool ||
+        state['files'] is! Map<String, dynamic> ||
+        state['metadata'] is! Map<String, dynamic>) {
+      _invalid('数据迁移记录格式错误');
+    }
+    final files = state['files'] as Map<String, dynamic>;
+    if (!files.containsKey('location') ||
+        files.keys.any(
+          (key) => !_targets(state['base'] as String).containsKey(key),
+        ) ||
+        files.values.any((value) => value is! bool)) {
+      _invalid('数据迁移文件范围无效');
+    }
+    if (state['version'] == 2) {
+      if (state['id'] is! String ||
+          !RegExp(r'^[0-9a-f-]{36}$').hasMatch(state['id'] as String) ||
+          ![
+            'preparing',
+            'prepared',
+            'committed',
+            'rolled_back',
+          ].contains(state['phase']) ||
+          (state['committed'] == true) != (state['phase'] == 'committed')) {
+        _invalid('数据迁移阶段或身份无效');
+      }
+      final metadata = state['metadata'] as Map<String, dynamic>;
+      if (metadata.length != files.length) _invalid('数据迁移元数据不完整');
+      for (final entry in files.entries) {
+        final info = metadata[entry.key];
+        if (info is! Map<String, dynamic> ||
+            !info.containsKey('sha256') ||
+            !info.containsKey('newSha256') ||
+            !info.containsKey('modified') ||
+            info['length'] is! int ||
+            (info['length'] as int) < 0 ||
+            ((entry.value as bool) &&
+                (info['modified'] is! int || !_validHash(info['sha256']))) ||
+            (!(entry.value as bool) &&
+                (info['sha256'] != null || info['length'] != 0)) ||
+            (info['newSha256'] != null && !_validHash(info['newSha256']))) {
+          _invalid('数据迁移摘要或存在标志无效');
+        }
+        if (entry.key == 'location' && info['newSha256'] == null) {
+          _invalid('目录标记缺少新内容摘要');
+        }
+        if (entry.value as bool) _modified(info);
+      }
+    } else if (state['version'] != null && state['version'] != 1) {
+      _invalid('不支持的数据迁移版本');
+    }
+  }
+
+  bool _validHash(dynamic value) =>
+      value is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(value);
+
+  DateTime _modified(Map<String, dynamic> info) {
+    if (info['modified'] is! int) _invalid('数据迁移时间无效');
+    try {
+      return DateTime.fromMicrosecondsSinceEpoch(info['modified'] as int);
+    } on RangeError {
+      _invalid('数据迁移时间超出范围');
+    }
+  }
+
+  Future<void> _validateDirectory(Map<String, dynamic> state) async {
+    final files = state['files'] as Map<String, dynamic>;
+    final allowed = {'state.json', 'state.next.json'};
+    for (final key in files.keys) {
+      allowed.add('$key.old');
+      allowed.add('$key.new');
+    }
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is! File || !allowed.contains(p.basename(entry.path))) {
+        _invalid('数据迁移目录包含未知恢复材料');
+      }
+    }
+  }
+
+  Future<Map<String, List<int>?>> _current(Map<String, dynamic> state) async {
+    final result = <String, List<int>?>{};
+    final targets = _targets(state['base'] as String);
+    final metadata = state['metadata'] as Map<String, dynamic>;
+    for (final key in (state['files'] as Map).keys.cast<String>()) {
+      final current = await _readOptionalBytes(targets[key]!);
+      final digest = current == null ? null : _hash(current);
+      final info = metadata[key] as Map<String, dynamic>;
+      final expected = state['phase'] == 'committed'
+          ? [info['newSha256']]
+          : state['phase'] == 'prepared'
+          ? [info['sha256'], info['newSha256']]
+          : [info['sha256']];
+      if (!expected.contains(digest)) _invalid('目标文件已被外部修改');
+      result[key] = current;
+    }
+    return result;
+  }
+
+  Future<void> _finish(Map<String, dynamic> state) async {
+    await _validateDirectory(state);
+    if (state['version'] == 2) await _current(state);
+    await for (final entry in directory.list(followLinks: false)) {
+      if (!p.equals(entry.path, journal.path)) await entry.delete();
+    }
+    await journal.delete();
+    await directory.delete();
+  }
+
+  Future<void> _recoverLegacy(Map<String, dynamic> state) async {
+    final files = state['files'] as Map<String, dynamic>;
+    final metadata = state['metadata'] as Map<String, dynamic>;
+    final targets = _targets(state['base'] as String);
+    await _validateDirectory(state);
+    for (final entry in files.entries) {
+      final current = await _readOptionalBytes(targets[entry.key]!);
+      final snapshot = state['committed'] as bool
+          ? await _readOptionalBytes(_snapshot(entry.key, 'new'))
+          : entry.value as bool
+          ? await _readOptionalBytes(_snapshot(entry.key, 'old'))
+          : null;
+      if ((entry.value as bool) && state['committed'] != true) {
+        final info = metadata[entry.key];
+        if (info is! Map<String, dynamic> ||
+            snapshot == null ||
+            snapshot.length != info['length']) {
+          _invalid('旧版恢复原件不完整，需要人工核对');
+        }
+        _modified(info);
+      }
+      if ((state['committed'] == true && snapshot == null) ||
+          (snapshot == null
+              ? current != null
+              : current == null || _hash(snapshot) != _hash(current))) {
+        _invalid('旧版迁移日志缺少可确认的摘要，需要人工核对');
+      }
+    }
+    await _finish(state);
+  }
+
   Future<void> recover() async {
     final bytes = await _readOptionalBytes(journal);
-    if (bytes != null) {
-      final dynamic state;
-      try {
-        state = jsonDecode(utf8.decode(bytes));
-      } on FormatException {
-        throw FileSystemException('无法读取数据迁移记录，请保留恢复副本后重试', journal.path);
+    if (bytes == null) {
+      if (await directory.exists()) {
+        if (!await directory.list().isEmpty) _invalid('迁移记录缺失，需要人工核对');
+        await directory.delete();
       }
-      if (state is! Map<String, dynamic> ||
-          !['portable', 'appdata'].contains(state['base']) ||
-          state['committed'] is! bool ||
-          state['files'] is! Map<String, dynamic> ||
-          state['metadata'] is! Map<String, dynamic>) {
-        throw FileSystemException('数据迁移记录格式错误，请保留恢复副本后重试', journal.path);
-      }
-      final targets = _targets(state['base'] as String);
-      final files = state['files'] as Map<String, dynamic>;
-      final metadata = state['metadata'] as Map<String, dynamic>;
-      if (!files.containsKey('location') ||
-          files.keys.any((key) => !targets.containsKey(key)) ||
-          files.values.any((value) => value is! bool)) {
-        throw FileSystemException('数据迁移记录包含未知文件，请保留恢复副本后重试', journal.path);
-      }
-      if (!(state['committed'] as bool)) {
-        // Validate every recovery copy before restoring any destination.
-        final originals = <String, (List<int>?, DateTime?)>{};
-        for (final key in ['history', 'config', 'location']) {
-          if (!files.containsKey(key)) continue;
-          if (files[key] as bool) {
-            final info = metadata[key];
-            if (info is! Map<String, dynamic> ||
-                info['length'] is! int ||
-                info['modified'] is! int) {
-              throw FileSystemException('数据迁移原件记录不完整，请保留恢复副本后重试', journal.path);
-            }
-            final original = await File(p.join(directory.path, '$key.old'))
-                .readAsBytes();
-            if (original.length != info['length']) {
-              throw FileSystemException('数据迁移原件大小不符，请保留恢复副本后重试', journal.path);
-            }
-            final DateTime modified;
-            try {
-              modified = DateTime.fromMicrosecondsSinceEpoch(
-                info['modified'] as int,
-              );
-            } on RangeError {
-              throw FileSystemException('数据迁移原件时间无效，请保留恢复副本后重试', journal.path);
-            }
-            originals[key] = (original, modified);
-          } else {
-            originals[key] = (null, null);
-          }
-        }
-        for (final entry in originals.entries) {
-          final target = targets[entry.key]!;
-          final (original, modified) = entry.value;
-          if (original == null) {
-            await _deleteFileIfPresent(target);
-          } else {
-            await _replaceFile(target, original);
-            await target.setLastModified(modified!);
-          }
-        }
-      }
-      // Retire the recovery record before deleting snapshots so cleanup can resume.
-      await journal.delete();
+      return;
     }
-    if (await directory.exists()) await directory.delete(recursive: true);
+    final Map<String, dynamic> state;
+    try {
+      state = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+    } on FormatException {
+      _invalid('数据迁移记录编码或语法错误');
+    } on TypeError {
+      _invalid('数据迁移记录结构错误');
+    }
+    _validate(state);
+    if (state['version'] != 2) {
+      await _recoverLegacy(state);
+      return;
+    }
+    await _validateDirectory(state);
+    final current = await _current(state);
+    if (['committed', 'rolled_back'].contains(state['phase'])) {
+      await _finish(state);
+      return;
+    }
+    final files = state['files'] as Map<String, dynamic>;
+    final metadata = state['metadata'] as Map<String, dynamic>;
+    final originals = <String, List<int>?>{};
+    for (final entry in files.entries) {
+      final info = metadata[entry.key] as Map<String, dynamic>;
+      final original = await _readOptionalBytes(_snapshot(entry.key, 'old'));
+      final prepared = await _readOptionalBytes(_snapshot(entry.key, 'new'));
+      if (!(entry.value as bool) && original != null) _invalid('原件存在标志与恢复材料冲突');
+      if (original != null &&
+          (original.length != info['length'] ||
+              _hash(original) != info['sha256'])) {
+        _invalid('恢复原件摘要不符');
+      }
+      if (prepared != null && _hash(prepared) != info['newSha256']) {
+        _invalid('新文件摘要不符');
+      }
+      if (state['phase'] == 'prepared' &&
+          (((entry.value as bool) && original == null) ||
+              (info['newSha256'] != null && prepared == null))) {
+        _invalid('恢复材料不完整');
+      }
+      originals[entry.key] = state['phase'] == 'preparing'
+          ? current[entry.key]
+          : original;
+    }
+    final targets = _targets(state['base'] as String);
+    for (final key in ['history', 'config', 'location']) {
+      if (!files.containsKey(key)) continue;
+      final original = originals[key];
+      final existing = current[key];
+      if (original == null) {
+        if (existing != null) await _deleteFileIfPresent(targets[key]!);
+      } else {
+        if (existing == null || _hash(existing) != _hash(original)) {
+          await _replaceFile(targets[key]!, original);
+        }
+        final modified = _modified(metadata[key] as Map<String, dynamic>);
+        if (!(await targets[key]!.lastModified()).isAtSameMomentAs(modified)) {
+          await targets[key]!.setLastModified(modified);
+        }
+      }
+    }
+    state['phase'] = 'rolled_back';
+    await _writeState(state);
+    await _finish(state);
   }
 
   Future<void> commit(
@@ -589,52 +794,76 @@ class _DataMigration {
   ) async {
     final name = base == installation.fallback ? 'appdata' : 'portable';
     final targets = _targets(name);
-    final existed = <String, bool>{};
-    final metadata = <String, Map<String, int>>{};
+    final files = <String, bool>{};
+    final metadata = <String, Map<String, dynamic>>{};
+    final originals = <String, List<int>?>{};
+    for (final entry in replacements.entries) {
+      final original = await _readOptionalBytes(targets[entry.key]!);
+      originals[entry.key] = original;
+      files[entry.key] = original != null;
+      metadata[entry.key] = {
+        'length': original?.length ?? 0,
+        'modified': original == null
+            ? null
+            : (await targets[entry.key]!.lastModified()).microsecondsSinceEpoch,
+        'sha256': original == null ? null : _hash(original),
+        'newSha256': entry.value == null ? null : _hash(entry.value!),
+      };
+    }
+    final state = <String, dynamic>{
+      'version': 2,
+      'id': const Uuid().v4(),
+      'phase': 'preparing',
+      'base': name,
+      'files': files,
+      'metadata': metadata,
+      'committed': false,
+    };
     try {
       await directory.create(recursive: true);
+      await _writeState(state);
       for (final entry in replacements.entries) {
-        final original = await _readOptionalBytes(targets[entry.key]!);
-        existed[entry.key] = original != null;
+        final original = originals[entry.key];
         if (original != null) {
-          metadata[entry.key] = {
-            'length': original.length,
-            'modified': (await targets[entry.key]!.lastModified())
-                .microsecondsSinceEpoch,
-          };
-          await File(p.join(directory.path, '${entry.key}.old'))
-              .writeAsBytes(original, flush: true);
+          await _snapshot(entry.key, 'old').writeAsBytes(original, flush: true);
+          if (_hash(await _snapshot(entry.key, 'old').readAsBytes()) !=
+              metadata[entry.key]!['sha256']) {
+            _invalid('恢复副本写入校验失败');
+          }
         }
         if (entry.value != null) {
-          await File(p.join(directory.path, '${entry.key}.new'))
-              .writeAsBytes(entry.value!, flush: true);
+          await _snapshot(
+            entry.key,
+            'new',
+          ).writeAsBytes(entry.value!, flush: true);
+          if (_hash(await _snapshot(entry.key, 'new').readAsBytes()) !=
+              metadata[entry.key]!['newSha256']) {
+            _invalid('准备文件写入校验失败');
+          }
         }
       }
-      final state = {
-        'base': name,
-        'files': existed,
-        'metadata': metadata,
-        'committed': false,
-      };
-      await _replaceFile(journal, utf8.encode(jsonEncode(state)));
+      state['phase'] = 'prepared';
+      await _writeState(state);
       for (final entry in replacements.entries) {
-        final replacement = entry.value;
-        if (replacement == null) {
+        await _current(state);
+        if (entry.value == null) {
           await _deleteFileIfPresent(targets[entry.key]!);
         } else {
-          final prepared = await File(
-            p.join(directory.path, '${entry.key}.new'),
-          ).readAsBytes();
-          await _replaceFile(targets[entry.key]!, prepared);
+          await _replaceFile(
+            targets[entry.key]!,
+            await _snapshot(entry.key, 'new').readAsBytes(),
+          );
         }
       }
       state['committed'] = true;
-      await _replaceFile(journal, utf8.encode(jsonEncode(state)));
+      state['phase'] = 'committed';
+      await _current(state);
+      await _writeState(state);
     } catch (_) {
       await recover();
       rethrow;
     }
-    await recover();
+    await _finish(state);
   }
 }
 
@@ -750,7 +979,7 @@ class StorageService {
             await (legacyDirectoryProvider ?? getApplicationSupportDirectory)();
         source = File(p.join(support.path, 'config.json'));
       } on Exception {
-        return false;
+        throw FileSystemException('无法查询旧数据目录，请重试', installation.shared.path);
       }
     }
     if (!await source.exists()) return false;
@@ -775,10 +1004,16 @@ class StorageService {
       decode(json);
     } on FormatException catch (error) {
       final backup = await backupStoredJson(source, bytes);
-      throw FileSystemException('$error。原始数据已备份到 ${backup.path}', source.path);
+      throw FileSystemException(
+        '${storageParseReason(error)}。原始数据已备份到 ${backup.path}',
+        source.path,
+      );
     } on TypeError catch (error) {
       final backup = await backupStoredJson(source, bytes);
-      throw FileSystemException('$error。原始数据已备份到 ${backup.path}', source.path);
+      throw FileSystemException(
+        '${storageParseReason(error)}。原始数据已备份到 ${backup.path}',
+        source.path,
+      );
     }
     return bytes;
   }
@@ -845,12 +1080,12 @@ class StorageService {
         final id = data['deviceId'];
         if (id is String && id.trim().isNotEmpty) return id.trim();
       }
+      throw const FormatException('deviceId 无效');
     } on PathNotFoundException {
       return null;
-    } on FormatException {
-      return null;
+    } on FormatException catch (error) {
+      throw FileSystemException(storageParseReason(error), _deviceFile.path);
     }
-    return null;
   }
 
   Future<String> _initializeDeviceId() async {
@@ -890,6 +1125,7 @@ class StorageService {
   void checkRead() => _config.checkRead();
 
   Future<void> save(AppConfig config) {
+    AppConfig.fromJson(config.toJson(), strict: true);
     final snapshot = const JsonEncoder.withIndent('  ')
         .convert(config.toJson());
     return _config.write(() => _replaceFile(file, utf8.encode(snapshot)));

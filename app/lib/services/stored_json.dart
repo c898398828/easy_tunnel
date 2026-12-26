@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import 'safe_errors.dart';
+
 /// 配置和统计共用读写保护。已入队的保存先完成，读取期间及失败后暂停新的保存。
 class StoredJson<T> {
   Future<void> _writes = Future.value();
@@ -60,7 +62,7 @@ class StoredJson<T> {
 
     final backup = await backupStoredJson(file, bytes);
     _writeBlock = FileSystemException(
-      '数据格式错误，请修复原文件后重试。$parseError。原始数据已备份到 ${backup.path}',
+      '${storageParseReason(parseError)}，请修复原文件后重试。原始数据已备份到 ${backup.path}',
       file.path,
     );
     // 兼容直接读取时的默认值。启动及保存必须先通过 checkRead。
@@ -100,7 +102,12 @@ Future<File> _saveBackup(File file, List<int> bytes) async {
     final entryName = p.basename(entry.path);
     final name = Platform.isWindows ? entryName.toLowerCase() : entryName;
     if (!name.startsWith(prefix) || !name.endsWith('.bak')) continue;
-    final previous = await entry.readAsBytes();
+    final List<int> previous;
+    try {
+      previous = await entry.readAsBytes();
+    } on FileSystemException {
+      continue;
+    }
     if (_sameBytes(previous, bytes)) return entry;
   }
   final backup = await baseBackup.exists()

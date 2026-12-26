@@ -1,61 +1,1846 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Easy Tunnel v__VERSION__ 下载</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Easy Tunnel v__VERSION__ · __CHANNEL_LABEL__</title>
+  <meta name="description" content="Easy Tunnel v__VERSION__（__CHANNEL_LABEL__）Windows 内网穿透桌面端下载。双引擎托管 Cloudflare Tunnel 与 ngrok，内置 R2 镜像容灾与 SHA256 校验。" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('et-release-theme') || 'dark';
+        var prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+        var resolved = saved === 'auto' ? (prefersLight ? 'light' : 'dark') : saved;
+        document.documentElement.dataset.theme = resolved === 'light' ? 'light' : 'dark';
+        document.documentElement.dataset.themeMode = saved;
+      } catch (_) {}
+    })();
+  </script>
   <style>
-    :root { color-scheme: dark; --bg: #0d0f12; --card: #16191f; --line: #2c3340; --text: #ededed; --sub: #8a93a5; --muted: #525a6b; --blue: #3b82f6; --green: #10b981; }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at 20% 0%, #172033 0, var(--bg) 46%); color: var(--text); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", sans-serif; }
-    main { width: min(760px, 100%); padding: 38px; border: 1px solid var(--line); border-radius: 18px; background: rgba(22, 25, 31, .96); box-shadow: 0 24px 80px rgba(0, 0, 0, .35); }
-    .brand { color: var(--green); font-size: 12px; font-weight: 700; letter-spacing: .18em; }
-    h1 { margin: 10px 0 4px; font-size: clamp(30px, 6vw, 46px); line-height: 1.15; }
-    h1 span { color: var(--blue); font-size: .56em; font-weight: 600; vertical-align: middle; }
-    .lead { margin: 0 0 26px; color: var(--sub); }
-    .download { display: block; padding: 16px 20px; border-radius: 12px; background: var(--blue); color: #fff; text-align: center; text-decoration: none; font-weight: 700; box-shadow: 0 10px 28px rgba(59, 130, 246, .24); }
-    .download:hover { filter: brightness(1.08); }
-    .meta { display: grid; gap: 10px; margin: 20px 0; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
-    .meta div { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
-    .meta span { color: var(--sub); }
-    .meta strong { font-weight: 600; }
-    .meta .hash { display: block; }
-    .hash code { display: block; margin-top: 6px; color: #b8c7e6; word-break: break-all; font: 12px/1.6 Consolas, monospace; }
-    a { color: #8fb8ff; }
-    .fallback { padding: 12px 14px; border-left: 3px solid var(--green); background: rgba(16, 185, 129, .08); color: var(--sub); }
-    section { margin-top: 26px; padding-top: 22px; border-top: 1px solid var(--line); }
-    h2 { margin: 0 0 10px; font-size: 17px; }
-    .dep-list { margin: 0; padding-left: 20px; }
-    .dep-list li { margin: 6px 0; }
-    .note { margin: 12px 0 0; color: var(--sub); font-size: 13px; }
-    footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; color: var(--muted); font-size: 13px; }
-    @media (max-width: 560px) { main { padding: 26px 20px; } .meta div { display: block; } }
+    /* ==========================================================================
+       Easy Tunnel Release Page · Warm Carbon & Champagne Gold
+       零外部依赖原生 CSS · 支持深/浅双主题 · 实时交互预览
+       ========================================================================== */
+    :root {
+      color-scheme: dark;
+      --bg: #111110;
+      --card: #161615;
+      --well: #121211;
+      --tile: #1d1d1b;
+      --tile-hi: #252522;
+      --ink: #f5f5f3;
+      --ink-2: #989792;
+      --ink-3: #66655f;
+      --gold: #e5ba7d;
+      --gold-soft: rgba(229, 186, 125, 0.12);
+      --gold-line: rgba(229, 186, 125, 0.38);
+      --mint: #2e9e72;
+      --mint-bright: #34d399;
+      --mint-soft: rgba(46, 158, 114, 0.14);
+      --cta: #ffffff;
+      --cta-ink: #111110;
+      --line: rgba(255, 255, 255, 0.08);
+      --line-hi: rgba(255, 255, 255, 0.18);
+      --line-soft: rgba(255, 255, 255, 0.055);
+      --tile-inset: rgba(255, 255, 255, 0.06);
+      --seg-on: rgba(255, 255, 255, 0.12);
+      --shadow-cta: 0 14px 36px -10px rgba(255, 255, 255, 0.24), 0 3px 10px rgba(0, 0, 0, 0.35);
+      --shadow-window: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 46px 120px -26px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(0, 0, 0, 0.6);
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --font-sans: "Inter", "SF Pro Display", "Segoe UI", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
+    }
+    html[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f8f8f6;
+      --card: #ffffff;
+      --well: #f1f0ec;
+      --tile: #e8e7e2;
+      --tile-hi: #deddd7;
+      --ink: #1b1a17;
+      --ink-2: #5d5b55;
+      --ink-3: #88857d;
+      --gold: #a66f20;
+      --gold-soft: rgba(166, 111, 32, 0.11);
+      --gold-line: rgba(166, 111, 32, 0.36);
+      --mint: #1f8a60;
+      --mint-bright: #177a53;
+      --mint-soft: rgba(31, 138, 96, 0.11);
+      --cta: #1b1a17;
+      --cta-ink: #f8f8f6;
+      --line: rgba(27, 26, 23, 0.1);
+      --line-hi: rgba(27, 26, 23, 0.22);
+      --line-soft: rgba(27, 26, 23, 0.06);
+      --tile-inset: rgba(255, 255, 255, 0.75);
+      --seg-on: #ffffff;
+      --shadow-cta: 0 14px 32px -10px rgba(27, 26, 23, 0.35), 0 2px 6px rgba(27, 26, 23, 0.14);
+      --shadow-window: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 40px 100px -26px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(0, 0, 0, 0.45);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; background: var(--bg); }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      overflow-x: hidden;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; color: inherit; background: none; border: none; padding: 0; cursor: pointer; }
+    a:focus-visible, button:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--gold);
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 0 32px; }
+    .hidden { display: none !important; }
+
+    /* 顶部天际高光 */
+    #shell { position: relative; min-height: 100vh; overflow-x: clip; }
+    #shell::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 14%; right: 14%; height: 1px;
+      background: linear-gradient(90deg, transparent, var(--gold-line), transparent);
+      pointer-events: none;
+      z-index: 45;
+    }
+
+    /* 滚动入场动效 */
+    .reveal {
+      opacity: 0;
+      transform: translateY(18px) scale(0.992);
+      filter: blur(4px);
+      transition: opacity 0.72s var(--ease), transform 0.72s var(--ease), filter 0.72s var(--ease);
+    }
+    .reveal.in { opacity: 1; transform: none; filter: none; }
+
+    @keyframes pulseDot {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.45); }
+      65% { box-shadow: 0 0 0 5px rgba(52, 211, 153, 0); }
+    }
+    .dot {
+      display: inline-block; width: 6px; height: 6px; border-radius: 99px;
+      background: var(--mint-bright); animation: pulseDot 2.4s ease-out infinite; flex-shrink: 0;
+    }
+    .dot.gold { background: var(--gold); animation: none; }
+    .dot.err { background: #f87171; animation: none; }
+
+    @keyframes flowDash { to { stroke-dashoffset: -20; } }
+    .flow-dash { animation: flowDash 1.3s linear infinite; }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .reveal { opacity: 1; transform: none; filter: none; transition: none; }
+      .dot, .flow-dash, .marquee-track { animation: none !important; }
+      * { transition-duration: 0.01ms !important; }
+    }
+
+    /* ==================== 1. 吸顶导航 ==================== */
+    .hdr {
+      position: sticky; top: 0; z-index: 40; height: 64px;
+      border-bottom: 1px solid transparent;
+      transition: background 0.25s ease, border-color 0.25s ease, backdrop-filter 0.25s ease;
+    }
+    .hdr.is-stuck {
+      background: var(--bg);
+      background: color-mix(in srgb, var(--bg) 84%, transparent);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom-color: var(--line);
+    }
+    .hdr-inner { height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14.5px; letter-spacing: -0.015em; }
+    .logo-keycap {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: linear-gradient(180deg, var(--tile) 0%, var(--well) 100%);
+      border: 1px solid var(--line-hi);
+      box-shadow: inset 0 1px 0 var(--tile-inset);
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .brand-ver {
+      font-size: 11px; padding: 1px 6px; border-radius: 5px;
+      background: var(--card); border: 1px solid var(--line); color: var(--ink-2);
+    }
+    .hdr-right { display: flex; align-items: center; gap: 10px; }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 13px; color: var(--ink-2); margin-right: 8px; }
+    .nav-links a, .nav-links button { transition: color 0.16s ease; }
+    .nav-links a:hover, .nav-links button:hover { color: var(--ink); }
+
+    .theme-btn {
+      width: 34px; height: 34px; border-radius: 99px;
+      border: 1px solid var(--line); background: var(--card); color: var(--ink-2);
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: border-color 0.16s ease, color 0.16s ease, transform 0.16s var(--ease);
+    }
+    .theme-btn:hover { border-color: var(--line-hi); color: var(--ink); transform: translateY(-1px); }
+    .pill-gh {
+      height: 34px; padding: 0 12px; border-radius: 99px;
+      border: 1px solid var(--line); background: var(--card); color: var(--ink-2);
+      display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px;
+      transition: border-color 0.16s ease, color 0.16s ease;
+    }
+    .pill-gh:hover { border-color: var(--line-hi); color: var(--ink); }
+    .pill-white {
+      height: 34px; padding: 0 16px; border-radius: 99px;
+      background: var(--cta); color: var(--cta-ink); font-weight: 650; font-size: 13px;
+      display: inline-flex; align-items: center; gap: 6px;
+      transition: transform 0.16s var(--ease), opacity 0.16s ease;
+    }
+    .pill-white:hover { transform: translateY(-1px); opacity: 0.94; }
+
+    /* ==================== 2. 首屏 Hero ==================== */
+    .hero { position: relative; padding: 62px 0 74px; overflow: hidden; }
+    .hero-sky {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; opacity: 0.95;
+      -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.68) 64%, transparent 100%);
+      mask-image: linear-gradient(180deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.68) 64%, transparent 100%);
+    }
+    .hero-inner { position: relative; z-index: 2; text-align: center; }
+
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 4px 13px; border-radius: 99px;
+      border: 1px solid var(--line); background: var(--card);
+      box-shadow: inset 0 1px 0 var(--tile-inset);
+      font-size: 12px; color: var(--ink-2);
+      margin-bottom: 22px;
+    }
+    .eyebrow .sep { color: var(--ink-3); }
+
+    .hero h1 {
+      margin: 0 auto;
+      font-size: clamp(34px, 4.8vw, 58px);
+      font-weight: 760;
+      letter-spacing: -0.032em;
+      line-height: 1.08;
+      color: var(--ink);
+    }
+    .hero h1 .h1-dim {
+      display: block;
+      color: var(--ink-2);
+      margin-top: 4px;
+    }
+    .hero-sub {
+      margin: 18px auto 0;
+      max-width: 640px;
+      font-size: 16px;
+      line-height: 1.65;
+      color: var(--ink-2);
+    }
+
+    .cta-row { margin-top: 28px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
+    .btn-hero {
+      height: 50px; padding: 0 24px; border-radius: 14px;
+      background: var(--cta); color: var(--cta-ink);
+      font-size: 14.5px; font-weight: 700; letter-spacing: -0.01em;
+      display: inline-flex; align-items: center; gap: 10px;
+      box-shadow: var(--shadow-cta);
+      transition: transform 0.18s var(--ease), opacity 0.18s ease;
+    }
+    .btn-hero:hover { transform: translateY(-1px); opacity: 0.95; }
+    .btn-hero:active { transform: translateY(0); }
+    .btn-hero .btn-sep { width: 1px; height: 15px; background: var(--cta-ink); opacity: 0.18; }
+    .btn-hero .btn-meta { font-size: 12px; font-weight: 600; opacity: 0.72; }
+    .btn-hero-alt {
+      height: 50px; padding: 0 18px; border-radius: 14px;
+      border: 1px solid var(--line); background: var(--card); color: var(--ink);
+      font-size: 13.5px; font-weight: 550;
+      display: inline-flex; align-items: center; gap: 7px;
+      box-shadow: inset 0 1px 0 var(--tile-inset);
+      transition: border-color 0.16s ease, transform 0.16s var(--ease), background 0.16s ease;
+    }
+    .btn-hero-alt:hover { border-color: var(--line-hi); background: var(--tile); transform: translateY(-1px); }
+
+    .hero-meta {
+      margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+      gap: 6px 14px; font-size: 12.5px; color: var(--ink-3);
+    }
+    .hero-meta .meta-dot { opacity: 0.5; }
+    .hero-meta button { color: var(--ink-2); transition: color 0.15s ease; }
+    .hero-meta button:hover { color: var(--gold); }
+
+    /* 模式切换分段 */
+    .stage-tabs {
+      margin-top: 34px; display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px; border-radius: 99px;
+      background: var(--card); border: 1px solid var(--line);
+      box-shadow: inset 0 1px 0 var(--tile-inset);
+    }
+    .stage-tab {
+      padding: 6px 16px; border-radius: 99px;
+      font-size: 12.5px; color: var(--ink-2); font-weight: 500;
+      transition: background 0.16s ease, color 0.16s ease;
+    }
+    .stage-tab:hover { color: var(--ink); }
+    .stage-tab.active { background: var(--seg-on); color: var(--ink); font-weight: 600; }
+
+    /* 产品主窗口舞台（始终使用暖碳深色桌面端风格） */
+    .hero-stage { position: relative; margin-top: 26px; text-align: left; }
+    .app-window {
+      --w-chrome: #161615;
+      --w-surface: #121211;
+      --w-panel: #1c1c1a;
+      --w-panel-2: #242421;
+      --w-border: #282825;
+      --w-ink: #f5f5f3;
+      --w-ink-2: #9b9a94;
+      --w-ink-3: #6b6a64;
+      --w-gold: #e5ba7d;
+      --w-mint: #34d399;
+      --w-sky: #60a5fa;
+      --w-indigo: #a5b4fc;
+      border-radius: 14px;
+      background: var(--w-surface);
+      border: 1px solid var(--w-border);
+      box-shadow: var(--shadow-window);
+      overflow: hidden;
+      color: var(--w-ink);
+      position: relative;
+    }
+    .win-bar {
+      height: 40px; padding: 0 14px;
+      background: var(--w-chrome); border-bottom: 1px solid var(--w-border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 12px; user-select: none;
+    }
+    .win-bar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .traffic { display: inline-flex; align-items: center; gap: 7px; margin-right: 4px; }
+    .traffic i { width: 11px; height: 11px; border-radius: 99px; display: inline-block; }
+    .traffic .t-r { background: #ec6a5e; }
+    .traffic .t-y { background: #f4bf4f; }
+    .traffic .t-g { background: #61c554; }
+    .win-title { font-weight: 650; color: var(--w-ink); }
+    .win-ver { font-size: 11px; color: var(--w-ink-3); }
+    .win-tag {
+      font-size: 10.5px; padding: 1px 6px; border-radius: 5px;
+      background: rgba(229, 186, 125, 0.12); color: var(--w-gold);
+      border: 1px solid rgba(229, 186, 125, 0.25);
+    }
+    .win-bar-right { display: flex; align-items: center; gap: 10px; }
+    .win-live { font-size: 11.5px; color: var(--w-mint); white-space: nowrap; }
+    .win-demo-btn {
+      height: 24px; padding: 0 9px; border-radius: 6px;
+      border: 1px solid var(--w-border); background: var(--w-panel);
+      color: var(--w-ink-2); font-size: 11px;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+    .win-demo-btn:hover { border-color: rgba(255,255,255,0.24); color: var(--w-ink); }
+
+    .win-body { display: grid; grid-template-columns: 208px 1fr; min-height: 404px; }
+    .win-side {
+      background: #141413; border-right: 1px solid var(--w-border);
+      padding: 12px 10px; display: flex; flex-direction: column; gap: 2px;
+    }
+    .win-nav-group { margin: 12px 8px 4px; font-size: 10.5px; color: var(--w-ink-3); letter-spacing: 0.04em; }
+    .win-nav {
+      display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+      border-radius: 8px; font-size: 12px; color: var(--w-ink-2);
+      text-align: left; width: 100%; transition: background 0.14s ease, color 0.14s ease;
+    }
+    .win-nav:hover { background: rgba(255,255,255,0.04); color: var(--w-ink); }
+    .win-nav.active { background: var(--w-panel-2); color: var(--w-ink); font-weight: 600; }
+    .win-nav-badge {
+      margin-left: auto; font-size: 10px; padding: 1px 6px; border-radius: 99px;
+      background: rgba(52, 211, 153, 0.12); color: var(--w-mint); border: 1px solid rgba(52, 211, 153, 0.28);
+    }
+    .win-side-foot { margin-top: auto; padding-top: 10px; }
+    .win-update-card {
+      border-radius: 10px; padding: 9px 10px;
+      background: rgba(229, 186, 125, 0.09);
+      border: 1px solid rgba(229, 186, 125, 0.28);
+    }
+    .win-update-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+    .win-update-sub { margin-top: 4px; font-size: 10.5px; color: var(--w-gold); }
+
+    .win-main { padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .win-main-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .win-main-title { font-size: 13.5px; font-weight: 650; color: var(--w-ink); display: flex; align-items: center; gap: 8px; }
+    .w-chip {
+      font-size: 10.5px; padding: 1.5px 7px; border-radius: 99px;
+      background: rgba(52, 211, 153, 0.1); color: var(--w-mint); border: 1px solid rgba(52, 211, 153, 0.25);
+    }
+    .w-chip.gold { background: rgba(229, 186, 125, 0.1); color: var(--w-gold); border-color: rgba(229, 186, 125, 0.25); }
+    .w-chip.sky { background: rgba(96, 165, 250, 0.1); color: var(--w-sky); border-color: rgba(96, 165, 250, 0.25); }
+
+    .m-row {
+      padding: 12px 14px; border-radius: 10px;
+      background: var(--w-panel); border: 1px solid var(--w-border);
+      display: grid; grid-template-columns: 168px 1fr auto; align-items: center; gap: 14px;
+      transition: background 0.16s ease, border-color 0.16s ease, opacity 0.2s ease;
+    }
+    .m-row:hover { background: #21211f; border-color: rgba(255,255,255,0.14); }
+    .m-row.off { opacity: 0.46; }
+    .m-name-cell { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .m-name { font-size: 12.5px; font-weight: 600; color: var(--w-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .m-badge { font-size: 10px; font-weight: 600; padding: 1.5px 5px; border-radius: 4px; flex-shrink: 0; }
+    .m-badge.cf { background: rgba(229, 186, 125, 0.12); color: var(--w-gold); border: 1px solid rgba(229, 186, 125, 0.22); }
+    .m-badge.ng { background: rgba(165, 180, 252, 0.12); color: var(--w-indigo); border: 1px solid rgba(165, 180, 252, 0.22); }
+    .m-route { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11.5px; }
+    .m-local { color: var(--w-ink-2); flex-shrink: 0; }
+    .m-arrow { flex-shrink: 0; }
+    .m-pub { color: var(--w-mint); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: opacity 0.15s ease; }
+    .m-pub:hover { opacity: 0.8; }
+    .m-pub.ng { color: var(--w-indigo); }
+    .m-pub.off { color: var(--w-ink-3); }
+    .m-ctrl { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+    .m-metric { font-size: 11px; color: var(--w-ink-3); width: 72px; text-align: right; }
+    .m-metric b { color: var(--w-ink-2); font-weight: 600; }
+    .w-switch {
+      width: 34px; height: 19px; border-radius: 99px;
+      background: rgba(255,255,255,0.14); position: relative; flex-shrink: 0;
+      transition: background 0.18s var(--ease);
+    }
+    .w-switch::after {
+      content: ""; position: absolute; top: 3px; left: 3px; width: 13px; height: 13px;
+      border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.45);
+      transition: transform 0.18s var(--ease);
+    }
+    .w-switch.on { background: var(--w-mint); }
+    .w-switch.on::after { transform: translateX(15px); }
+
+    .win-log {
+      margin-top: auto; padding: 8px 12px; border-radius: 8px;
+      background: #0d0d0c; border: 1px solid var(--w-border);
+      font-size: 11px; color: var(--w-ink-2); display: flex; align-items: center; gap: 8px;
+      overflow: hidden; white-space: nowrap;
+    }
+    .win-log .log-tag { color: var(--w-mint); flex-shrink: 0; }
+
+    /* 设置预览面板 */
+    .m-panel {
+      padding: 13px 14px; border-radius: 10px;
+      background: var(--w-panel); border: 1px solid var(--w-border);
+    }
+    .m-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+    .m-panel-title { font-size: 12.5px; font-weight: 600; color: var(--w-ink); }
+    .m-kv { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,0.055); font-size: 11.5px; color: var(--w-ink-2); }
+    .m-kv:first-of-type { border-top: none; }
+    .m-kv b { color: var(--w-ink); font-weight: 600; }
+    .m-chips { display: inline-flex; gap: 5px; }
+    .m-chip-btn {
+      padding: 2px 8px; border-radius: 5px; font-size: 10.5px;
+      border: 1px solid var(--w-border); background: #161615; color: var(--w-ink-2);
+    }
+    .m-chip-btn.on { background: rgba(229, 186, 125, 0.16); border-color: rgba(229, 186, 125, 0.45); color: var(--w-gold); font-weight: 600; }
+    .m-action-btn {
+      padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 600;
+      background: var(--w-gold); color: #141413;
+    }
+    .m-action-btn:hover { filter: brightness(1.06); }
+    .m-update-banner {
+      margin-top: 10px; padding: 9px 11px; border-radius: 8px;
+      background: rgba(229, 186, 125, 0.1); border: 1px solid rgba(229, 186, 125, 0.32);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px;
+    }
+
+    /* ==================== 3. 通用区块与标题 ==================== */
+    .section { padding: 84px 0; border-top: 1px solid var(--line-soft); }
+    .section-head { margin-bottom: 34px; }
+    .section-head.center { text-align: center; }
+    .sec-eyebrow {
+      font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--gold); font-weight: 600; margin-bottom: 8px;
+    }
+    .sec-h2 {
+      margin: 0;
+      font-size: clamp(28px, 3.6vw, 40px);
+      font-weight: 700;
+      letter-spacing: -0.032em;
+      line-height: 1.14;
+      color: var(--ink);
+    }
+    .sec-sub { margin: 10px 0 0; font-size: 14.5px; color: var(--ink-2); max-width: 620px; }
+    .section-head.center .sec-sub { margin-left: auto; margin-right: auto; }
+
+    /* ==================== 4. 三列能力卡片 ==================== */
+    .cap-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+    .cap-card {
+      border-radius: 18px; background: var(--card); border: 1px solid var(--line);
+      overflow: hidden; box-shadow: inset 0 1px 0 var(--tile-inset);
+      transition: border-color 0.2s ease, transform 0.2s var(--ease);
+    }
+    .cap-card:hover { border-color: var(--line-hi); transform: translateY(-2px); }
+    .cap-visual {
+      height: 224px; padding: 18px; position: relative; overflow: hidden;
+      background: var(--well); border-bottom: 1px solid var(--line);
+      box-shadow: inset 0 1px 0 var(--tile-inset);
+      display: flex; flex-direction: column; justify-content: center; gap: 10px;
+    }
+    .cap-visual::after {
+      content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 56px;
+      background: linear-gradient(180deg, transparent, var(--card));
+      pointer-events: none;
+    }
+    .cap-tile {
+      padding: 11px 13px; border-radius: 11px;
+      background: var(--card); border: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      font-size: 12px; position: relative; z-index: 1;
+      transition: border-color 0.18s ease;
+    }
+    .cap-card:hover .cap-tile { border-color: var(--gold-line); }
+    .cap-tile-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .cap-tile-name { font-weight: 600; color: var(--ink); }
+    .cap-tile-meta { font-size: 11px; color: var(--ink-3); }
+    .cap-route {
+      display: flex; align-items: center; gap: 8px; font-size: 11.5px;
+      padding: 4px 10px; color: var(--ink-2);
+    }
+    .cap-route-line { flex: 1; height: 1px; background: linear-gradient(90deg, var(--line), var(--gold-line)); position: relative; }
+    .cap-route-line::after {
+      content: ""; position: absolute; right: -1px; top: -3px;
+      border-left: 5px solid var(--gold); border-top: 3.5px solid transparent; border-bottom: 3.5px solid transparent;
+    }
+    .cap-bar-row { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--ink-2); }
+    .cap-bar-track { flex: 1; height: 5px; border-radius: 99px; background: var(--tile); overflow: hidden; }
+    .cap-bar-fill { height: 100%; border-radius: 99px; background: var(--mint); }
+    .cap-bar-fill.gold { background: var(--gold); }
+    .cap-body { padding: 20px 22px 24px; }
+    .cap-kicker { font-size: 11px; letter-spacing: 0.1em; color: var(--ink-3); margin-bottom: 6px; }
+    .cap-body h3 { margin: 0 0 7px; font-size: 17.5px; font-weight: 650; letter-spacing: -0.015em; color: var(--ink); }
+    .cap-body p { margin: 0; font-size: 13.8px; line-height: 1.62; color: var(--ink-2); }
+
+    /* ==================== 5. 下载区与版本信息 ==================== */
+    .dl-layout { display: grid; grid-template-columns: 1.35fr 0.85fr; gap: 24px; align-items: start; }
+    .dl-list { display: flex; flex-direction: column; gap: 12px; }
+    .dl-row {
+      padding: 13px 15px; border-radius: 11px;
+      background: var(--card); border: 1px solid var(--line);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      transition: border-color 0.16s ease, background 0.16s ease;
+    }
+    .dl-row:hover { border-color: var(--gold); }
+    .dl-row-main { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+    .dl-icon {
+      width: 36px; height: 36px; border-radius: 9px; flex-shrink: 0;
+      background: var(--well); border: 1px solid var(--line);
+      display: inline-flex; align-items: center; justify-content: center; color: var(--gold);
+    }
+    .dl-text { min-width: 0; }
+    .dl-title { font-size: 13.5px; font-weight: 620; color: var(--ink); display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .dl-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; word-break: break-all; }
+    .dl-badge {
+      font-size: 10.5px; padding: 1px 6px; border-radius: 5px; font-weight: 600;
+      background: var(--gold-soft); color: var(--gold); border: 1px solid var(--gold-line);
+    }
+    .dl-badge.mint { background: var(--mint-soft); color: var(--mint-bright); border-color: rgba(46, 158, 114, 0.3); }
+    .dl-action {
+      height: 32px; padding: 0 14px; border-radius: 8px; flex-shrink: 0;
+      background: var(--cta); color: var(--cta-ink); font-size: 12px; font-weight: 650;
+      display: inline-flex; align-items: center; gap: 5px;
+      transition: transform 0.15s var(--ease), opacity 0.15s ease;
+    }
+    .dl-action:hover { transform: translateY(-1px); opacity: 0.92; }
+    .dl-action.ghost {
+      background: var(--well); color: var(--ink); border: 1px solid var(--line);
+    }
+    .dl-action.ghost:hover { border-color: var(--gold); color: var(--gold); }
+    .dl-action.small { height: 28px; padding: 0 10px; font-size: 11.5px; }
+
+    .release-card {
+      border-radius: 18px; padding: 20px;
+      background: var(--card); border: 1px solid var(--line);
+      box-shadow: inset 0 1px 0 var(--tile-inset);
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .release-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--line-soft); }
+    .release-ver { font-size: 22px; font-weight: 750; letter-spacing: -0.02em; color: var(--ink); margin-top: 2px; }
+    .release-kv { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12.5px; }
+    .release-kv span { color: var(--ink-3); }
+    .release-kv b { color: var(--ink); font-weight: 600; }
+    .release-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+    .release-link-btn {
+      height: 30px; padding: 0 11px; border-radius: 8px;
+      border: 1px solid var(--line); background: var(--well); color: var(--ink-2);
+      font-size: 11.5px; display: inline-flex; align-items: center; gap: 5px;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+    .release-link-btn:hover { border-color: var(--gold); color: var(--gold); }
+
+    /* ==================== 6. 离线依赖镜像 ==================== */
+    .dep-card {
+      border-radius: 18px; padding: 20px;
+      background: var(--card); border: 1px solid var(--line);
+      box-shadow: inset 0 1px 0 var(--tile-inset);
+    }
+    .dep-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+    .dep-title { font-size: 14px; font-weight: 620; color: var(--ink); }
+    .dep-note { margin: 12px 0 0; font-size: 12px; color: var(--ink-3); line-height: 1.55; }
+    .dep-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .dep-list li {
+      padding: 13px 15px; border-radius: 11px;
+      background: var(--well); border: 1px solid var(--line);
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+      font-size: 12.5px; color: var(--ink-3);
+      transition: border-color 0.16s ease;
+    }
+    .dep-list li:hover { border-color: var(--gold); }
+    .dep-list a {
+      font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; color: var(--ink);
+      padding: 4px 10px; border-radius: 7px; background: var(--card); border: 1px solid var(--line);
+      transition: border-color 0.16s ease, color 0.16s ease;
+    }
+    .dep-list a:hover { border-color: var(--gold); color: var(--gold); }
+    .dep-list code {
+      font-family: var(--font-mono); font-size: 11px; color: var(--ink-2);
+      background: var(--card); padding: 2px 7px; border-radius: 5px;
+      border: 1px solid var(--line-soft); word-break: break-all;
+    }
+    .note { margin: 8px 0 0; font-size: 12px; color: var(--ink-3); }
+
+    /* ==================== 7. 版本更新说明 ==================== */
+    .notes-grid { display: grid; grid-template-columns: 240px 1fr; gap: 32px; align-items: start; }
+    .notes-ver { font-size: 28px; font-weight: 750; letter-spacing: -0.03em; color: var(--ink); }
+    .latest-badge {
+      font-size: 10.5px; padding: 2px 7px; border-radius: 5px; font-weight: 650;
+      background: var(--mint-soft); color: var(--mint-bright); border: 1px solid rgba(46, 158, 114, 0.3);
+    }
+    .notes-date { display: block; margin-top: 6px; font-size: 12px; color: var(--ink-3); }
+    .notes-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 10px; font-size: 12.5px; color: var(--gold); }
+    .notes-link:hover { opacity: 0.82; }
+    .notes-intro { margin: 0 0 14px; font-size: 14px; color: var(--ink-2); line-height: 1.65; }
+    .note-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; font-size: 14px; color: var(--ink-2); }
+    .note-list li { display: grid; grid-template-columns: 78px 1fr; gap: 12px; align-items: baseline; }
+    .note-tag {
+      text-align: center; font-size: 11px; font-weight: 600; padding: 2px 4px; border-radius: 6px;
+      background: var(--tile); border: 1px solid var(--line); color: var(--gold);
+    }
+
+    /* ==================== 8. 页脚 ==================== */
+    .footer { border-top: 1px solid var(--line); padding: 24px 0 38px; }
+    .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--ink-3); }
+    .footer-left { display: flex; align-items: center; gap: 8px; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; }
+    .footer a { color: var(--ink-2); transition: color 0.15s ease; }
+    .footer a:hover { color: var(--ink); }
+
+    /* ==================== 9. 接口预览弹窗与 Toast ==================== */
+    .sheet-mask {
+      position: fixed; inset: 0; z-index: 70;
+      background: rgba(0, 0, 0, 0.68); backdrop-filter: blur(6px);
+      display: none; align-items: center; justify-content: center; padding: 20px;
+    }
+    .sheet-mask.open { display: flex; }
+    .sheet-box {
+      width: 100%; max-width: 620px; border-radius: 16px;
+      background: var(--card); border: 1px solid var(--line-hi);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.75); overflow: hidden;
+    }
+    .sheet-head {
+      padding: 13px 16px; border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .sheet-title { font-size: 13px; color: var(--ink); }
+    .sheet-actions { display: flex; align-items: center; gap: 8px; }
+    .mini-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 28px; padding: 0 10px; border-radius: 7px;
+      border: 1px solid var(--line); background: var(--well); color: var(--ink-2);
+      font-size: 11.5px; transition: border-color 0.15s ease, color 0.15s ease; white-space: nowrap;
+    }
+    .mini-btn:hover { border-color: var(--gold); color: var(--gold); }
+    .sheet-pre {
+      margin: 0; padding: 16px; max-height: 65vh; overflow: auto;
+      font-size: 12px; line-height: 1.7; color: var(--ink-2); background: var(--well);
+    }
+
+    .toast {
+      position: fixed; bottom: 22px; left: 50%; transform: translate(-50%, 8px);
+      z-index: 90; padding: 8px 15px; border-radius: 99px;
+      background: var(--card); border: 1px solid var(--line-hi);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      font-size: 12.5px; color: var(--ink); opacity: 0; pointer-events: none;
+      transition: all 0.2s var(--ease);
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    /* ==================== 10. 响应式 ==================== */
+    @media (max-width: 960px) {
+      .cap-grid { grid-template-columns: 1fr; }
+      .dl-layout { grid-template-columns: 1fr; }
+      .notes-grid { grid-template-columns: 1fr; gap: 18px; }
+      .win-body { grid-template-columns: 1fr; }
+      .win-side { display: none; }
+    }
+    @media (max-width: 860px) {
+      .wrap { padding: 0 20px; }
+      .nav-links, .pill-gh { display: none; }
+      .hero { padding: 44px 0 54px; }
+      .hero h1 { font-size: clamp(30px, 8vw, 42px); }
+      .hero-sub { font-size: 14.5px; }
+      .section { padding: 60px 0; }
+      .m-row { grid-template-columns: 1fr auto; gap: 8px; }
+      .m-route { grid-column: 1 / -1; order: 3; flex-wrap: wrap; }
+      .m-arrow { display: none; }
+      .m-pub { flex-basis: 100%; }
+      .win-tag, .win-live { display: none; }
+      .btn-hero, .btn-hero-alt { width: 100%; justify-content: center; }
+      .note-list li { grid-template-columns: 70px 1fr; }
+    }
   </style>
 </head>
 <body>
-  <main>
-    <div class="brand">EASY TUNNEL · __CHANNEL_LABEL__</div>
-    <h1>Easy Tunnel <span>v__VERSION__</span></h1>
-    <p class="lead">Windows 10 / 11 x64 安装包 · 发布于 __PUBLISHED_AT__</p>
-    <a class="download" href="__INSTALLER_URL__" download="__INSTALLER_NAME__">下载 __INSTALLER_NAME__</a>
-    <div class="meta">
-      <div><span>安装包大小</span><strong>__INSTALLER_SIZE__ MB</strong></div>
-      <div><span>主下载源</span><strong>Cloudflare R2</strong></div>
-      <div class="hash"><span>SHA256</span><code>__INSTALLER_SHA256__</code></div>
-    </div>
-    <p class="fallback">主下载源无法访问时，可使用 <a href="__GITHUB_URL__">GitHub Releases 备用地址</a>。</p>
-    <section>
-      <h2>依赖程序</h2>
-      __DEPENDENCIES__
-      <p class="note">客户端首次启动时会优先从本域名下载 cloudflared / ngrok；下载失败会自动尝试官方源。离线环境可提前把两个 exe 放到程序的 bin 目录。</p>
+
+  <div id="shell">
+
+    <!-- 1. 吸顶导航 -->
+    <header class="hdr" id="topbar">
+      <div class="wrap hdr-inner">
+        <a href="#" onclick="scrollToTop(event)" class="brand">
+          <span class="logo-keycap" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+              <path d="M4 17C4 11.477 8.477 7 14 7h6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M16 3.5L20.5 7 16 10.5" stroke="#e5ba7d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="5" cy="17" r="2.2" fill="#e5ba7d"/>
+            </svg>
+          </span>
+          <span>Easy Tunnel</span>
+          <span class="mono brand-ver">v__VERSION__</span>
+        </a>
+
+        <div class="hdr-right">
+          <nav class="nav-links" aria-label="页面导航">
+            <a href="#download">下载</a>
+            <a href="#notes">更新说明</a>
+            <a href="#deps">离线包</a>
+            <a href="#api">接口与校验</a>
+          </nav>
+
+          <button type="button" id="theme-btn" class="theme-btn" onclick="cycleTheme()" title="外观：深色" aria-label="切换深浅主题">
+            <svg id="ico-dark" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <svg id="ico-light" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg id="ico-auto" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          </button>
+
+          <a class="pill-gh" href="https://github.com/c898398828/easy_tunnel" target="_blank" rel="noopener noreferrer" title="GitHub 仓库">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+            <span>GitHub</span>
+          </a>
+
+          <a class="pill-white" href="#download">下载</a>
+        </div>
+      </div>
+    </header>
+
+    <!-- 2. Hero 首屏 -->
+    <section class="hero">
+      <canvas id="hero-sky" class="hero-sky" aria-hidden="true"></canvas>
+      <div class="wrap hero-inner">
+        <div class="eyebrow reveal in">
+          <span class="dot gold"></span>
+          <span>Windows 内网穿透桌面端</span>
+          <span class="sep">·</span>
+          <span class="mono">__CHANNEL_LABEL__</span>
+          <span class="sep">·</span>
+          <span class="mono">x64</span>
+        </div>
+
+        <h1 class="reveal in">
+          Windows 内网穿透，装完即通
+          <span class="h1-dim">双引擎合一，稳态在线</span>
+        </h1>
+
+        <p class="hero-sub reveal in">
+          统一托管 Cloudflare Tunnel 与 ngrok，自动守护云端 DNS 与路径规则，内置 Cloudflare R2 镜像容灾与 SHA256 校验。
+        </p>
+
+        <div class="cta-row reveal in">
+          <a id="dl-btn" href="__INSTALLER_URL__" download="__INSTALLER_NAME__" onclick="onDownloadClick()" class="btn-hero">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M3 3h8.5v8.5H3V3zm9.5 0H21v8.5h-8.5V3zM3 12.5h8.5V21H3v-8.5zm9.5 0H21V21h-8.5v-8.5z"/>
+            </svg>
+            <span id="dl-btn-text">下载 Easy Tunnel</span>
+            <span class="btn-sep" aria-hidden="true"></span>
+            <span class="btn-meta mono">__INSTALLER_SIZE__ MB</span>
+          </a>
+
+          <button type="button" onclick="toggleMirror()" id="mirror-switch" class="btn-hero-alt">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            <span id="mirror-switch-text">切换 GitHub 备用源</span>
+          </button>
+        </div>
+
+        <div class="hero-meta reveal in">
+          <span class="mono" id="hero-mirror-status">主源：Cloudflare R2</span>
+          <span class="meta-dot">·</span>
+          <span>版本 <b class="mono" style="font-weight:600;">v__VERSION__</b></span>
+          <span class="meta-dot">·</span>
+          <span>发布于 <time class="mono" id="hero-pub-date" datetime="__PUBLISHED_AT__">__PUBLISHED_AT__</time></span>
+          <span class="meta-dot">·</span>
+          <button type="button" class="mono" onclick="copyInline(DATA.installerSha, this, '复制 SHA256')">复制 SHA256</button>
+        </div>
+
+        <!-- 产品窗口模式切换 -->
+        <div class="stage-tabs reveal in" role="tablist" aria-label="产品界面预览切换">
+          <button type="button" class="stage-tab active" data-stage="tunnels" onclick="switchStage('tunnels')">隧道管理</button>
+          <button type="button" class="stage-tab" data-stage="settings" onclick="switchStage('settings')">系统设置</button>
+        </div>
+
+        <!-- 实时交互产品窗口 -->
+        <div class="hero-stage reveal in">
+          <div class="app-window" id="app-window">
+            <div class="win-bar">
+              <div class="win-bar-left">
+                <span class="traffic" aria-hidden="true"><i class="t-r"></i><i class="t-y"></i><i class="t-g"></i></span>
+                <span class="win-title">Easy Tunnel</span>
+                <span class="mono win-ver">v__VERSION__</span>
+                <span class="win-tag">实时预览</span>
+              </div>
+              <div class="win-bar-right">
+                <span id="win-live-count" class="mono win-live">2 / 3 在线 · 19ms</span>
+                <button type="button" id="demo-toggle" class="win-demo-btn" onclick="toggleDemo()">暂停演示</button>
+              </div>
+            </div>
+
+            <div class="win-body">
+              <aside class="win-side">
+                <button type="button" class="win-nav" onclick="switchStage('tunnels')">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                  数据概览
+                </button>
+                <button type="button" class="win-nav active" id="side-nav-tunnels" onclick="switchStage('tunnels')">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="10" width="4" height="10" rx="1"/><rect x="10" y="6" width="4" height="14" rx="1"/><rect x="17" y="13" width="4" height="7" rx="1"/></svg>
+                  隧道管理
+                </button>
+
+                <div class="win-nav-group">穿透引擎配置</div>
+                <div class="win-nav" style="cursor:default;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#e5ba7d" stroke-width="1.9"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+                  <span>Cloudflare</span>
+                  <span class="win-nav-badge">已接管</span>
+                </div>
+                <div class="win-nav" style="cursor:default;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a5b4fc" stroke-width="1.9"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/></svg>
+                  <span>ngrok</span>
+                  <span class="win-nav-badge">已就绪</span>
+                </div>
+
+                <button type="button" class="win-nav" id="side-nav-settings" onclick="switchStage('settings')">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74 0-1.25.4-1.51 1Z"/></svg>
+                  系统设置
+                </button>
+
+                <div class="win-side-foot">
+                  <div class="win-update-card">
+                    <div class="win-update-row">
+                      <span style="font-weight:600;">Easy Tunnel</span>
+                      <span class="mono" style="color:var(--w-ink-2);">v__VERSION__</span>
+                    </div>
+                    <div class="win-update-sub mono" id="win-side-update-sub">点击检查更新</div>
+                  </div>
+                </div>
+              </aside>
+
+              <div class="win-main">
+                <!-- 预览页签 1：隧道管理 -->
+                <div id="mock-tunnels">
+                  <div class="win-main-head" style="margin-bottom:10px;">
+                    <div class="win-main-title">
+                      隧道管理
+                      <span class="w-chip mono">2 / 3 在线</span>
+                      <span class="w-chip sky mono">Docker 6</span>
+                    </div>
+                    <span class="mono" style="font-size:11px;color:var(--w-ink-3);">支持本地端口与 Docker 容器</span>
+                  </div>
+
+                  <div id="tunnel-rows" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+                  <div class="win-log mono">
+                    <span class="log-tag">$ cloudflared</span>
+                    <span id="win-log-line">INF Registered tunnel connection connIndex=0 location=hkg01 protocol=quic</span>
+                  </div>
+                </div>
+
+                <!-- 预览页签 2：系统设置 -->
+                <div id="mock-settings" class="hidden">
+                  <div class="win-main-head" style="margin-bottom:10px;">
+                    <div class="win-main-title">系统设置</div>
+                    <span class="mono" style="font-size:11px;color:var(--w-ink-3);">版本与镜像配置</span>
+                  </div>
+
+                  <div class="m-panel">
+                    <div class="m-panel-head">
+                      <span class="m-panel-title">版本与软件更新</span>
+                      <button type="button" class="m-action-btn" id="mock-check-btn" onclick="mockCheckUpdate()">检查更新</button>
+                    </div>
+                    <div class="m-kv"><span>当前版本</span><b class="mono">v__VERSION__ (Build 4)</b></div>
+                    <div class="m-kv"><span>更新状态</span><b id="mock-update-status" style="color:var(--w-gold);">发现新版本 v1.3.0</b></div>
+                    <div class="m-kv">
+                      <span>更新频道</span>
+                      <span class="m-chips">
+                        <button type="button" class="m-chip-btn on">稳定版</button>
+                        <button type="button" class="m-chip-btn">候选版</button>
+                        <button type="button" class="m-chip-btn">测试版</button>
+                      </span>
+                    </div>
+                    <div class="m-update-banner" id="mock-update-banner">
+                      <span style="color:var(--w-ink);">发现新版本 v1.3.0（Cloudflare R2 主源）</span>
+                      <span class="mono" style="color:var(--w-gold);">查看更新 →</span>
+                    </div>
+                  </div>
+
+                  <div class="m-panel" style="margin-top:10px;">
+                    <div class="m-panel-head">
+                      <span class="m-panel-title">下载源延迟探测</span>
+                      <span class="mono" style="font-size:10.5px;color:var(--w-ink-3);" id="mock-r2-status">R2 · 38ms</span>
+                    </div>
+                    <div class="m-kv"><span>Cloudflare R2 主源</span><b class="mono" style="color:var(--w-mint);">38ms · 直连</b></div>
+                    <div class="m-kv"><span>GitHub Releases 备用源</span><b class="mono">214ms · 容灾</b></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
-    <footer>
-      <a href="__CHANGELOG_URL__">版本说明</a>
-      <span>·</span>
-      <a href="latest.json">latest.json</a>
-      <span>·</span>
-      <a href="__BASE_URL__/health.txt">健康检查</a>
+
+    <!-- 3. 核心能力（三列卡片 + 迷你动态视觉） -->
+    <section class="section" id="capabilities">
+      <div class="wrap">
+        <div class="section-head center reveal">
+          <div class="sec-eyebrow mono">CORE CAPABILITIES</div>
+          <h2 class="sec-h2">为极致稳定性打磨每一环</h2>
+          <p class="sec-sub">从双引擎托管到云端回滚保护与镜像容灾，桌面端该有的稳态能力全部内置。</p>
+        </div>
+
+        <div class="cap-grid">
+          <article class="cap-card reveal">
+            <div class="cap-visual">
+              <div class="cap-tile">
+                <div class="cap-tile-main">
+                  <span class="dot"></span>
+                  <span class="cap-tile-name">Cloudflare 专属 Tunnel</span>
+                </div>
+                <span class="cap-tile-meta mono">已接管</span>
+              </div>
+              <div class="cap-route mono">
+                <span>127.0.0.1:8787</span>
+                <span class="cap-route-line"></span>
+                <span style="color:var(--gold);">ops-api.0uu0.xyz</span>
+              </div>
+              <div class="cap-tile">
+                <div class="cap-tile-main">
+                  <span class="dot"></span>
+                  <span class="cap-tile-name">ngrok 快速通道</span>
+                </div>
+                <span class="cap-tile-meta mono">18ms</span>
+              </div>
+              <div class="cap-route mono">
+                <span>127.0.0.1:8000</span>
+                <span class="cap-route-line"></span>
+                <span style="color:var(--gold);">sync-demo.ngrok-free.app</span>
+              </div>
+            </div>
+            <div class="cap-body">
+              <div class="cap-kicker mono">01 · DUAL ENGINE</div>
+              <h3>双引擎合一</h3>
+              <p>统一托管 Cloudflare 与 ngrok，免配置临时链接与自有固定域名随时切换，自动感知 Docker 容器与本地端口。</p>
+            </div>
+          </article>
+
+          <article class="cap-card reveal">
+            <div class="cap-visual">
+              <div class="cap-tile">
+                <div class="cap-tile-main">
+                  <span style="color:var(--gold);">🛡</span>
+                  <span class="cap-tile-name">Ingress 规则保护</span>
+                </div>
+                <span class="cap-tile-meta mono" style="color:var(--mint-bright);">快照已保留</span>
+              </div>
+              <div class="cap-tile">
+                <div class="cap-tile-main">
+                  <span class="mono" style="color:var(--ink-3);">→</span>
+                  <span class="mono" style="color:var(--ink);">ops-api.0uu0.xyz</span>
+                </div>
+                <span class="cap-tile-meta mono">精确优先</span>
+              </div>
+              <div class="cap-tile">
+                <div class="cap-tile-main">
+                  <span class="mono" style="color:var(--ink-3);">→</span>
+                  <span class="mono" style="color:var(--ink);">*.0uu0.xyz</span>
+                </div>
+                <span class="cap-tile-meta mono">通配兜底</span>
+              </div>
+              <div class="cap-bar-row mono" style="padding:2px 4px 0;">
+                <span>DNS 回滚保护</span>
+                <span class="cap-bar-track"><span class="cap-bar-fill" style="width:100%;display:block;"></span></span>
+                <span style="color:var(--mint-bright);">Active</span>
+              </div>
+            </div>
+            <div class="cap-body">
+              <div class="cap-kicker mono">02 · CLOUD GUARD</div>
+              <h3>云端无损守护</h3>
+              <p>更新 Ingress 时保留既有路径规则与 DNS，精确域名优先于通配符，异常自动快照回滚，绝不误删其他设备记录。</p>
+            </div>
+          </article>
+
+          <article class="cap-card reveal">
+            <div class="cap-visual">
+              <div class="cap-tile">
+                <div class="cap-tile-main">
+                  <span class="dot"></span>
+                  <span class="cap-tile-name">Cloudflare R2 主源</span>
+                </div>
+                <span class="cap-tile-meta mono" style="color:var(--mint-bright);">38ms</span>
+              </div>
+              <div class="cap-bar-row mono" style="padding:0 4px;">
+                <span>主镜像</span>
+                <span class="cap-bar-track"><span class="cap-bar-fill" style="width:24%;display:block;"></span></span>
+              </div>
+              <div class="cap-tile">
+                <div class="cap-tile-main">
+                  <span class="dot gold"></span>
+                  <span class="cap-tile-name">GitHub Releases 备用</span>
+                </div>
+                <span class="cap-tile-meta mono">214ms</span>
+              </div>
+              <div class="cap-bar-row mono" style="padding:0 4px;">
+                <span>备用源</span>
+                <span class="cap-bar-track"><span class="cap-bar-fill gold" style="width:68%;display:block;"></span></span>
+              </div>
+              <div class="cap-tile" style="justify-content:center;">
+                <span class="mono" style="font-size:11.5px;color:var(--ink-2);">SHA256 校验通过 · 离线 bin/ 兜底</span>
+              </div>
+            </div>
+            <div class="cap-body">
+              <div class="cap-kicker mono">03 · MIRROR RESILIENCE</div>
+              <h3>R2 镜像容灾</h3>
+              <p>依赖引擎与安装包优先从 Cloudflare R2 高速源拉取并校验 SHA256，受限无缝回退 GitHub 与官方源，支持离线部署。</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 下载区与版本信息 -->
+    <section class="section" id="download">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <div class="sec-eyebrow mono">DOWNLOAD · WINDOWS x64</div>
+          <h2 class="sec-h2">获取 Easy Tunnel</h2>
+          <p class="sec-sub">Windows 10 / 11 (x64) 安装包。主下载源优先直连，受限自动回退 GitHub Releases 备用源。</p>
+        </div>
+
+        <div class="dl-layout">
+          <div class="dl-list reveal">
+            <!-- 主下载源 -->
+            <div class="dl-row">
+              <div class="dl-row-main">
+                <span class="dl-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </span>
+                <div class="dl-text">
+                  <div class="dl-title">
+                    Windows 安装包
+                    <span class="dl-badge">R2 主源</span>
+                    <span class="mono" style="font-size:11.5px;color:var(--ink-3);font-weight:500;">__INSTALLER_SIZE__ MB</span>
+                  </div>
+                  <div class="dl-sub mono">__INSTALLER_NAME__</div>
+                </div>
+              </div>
+              <a class="dl-action" href="__INSTALLER_URL__" download="__INSTALLER_NAME__" onclick="onDownloadClick()">下载 .exe</a>
+            </div>
+
+            <!-- 备用源 -->
+            <div class="dl-row">
+              <div class="dl-row-main">
+                <span class="dl-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+                </span>
+                <div class="dl-text">
+                  <div class="dl-title">
+                    GitHub Releases 备用源
+                    <span class="dl-badge mint">容灾回退</span>
+                  </div>
+                  <div class="dl-sub">主下载源无法访问或下载缓慢时使用</div>
+                </div>
+              </div>
+              <a class="dl-action ghost" href="__GITHUB_URL__" target="_blank" rel="noopener noreferrer">打开 Releases ↗</a>
+            </div>
+
+            <!-- SHA256 校验 -->
+            <div class="dl-row">
+              <div class="dl-row-main">
+                <span class="dl-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+                </span>
+                <div class="dl-text">
+                  <div class="dl-title">SHA256 完整性校验值</div>
+                  <div class="dl-sub mono">__INSTALLER_SHA256__</div>
+                </div>
+              </div>
+              <button type="button" class="dl-action ghost small" onclick="copyInline(DATA.installerSha, this, '复制哈希')">复制哈希</button>
+            </div>
+
+            <!-- PowerShell 校验命令 -->
+            <div class="dl-row">
+              <div class="dl-row-main">
+                <span class="dl-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                </span>
+                <div class="dl-text">
+                  <div class="dl-title">PowerShell 下载后校验命令</div>
+                  <div class="dl-sub mono" id="ps-verify-cmd"></div>
+                </div>
+              </div>
+              <button type="button" class="dl-action ghost small" onclick="copyPsCmd(this)">复制命令</button>
+            </div>
+          </div>
+
+          <!-- 右侧版本与接口卡片 -->
+          <aside class="release-card reveal">
+            <div class="release-top">
+              <div>
+                <div class="mono" style="font-size:11px;letter-spacing:0.1em;color:var(--ink-3);">RELEASE INFO</div>
+                <div class="release-ver mono">v__VERSION__</div>
+              </div>
+              <span class="dl-badge">__CHANNEL_LABEL__</span>
+            </div>
+
+            <div class="release-kv">
+              <span>发布日期</span>
+              <b><time class="mono" id="pub-date" datetime="__PUBLISHED_AT__">__PUBLISHED_AT__</time></b>
+            </div>
+            <div class="release-kv">
+              <span>安装包大小</span>
+              <b class="mono">__INSTALLER_SIZE__ MB</b>
+            </div>
+            <div class="release-kv">
+              <span>目标平台</span>
+              <b class="mono">Windows 10 / 11 x64</b>
+            </div>
+            <div class="release-kv">
+              <span>镜像节点</span>
+              <button type="button" onclick="probeR2()" class="mono" style="color:var(--mint-bright);display:inline-flex;align-items:center;gap:6px;" title="点击探测 R2 节点延迟">
+                <span id="r2-dot" class="dot"></span>
+                <span id="r2-text">R2 · 在线</span>
+              </button>
+            </div>
+
+            <div class="release-actions" id="api">
+              <button type="button" class="release-link-btn mono" onclick="openSheet('latest')">/latest.json</button>
+              <button type="button" class="release-link-btn mono" onclick="openSheet('sums')">SHA256SUMS.txt</button>
+              <button type="button" class="release-link-btn mono" onclick="probeR2()">/health.txt</button>
+              <a class="release-link-btn" href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">完整更新说明 ↗</a>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. 离线依赖镜像 -->
+    <section class="section" id="deps">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <div class="sec-eyebrow mono">OFFLINE BINARIES</div>
+          <h2 class="sec-h2">离线依赖镜像</h2>
+          <p class="sec-sub">客户端首次启动自动优先从 R2 镜像下载并校验引擎，失败自动回退官方源；离线环境可直接放入数据目录的 bin/ 文件夹。</p>
+        </div>
+
+        <div class="dep-card reveal">
+          <div class="dep-head">
+            <span class="dep-title" id="dep-box-title">引擎依赖文件（放入数据目录 <code class="mono">bin/</code> 自动识别）</span>
+            <button type="button" class="mini-btn mono" onclick="copyInline('SHA256SUMS.txt', this, 'bin/SHA256SUMS.txt')">bin/SHA256SUMS.txt</button>
+          </div>
+          <div id="dep-content">__DEPENDENCIES__</div>
+          <p id="dep-note" class="dep-note">客户端首次启动时会优先从本域名下载 cloudflared / ngrok；下载失败会自动尝试官方源。离线环境可提前把两个 exe 放到程序的 bin 目录。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. 版本更新说明 -->
+    <section class="section" id="notes">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <div class="sec-eyebrow mono">RELEASE NOTES</div>
+          <h2 class="sec-h2">版本更新说明</h2>
+        </div>
+
+        <div class="notes-grid reveal">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="mono notes-ver">v__VERSION__</span>
+              <span class="latest-badge">Latest</span>
+            </div>
+            <time class="mono notes-date" id="notes-date" datetime="__PUBLISHED_AT__">__PUBLISHED_AT__</time>
+            <a class="notes-link" href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">查看完整更新说明 ↗</a>
+          </div>
+
+          <div>
+            <p id="release-summary" class="notes-intro" hidden></p>
+            <ul id="note-list" class="note-list">
+              <li><span class="note-tag">并发安全</span><span>引入操作序号与手动停止锁，杜绝已停止隧道被队列任务误拉起。</span></li>
+              <li><span class="note-tag">规则保护</span><span>Cloudflare Ingress 精确域名优先合并，失败回滚保留云端快照。</span></li>
+              <li><span class="note-tag">高速镜像</span><span>新增 R2 主下载源，依赖自动核验 SHA256 并支持官方源回退。</span></li>
+              <li><span class="note-tag">细节打磨</span><span>修复流量统计刷新、退出落盘保存、端口释放保护与安装清理范围。</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. 页脚 -->
+    <footer class="footer">
+      <div class="wrap footer-inner">
+        <div class="footer-left">
+          <span class="logo-keycap" style="width:22px;height:22px;border-radius:6px;" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
+              <path d="M4 17C4 11.477 8.477 7 14 7h6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M16 3.5L20.5 7 16 10.5" stroke="#e5ba7d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="5" cy="17" r="2.2" fill="#e5ba7d"/>
+            </svg>
+          </span>
+          <span>Easy Tunnel · <span class="mono">v__VERSION__</span> · MIT License</span>
+        </div>
+        <div class="footer-links">
+          <a href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">版本说明</a>
+          <a href="./latest.json" target="_blank" rel="noopener noreferrer">latest.json</a>
+          <a href="https://github.com/c898398828/easy_tunnel" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/c898398828/easy_tunnel/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        </div>
+      </div>
     </footer>
-  </main>
+  </div>
+
+  <!-- 接口清单轻量预览弹窗 -->
+  <div id="sheet-mask" class="sheet-mask" role="dialog" aria-modal="true" aria-labelledby="sheet-title" onclick="if(event.target===this)closeSheet()">
+    <div class="sheet-box">
+      <div class="sheet-head">
+        <strong id="sheet-title" class="mono sheet-title">/latest.json</strong>
+        <div class="sheet-actions">
+          <a id="sheet-raw-link" class="mini-btn mono" target="_blank" rel="noopener noreferrer">原始文件 ↗</a>
+          <button type="button" id="sheet-close-btn" onclick="closeSheet()" class="mini-btn">关闭</button>
+        </div>
+      </div>
+      <pre id="sheet-pre" class="sheet-pre mono"></pre>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const DATA = {
+      version: '__VERSION__',
+      channelLabel: '__CHANNEL_LABEL__',
+      publishedAt: '__PUBLISHED_AT__',
+      installerName: '__INSTALLER_NAME__',
+      installerSize: '__INSTALLER_SIZE__',
+      installerSha: '__INSTALLER_SHA256__',
+      r2Url: '__INSTALLER_URL__',
+      ghUrl: '__GITHUB_URL__',
+      changelogUrl: '__CHANGELOG_URL__',
+      baseUrl: '__BASE_URL__'
+    };
+
+    const PS_VERIFY_CMD = 'Get-FileHash .\\' + DATA.installerName + ' -Algorithm SHA256';
+
+    function resolveRelative(relPath, fallbackBase) {
+      if (location.protocol === 'file:') {
+        return `${fallbackBase.replace(/\/+$/, '')}/${relPath}`;
+      }
+      return new URL(relPath, location.href).href;
+    }
+
+    const URLS = {
+      manifest: resolveRelative('latest.json', DATA.baseUrl),
+      health: resolveRelative('health.txt', DATA.baseUrl),
+      sums: (() => {
+        try { return new URL('SHA256SUMS.txt', DATA.r2Url).href; }
+        catch (_) { return `${DATA.baseUrl}/releases/v${DATA.version}/SHA256SUMS.txt`; }
+      })()
+    };
+
+    const state = {
+      mirror: 'r2',
+      stage: 'tunnels',
+      demoPaused: false,
+      mockUpdateAvailable: true,
+      lastFocused: null,
+      ticks: 0,
+      tunnels: [
+        { id: 1, name: 'ops-center-api', engine: 'Cloudflare', cls: 'cf', local: '127.0.0.1:8787', pub: 'https://ops-api.example.com', ms: 18, reqs: 284, on: true },
+        { id: 2, name: 'order-webhook',  engine: 'ngrok',      cls: 'ng', local: '127.0.0.1:8000', pub: 'https://sync-demo.ngrok-free.app', ms: 21, reqs: 67, on: true },
+        { id: 3, name: 'local-preview',  engine: 'Cloudflare', cls: 'cf', local: '127.0.0.1:5173', pub: 'https://calm-river.trycloudflare.com', ms: 0, reqs: 0, on: false }
+      ]
+    };
+
+    function activeInstallerUrl() {
+      return state.mirror === 'r2' ? DATA.r2Url : DATA.ghUrl;
+    }
+
+    function channelCode() {
+      if (DATA.channelLabel.includes('稳定')) return 'stable';
+      if (DATA.channelLabel.includes('候选')) return 'rc';
+      if (DATA.channelLabel.includes('测试')) return 'beta';
+      return DATA.channelLabel;
+    }
+
+    function shortHash(sha) {
+      return sha.length > 16 ? `${sha.slice(0, 6)}...${sha.slice(-6)}` : sha;
+    }
+
+    function copyToClipboard(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text);
+      }
+      return new Promise((resolve, reject) => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy') ? resolve() : reject(new Error('copy failed'));
+        } catch (err) {
+          reject(err);
+        } finally {
+          document.body.removeChild(ta);
+        }
+      });
+    }
+
+    function scrollToTop(e) {
+      if (e) e.preventDefault();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    /* ==================== 主题切换：深色 → 浅色 → 跟随系统 ==================== */
+    function currentThemeMode() {
+      try { return localStorage.getItem('et-release-theme') || 'dark'; }
+      catch (_) { return 'dark'; }
+    }
+
+    function applyThemeMode(mode) {
+      const prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+      const resolved = mode === 'auto' ? (prefersLight ? 'light' : 'dark') : mode;
+      document.documentElement.dataset.theme = resolved === 'light' ? 'light' : 'dark';
+      document.documentElement.dataset.themeMode = mode;
+      try { localStorage.setItem('et-release-theme', mode); } catch (_) {}
+      const icoDark = document.getElementById('ico-dark');
+      const icoLight = document.getElementById('ico-light');
+      const icoAuto = document.getElementById('ico-auto');
+      if (icoDark && icoLight && icoAuto) {
+        icoDark.classList.toggle('hidden', mode !== 'dark');
+        icoLight.classList.toggle('hidden', mode !== 'light');
+        icoAuto.classList.toggle('hidden', mode !== 'auto');
+      }
+      const btn = document.getElementById('theme-btn');
+      if (btn) {
+        const label = mode === 'dark' ? '外观：深色（点击切换浅色）' : mode === 'light' ? '外观：浅色（点击跟随系统）' : '外观：跟随系统（点击切换深色）';
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+      }
+      if (window.matchMedia) {
+        const media = window.matchMedia('(prefers-color-scheme: light)');
+        if (media.addEventListener) {
+          media.onchange = () => { if (currentThemeMode() === 'auto') applyThemeMode('auto'); };
+        }
+      }
+    }
+
+    function cycleTheme() {
+      const order = ['dark', 'light', 'auto'];
+      const next = order[(order.indexOf(currentThemeMode()) + 1) % order.length];
+      applyThemeMode(next);
+      toast(next === 'dark' ? '已切换深色外观' : next === 'light' ? '已切换浅色外观' : '外观已跟随系统');
+    }
+
+    /* ==================== 顶部滚动背景 ==================== */
+    function initScrollHeader() {
+      const hdr = document.getElementById('topbar');
+      const update = () => hdr.classList.toggle('is-stuck', window.scrollY > 12);
+      window.addEventListener('scroll', update, { passive: true });
+      update();
+    }
+
+    /* ==================== 入场动效 ==================== */
+    function initReveal() {
+      const els = document.querySelectorAll('.reveal');
+      if (!('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        els.forEach(el => el.classList.add('in'));
+        return;
+      }
+      const io = new IntersectionObserver(entries => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('in');
+            io.unobserve(entry.target);
+          }
+        });
+      }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' });
+      els.forEach(el => io.observe(el));
+    }
+
+    /* ==================== Hero 柔和动态星尘画布 ==================== */
+    function initHeroSky() {
+      const canvas = document.getElementById('hero-sky');
+      if (!canvas) return;
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      let w = 0, h = 0, raf = 0;
+      const particles = Array.from({ length: 34 }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        r: 0.8 + Math.random() * 2.2,
+        vx: (Math.random() - 0.5) * 0.00028,
+        vy: -0.00012 - Math.random() * 0.00025,
+        a: 0.08 + Math.random() * 0.22,
+        gold: Math.random() > 0.35
+      }));
+
+      function resize() {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        w = rect.width;
+        h = rect.height;
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function draw() {
+        ctx.clearRect(0, 0, w, h);
+        const isLight = document.documentElement.dataset.theme === 'light';
+        const goldColor = isLight ? '176,122,44' : '229,186,125';
+        const mintColor = isLight ? '31,138,96' : '52,211,153';
+
+        // 顶部两团极淡的柔光
+        const g1 = ctx.createRadialGradient(w * 0.24, h * 0.1, 0, w * 0.24, h * 0.1, w * 0.42);
+        g1.addColorStop(0, `rgba(${goldColor}, ${isLight ? 0.13 : 0.11})`);
+        g1.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g1;
+        ctx.fillRect(0, 0, w, h);
+
+        const g2 = ctx.createRadialGradient(w * 0.78, h * 0.14, 0, w * 0.78, h * 0.14, w * 0.38);
+        g2.addColorStop(0, `rgba(${mintColor}, ${isLight ? 0.1 : 0.085})`);
+        g2.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g2;
+        ctx.fillRect(0, 0, w, h);
+
+        // 柔和星尘
+        for (const p of particles) {
+          p.x += p.vx;
+          p.y += p.vy;
+          if (p.y < -0.02) { p.y = 1.02; p.x = Math.random(); }
+          if (p.x < -0.02) p.x = 1.02;
+          if (p.x > 1.02) p.x = -0.02;
+          ctx.beginPath();
+          ctx.arc(p.x * w, p.y * h, p.r, 0, Math.PI * 2);
+          ctx.fillStyle = p.gold
+            ? `rgba(${goldColor}, ${p.a})`
+            : `rgba(${mintColor}, ${p.a * 0.85})`;
+          ctx.fill();
+        }
+        raf = requestAnimationFrame(draw);
+      }
+
+      resize();
+      window.addEventListener('resize', resize);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) cancelAnimationFrame(raf);
+        else raf = requestAnimationFrame(draw);
+      });
+      raf = requestAnimationFrame(draw);
+    }
+
+    /* ==================== 元信息、依赖与更新说明 ==================== */
+    function initMeta() {
+      const psCmd = document.getElementById('ps-verify-cmd');
+      if (psCmd) psCmd.textContent = PS_VERIFY_CMD;
+
+      const formattedDate = (() => {
+        const d = new Date(DATA.publishedAt);
+        if (isNaN(d.getTime())) return null;
+        const pad = n => String(n).padStart(2, '0');
+        return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+      })();
+      if (formattedDate) {
+        ['pub-date', 'hero-pub-date', 'notes-date'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = formattedDate;
+        });
+      }
+
+      syncDependencyMeta();
+      loadChangelog();
+      if (location.protocol !== 'file:') {
+        probeR2(true);
+      }
+    }
+
+    function syncDependencyMeta() {
+      const depContent = document.getElementById('dep-content');
+      const links = depContent ? Array.from(depContent.querySelectorAll('.dep-list a')) : [];
+      const depNote = document.getElementById('dep-note');
+      const depTitle = document.getElementById('dep-box-title');
+
+      if (links.length > 0) {
+        return;
+      }
+      if (depContent) {
+        depContent.querySelectorAll('.note').forEach(el => { el.hidden = true; });
+      }
+      if (depTitle) depTitle.textContent = '离线引擎镜像（本次发布未附带）';
+      if (depNote) depNote.textContent = '本次发布未上传依赖镜像，客户端首次启动时将自动从官方源下载 cloudflared / ngrok。';
+    }
+
+    function loadChangelog() {
+      if (location.protocol === 'file:' || !DATA.changelogUrl) return;
+      fetch(DATA.changelogUrl, { cache: 'no-store' })
+        .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.text(); })
+        .then(md => {
+          const items = [];
+          let section = '';
+          let currentSummary = '';
+          md.split(/\r?\n/).forEach(raw => {
+            const line = raw.trim();
+            if (!line || (line.startsWith('# ') && !line.startsWith('## '))) return;
+            if (line.startsWith('## ')) {
+              section = line.slice(3).trim();
+              return;
+            }
+            if (/^[-*]\s+/.test(line)) {
+              const text = line.replace(/^[-*]\s+/, '').replace(/`([^`]+)`/g, '$1');
+              if (text) {
+                const tag = section ? section.slice(0, 6) : '更新';
+                items.push({ tag, text });
+              }
+              return;
+            }
+            if (!currentSummary && !section && !line.startsWith('#')) {
+              currentSummary = line.replace(/`([^`]+)`/g, '$1');
+            }
+          });
+
+          if (currentSummary) {
+            const intro = document.getElementById('release-summary');
+            if (intro) {
+              intro.textContent = currentSummary;
+              intro.hidden = false;
+            }
+          }
+
+          if (items.length > 0) {
+            const listEl = document.getElementById('note-list');
+            if (listEl) {
+              const firstSection = items[0].tag;
+              const primary = items.filter(i => i.tag === firstSection);
+              const secondary = items.filter(i => i.tag !== firstSection);
+              const selected = [...primary.slice(0, 4), ...secondary.slice(0, 2)].slice(0, 5);
+              listEl.innerHTML = selected.map(item => {
+                const tag = document.createElement('span');
+                tag.className = 'note-tag';
+                tag.textContent = item.tag;
+                const body = document.createElement('span');
+                body.textContent = item.text;
+                const li = document.createElement('li');
+                li.appendChild(tag);
+                li.appendChild(body);
+                return li.outerHTML;
+              }).join('');
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    /* ==================== 实时预览窗口 ==================== */
+    function renderTunnels() {
+      const online = state.tunnels.filter(t => t.on).length;
+      const avg = online ? Math.round(state.tunnels.filter(t => t.on).reduce((s, t) => s + t.ms, 0) / online) : 0;
+      const liveEl = document.getElementById('win-live-count');
+      if (liveEl) liveEl.textContent = `${online} / ${state.tunnels.length} 在线 · ${online ? avg + 'ms' : '空闲'}`;
+
+      const rowsEl = document.getElementById('tunnel-rows');
+      if (!rowsEl) return;
+      rowsEl.innerHTML = state.tunnels.map(t => {
+        const color = t.engine === 'ngrok' ? '#a5b4fc' : '#34d399';
+        return `
+          <div class="m-row ${t.on ? '' : 'off'}">
+            <div class="m-name-cell">
+              <span class="m-name">${t.name}</span>
+              <span class="m-badge ${t.cls}">${t.engine}</span>
+            </div>
+            <div class="m-route mono">
+              <span class="m-local">${t.local}</span>
+              <svg class="m-arrow" width="30" height="10" viewBox="0 0 30 10" fill="none" aria-hidden="true">
+                <path d="M1 5H27" stroke="rgba(255,255,255,0.14)" stroke-width="1.4"/>
+                ${t.on ? `<path d="M1 5H27" stroke="${color}" stroke-width="1.4" stroke-dasharray="4 4" class="flow-dash"/>` : ''}
+                <path d="M23.5 2L27.5 5 23.5 8" stroke="${t.on ? color : '#52525e'}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <button type="button" class="m-pub mono ${t.engine === 'ngrok' ? 'ng' : ''} ${t.on ? '' : 'off'}" onclick="copyUrl('${t.pub}')" title="点击复制公网地址">${t.pub}</button>
+            </div>
+            <div class="m-ctrl">
+              <span class="m-metric mono">${t.on ? `<b>${t.ms}ms</b> · ${t.reqs}` : '--'}</span>
+              <button type="button" aria-label="切换演示隧道 ${t.name} 开关" onclick="flipTunnel(${t.id})" class="w-switch ${t.on ? 'on' : ''}"></button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function flipTunnel(id) {
+      const t = state.tunnels.find(x => x.id === id);
+      if (!t) return;
+      t.on = !t.on;
+      if (t.on && t.ms === 0) { t.ms = t.engine === 'ngrok' ? 21 : 18; t.reqs = 12; }
+      renderTunnels();
+    }
+
+    function switchStage(stage) {
+      state.stage = stage;
+      document.querySelectorAll('.stage-tab').forEach(tab => {
+        tab.classList.toggle('active', tab.dataset.stage === stage);
+      });
+      const tunnels = document.getElementById('mock-tunnels');
+      const settings = document.getElementById('mock-settings');
+      if (tunnels) tunnels.classList.toggle('hidden', stage !== 'tunnels');
+      if (settings) settings.classList.toggle('hidden', stage !== 'settings');
+      const sideT = document.getElementById('side-nav-tunnels');
+      const sideS = document.getElementById('side-nav-settings');
+      if (sideT) sideT.classList.toggle('active', stage === 'tunnels');
+      if (sideS) sideS.classList.toggle('active', stage === 'settings');
+    }
+
+    function renderMockUpdate() {
+      const status = document.getElementById('mock-update-status');
+      const banner = document.getElementById('mock-update-banner');
+      const sub = document.getElementById('win-side-update-sub');
+      if (!status || !banner || !sub) return;
+      if (state.mockUpdateAvailable) {
+        status.textContent = '发现新版本 v1.3.0';
+        status.style.color = 'var(--w-gold)';
+        banner.classList.remove('hidden');
+        sub.textContent = '发现新版本 v1.3.0';
+        sub.style.color = 'var(--w-gold)';
+      } else {
+        status.textContent = '已是最新版本';
+        status.style.color = 'var(--w-mint)';
+        banner.classList.add('hidden');
+        sub.textContent = '已是最新版本';
+        sub.style.color = 'var(--w-mint)';
+      }
+    }
+
+    function mockCheckUpdate() {
+      const btn = document.getElementById('mock-check-btn');
+      const status = document.getElementById('mock-update-status');
+      if (!btn || !status) return;
+      btn.textContent = '检查中...';
+      btn.disabled = true;
+      status.textContent = '正在检查更新...';
+      status.style.color = 'var(--w-ink-2)';
+      setTimeout(() => {
+        btn.textContent = '检查更新';
+        btn.disabled = false;
+        state.mockUpdateAvailable = !state.mockUpdateAvailable;
+        renderMockUpdate();
+        toast(state.mockUpdateAvailable ? '发现新版本 v1.3.0' : '当前已是最新版本 v1.2.0');
+      }, 650);
+    }
+
+    function toggleDemo() {
+      state.demoPaused = !state.demoPaused;
+      const btn = document.getElementById('demo-toggle');
+      if (btn) btn.textContent = state.demoPaused ? '继续演示' : '暂停演示';
+    }
+
+    function initDemoTicker() {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      setInterval(() => {
+        if (state.demoPaused || document.hidden) return;
+        state.ticks += 1;
+        const active = state.tunnels.filter(t => t.on);
+        if (!active.length) return;
+        active.forEach(t => {
+          t.reqs += 1 + (state.ticks % 2);
+          const delta = ((state.ticks % 3) - 1);
+          t.ms = Math.max(9, Math.min(65, t.ms + delta));
+        });
+        renderTunnels();
+        const logEl = document.getElementById('win-log-line');
+        if (logEl) {
+          const t = active[state.ticks % active.length];
+          logEl.textContent = `INF GET /api/v1/health 200 OK (${t.ms}ms) · ${t.name}`;
+        }
+      }, 1700);
+    }
+
+    /* ==================== 复制与下载 ==================== */
+    function copyUrl(url) {
+      copyToClipboard(url).catch(() => {});
+      toast(`已复制 ${url}`);
+    }
+
+    function copyInline(txt, btn, defaultLabel) {
+      copyToClipboard(txt).catch(() => {});
+      btn.textContent = '✓ 已复制';
+      btn.style.color = 'var(--gold)';
+      setTimeout(() => {
+        btn.textContent = defaultLabel;
+        btn.style.color = '';
+      }, 1400);
+      if (/^[0-9a-f]{64}$/i.test(txt)) {
+        toast(`已复制 SHA256（${shortHash(txt)}）`);
+      } else {
+        toast('已复制到剪贴板');
+      }
+    }
+
+    function copyPsCmd(btn) {
+      copyInline(PS_VERIFY_CMD, btn, '复制命令');
+    }
+
+    function toggleMirror() {
+      state.mirror = state.mirror === 'r2' ? 'gh' : 'r2';
+      const isR2 = state.mirror === 'r2';
+      const dlBtn = document.getElementById('dl-btn');
+      dlBtn.href = activeInstallerUrl();
+      dlBtn.setAttribute('download', DATA.installerName);
+      document.getElementById('dl-btn-text').textContent = isR2 ? '下载 Easy Tunnel' : '从 GitHub 备用源下载';
+      document.getElementById('mirror-switch-text').textContent = isR2 ? '切换 GitHub 备用源' : '切回 Cloudflare R2 主源';
+      document.getElementById('hero-mirror-status').textContent = isR2 ? '主源：Cloudflare R2' : '当前：GitHub Releases 备用源';
+      toast(isR2 ? '已切回 Cloudflare R2 主源' : '已切换至 GitHub Releases 备用源');
+    }
+
+    function onDownloadClick() {
+      const src = state.mirror === 'r2' ? 'Cloudflare R2' : 'GitHub Releases';
+      toast(`正在从 ${src} 下载 ${DATA.installerName}`);
+    }
+
+    /* ==================== 接口弹窗与健康探测 ==================== */
+    function openSheetModal() {
+      state.lastFocused = document.activeElement;
+      document.getElementById('sheet-mask').classList.add('open');
+      document.body.style.overflow = 'hidden';
+      const closeBtn = document.getElementById('sheet-close-btn');
+      if (closeBtn) closeBtn.focus();
+    }
+
+    function closeSheet() {
+      const mask = document.getElementById('sheet-mask');
+      if (!mask.classList.contains('open')) return;
+      mask.classList.remove('open');
+      document.body.style.overflow = '';
+      if (state.lastFocused && typeof state.lastFocused.focus === 'function') {
+        state.lastFocused.focus();
+      }
+      state.lastFocused = null;
+    }
+
+    function buildFallbackManifest() {
+      return {
+        schemaVersion: 1,
+        channel: channelCode(),
+        version: DATA.version,
+        tag: `v${DATA.version}`,
+        publishedAt: DATA.publishedAt,
+        releaseNotesUrl: DATA.changelogUrl,
+        downloads: {
+          'windows-x64': {
+            fileName: DATA.installerName,
+            url: activeInstallerUrl(),
+            size: Math.round(parseFloat(DATA.installerSize) * 1048576),
+            sha256: DATA.installerSha
+          }
+        },
+        mirrors: [DATA.ghUrl]
+      };
+    }
+
+    function openSheet(kind) {
+      const title = document.getElementById('sheet-title');
+      const pre = document.getElementById('sheet-pre');
+      const rawLink = document.getElementById('sheet-raw-link');
+
+      if (kind === 'latest') {
+        title.textContent = '/latest.json';
+        rawLink.href = URLS.manifest;
+        openSheetModal();
+        pre.textContent = '正在加载 latest.json ...';
+        fetch(URLS.manifest, { cache: 'no-store' })
+          .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
+          .then(json => { pre.textContent = JSON.stringify(json, null, 2); })
+          .catch(() => { pre.textContent = JSON.stringify(buildFallbackManifest(), null, 2); });
+        return;
+      }
+
+      title.textContent = 'SHA256SUMS.txt';
+      rawLink.href = URLS.sums;
+      openSheetModal();
+      pre.textContent = `${DATA.installerSha}  *${DATA.installerName}`;
+      if (location.protocol !== 'file:') {
+        fetch(URLS.sums, { cache: 'no-store' })
+          .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.text(); })
+          .then(txt => { if (txt.trim()) pre.textContent = txt.trim(); })
+          .catch(() => {});
+      }
+    }
+
+    function probeR2(silent) {
+      const textEl = document.getElementById('r2-text');
+      const dotEl = document.getElementById('r2-dot');
+      if (!silent && textEl) textEl.textContent = '探测中...';
+
+      if (location.protocol === 'file:') {
+        setTimeout(() => {
+          const ms = 24 + Math.floor(Math.random() * 15);
+          if (textEl) textEl.textContent = `R2 · ${ms}ms`;
+          if (dotEl) dotEl.className = 'dot';
+          if (!silent) toast(`R2 节点连接正常 (${ms}ms)`);
+        }, 280);
+        return;
+      }
+
+      const start = performance.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      fetch(URLS.health, { mode: 'no-cors', cache: 'no-store', signal: controller.signal })
+        .then(() => {
+          clearTimeout(timer);
+          const ms = Math.max(1, Math.round(performance.now() - start));
+          if (textEl) textEl.textContent = `R2 · ${ms}ms`;
+          if (dotEl) dotEl.className = 'dot';
+          if (!silent) toast(`R2 节点连接正常 (${ms}ms)`);
+        })
+        .catch(() => {
+          clearTimeout(timer);
+          if (textEl) textEl.textContent = 'R2 · 不可达';
+          if (dotEl) dotEl.className = 'dot err';
+          if (!silent) toast('R2 节点探测超时，可切换 GitHub 备用源');
+        });
+    }
+
+    let toastTimer;
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2000);
+    }
+
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+    applyThemeMode(currentThemeMode());
+    initScrollHeader();
+    initReveal();
+    initHeroSky();
+    initMeta();
+    renderTunnels();
+    renderMockUpdate();
+    initDemoTicker();
+  </script>
 </body>
 </html>

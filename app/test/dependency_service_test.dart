@@ -16,6 +16,9 @@ List<int> _validExecutable() {
   final bytes = Uint8List(2048);
   bytes[0] = 0x4D;
   bytes[1] = 0x5A;
+  bytes[60] = 128;
+  bytes[128] = 0x50;
+  bytes[129] = 0x45;
   return bytes;
 }
 

@@ -1,9 +1,14 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+import 'package:crypto/crypto.dart';
 
 import 'storage_service.dart';
+import 'request_executor.dart';
+import 'safe_errors.dart';
 
 class DependencyService {
   static const String mirrorBaseUrl = 'https://tunnel.0uu0.xyz';
@@ -20,6 +25,11 @@ class DependencyService {
   final List<Uri> _ngrokDirectSources;
   final Uri _ngrokArchiveSource;
   final HttpClient Function() _httpClientFactory;
+  final RequestLimits requestLimits;
+  final Map<String, String> expectedHashes;
+  late final RequestExecutor _downloads = RequestExecutor(
+    clientFactory: _httpClientFactory,
+  );
   final Future<void> Function(File archive, Directory targetDirectory)
   _extractArchive;
   Future<void>? _cloudflaredDownload;
@@ -31,6 +41,8 @@ class DependencyService {
     List<Uri>? ngrokDirectSources,
     Uri? ngrokArchiveSource,
     HttpClient Function()? httpClientFactory,
+    this.requestLimits = RequestLimits.download,
+    this.expectedHashes = const {},
     Future<void> Function(File archive, Directory targetDirectory)?
     archiveExtractor,
   }) : _cloudflaredSources =
@@ -111,7 +123,8 @@ class DependencyService {
 
   Future<void> _ensureCloudflared(void Function(double)? onProgress) async {
     final target = File(cloudflaredPath);
-    if (await target.exists()) return;
+    if (await _isValidExecutable(target) && await _matchesExpected(target))
+      return;
     await _downloadFirstExecutable(
       _cloudflaredSources,
       target,
@@ -131,35 +144,39 @@ class DependencyService {
 
   Future<void> _ensureNgrok(void Function(double)? onProgress) async {
     final target = File(ngrokPath);
-    if (await target.exists()) return;
+    if (await _isValidExecutable(target) && await _matchesExpected(target))
+      return;
     final failures = <String>[];
     for (final source in _ngrokDirectSources) {
       try {
         await _downloadExecutable(source, target, onProgress);
         return;
       } catch (error) {
-        failures.add('$source: $error');
-        await _deleteQuietly(target);
+        failures.add(safeUserError(error));
       }
     }
 
-    final zip = File(p.join(binDir.path, 'ngrok.zip'));
+    await binDir.create(recursive: true);
+    final staging = await binDir.createTemp('ngrok-');
+    final zip = File(p.join(staging.path, 'ngrok.zip'));
     try {
       await _download(_ngrokArchiveSource, zip, onProgress);
       if (!await _hasMagic(zip, const [0x50, 0x4B])) {
         throw HttpException('下载内容不是有效的 ngrok 压缩包: $_ngrokArchiveSource');
       }
-      await _extractArchive(zip, binDir);
-      if (!await _isValidExecutable(target)) {
-        await _deleteQuietly(target);
+      await _extractArchive(zip, staging);
+      final extracted = File(p.join(staging.path, 'ngrok.exe'));
+      if (!await _isValidExecutable(extracted) ||
+          !await _matchesExpected(extracted, name: 'ngrok.exe')) {
         throw Exception('ngrok 压缩包中没有可用的 ngrok.exe');
       }
+      await extracted.rename(target.path);
       return;
     } catch (error) {
-      failures.add('$_ngrokArchiveSource: $error');
-      await _deleteQuietly(target);
+      failures.add(safeUserError(error));
     } finally {
       await _deleteQuietly(zip);
+      if (await staging.exists()) await staging.delete(recursive: true);
     }
     throw Exception(
       'ngrok 下载失败，已尝试 ${failures.length} 个下载源：${failures.join("; ")}',
@@ -178,8 +195,7 @@ class DependencyService {
         await _downloadExecutable(source, target, onProgress);
         return;
       } catch (error) {
-        failures.add('$source: $error');
-        await _deleteQuietly(target);
+        failures.add(safeUserError(error));
       }
     }
     throw Exception(
@@ -192,11 +208,24 @@ class DependencyService {
     File target,
     void Function(double)? onProgress,
   ) async {
-    await _download(source, target, onProgress);
-    if (!await _isValidExecutable(target)) {
-      await _deleteQuietly(target);
-      throw HttpException('下载内容不是有效的 Windows 可执行文件: $source');
+    final staged = File('${target.path}.${const Uuid().v4()}.download');
+    try {
+      await _download(source, staged, onProgress);
+      if (!await _isValidExecutable(staged) ||
+          !await _matchesExpected(staged, name: p.basename(target.path))) {
+        throw const HttpException('下载内容未通过文件校验');
+      }
+      await staged.rename(target.path);
+    } finally {
+      await _deleteQuietly(staged);
     }
+  }
+
+  Future<bool> _matchesExpected(File file, {String? name}) async {
+    final expected = expectedHashes[name ?? p.basename(file.path)];
+    if (expected == null) return true;
+    return sha256.convert(await file.readAsBytes()).toString() ==
+        expected.toLowerCase();
   }
 
   static Future<void> _extractZip(
@@ -204,14 +233,13 @@ class DependencyService {
     Directory targetDirectory,
   ) async {
     final result = await Process.run('tar', [
-      '-xf',
+      '-xOf',
       archive.path,
-      '-C',
-      targetDirectory.path,
-    ]);
-    if (result.exitCode != 0) {
-      throw Exception('ngrok 解压失败');
-    }
+      'ngrok.exe',
+    ], stdoutEncoding: null);
+    if (result.exitCode != 0) throw const FormatException('ngrok 压缩包中没有可用程序');
+    await File(p.join(targetDirectory.path, 'ngrok.exe'))
+        .writeAsBytes(result.stdout as List<int>, flush: true);
   }
 
   Future<void> _download(
@@ -219,32 +247,34 @@ class DependencyService {
     File target,
     void Function(double)? onProgress,
   ) async {
-    await binDir.create(recursive: true);
-    final part = File('${target.path}.part');
-    final client = _httpClientFactory();
-    client.connectionTimeout = const Duration(seconds: 15);
+    await target.parent.create(recursive: true);
+    final part = File('${target.path}.${const Uuid().v4()}.part');
     IOSink? sink;
     var completed = false;
+    var total = -1;
+    var received = 0;
     try {
-      final req = await client.getUrl(url);
-      req.headers.set(HttpHeaders.userAgentHeader, 'EasyTunnel/1.2.0');
-      final resp = await req.close();
-      if (resp.statusCode != HttpStatus.ok) {
-        throw HttpException('下载失败 HTTP ${resp.statusCode}: $url');
-      }
-      sink = part.openWrite();
-      final total = resp.contentLength;
-      var received = 0;
-      await for (final chunk in resp) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (total > 0) onProgress?.call(received / total);
-      }
-      if (total > 0 && received != total) {
-        throw HttpException('下载不完整: $received/$total bytes: $url');
-      }
-      await sink.flush();
-      await sink.close();
+      await _downloads.execute(
+        'GET',
+        url,
+        limits: requestLimits,
+        headers: {HttpHeaders.userAgentHeader: 'EasyTunnel/1.2.1'},
+        onHeaders: (response) {
+          if (response.statusCode != HttpStatus.ok)
+            throw HttpException('下载源返回 HTTP ${response.statusCode}');
+          total = response.contentLength;
+          sink = part.openWrite();
+          unawaited(sink!.done.catchError((_) {}));
+        },
+        onChunk: (chunk) {
+          sink!.add(chunk);
+          received += chunk.length;
+          if (total > 0) onProgress?.call(received / total);
+        },
+      );
+      if (total >= 0 && received != total) throw const HttpException('下载内容不完整');
+      await sink!.flush();
+      await sink!.close();
       sink = null;
       await part.rename(target.path);
       completed = true;
@@ -252,14 +282,11 @@ class DependencyService {
       try {
         await sink?.close();
       } catch (_) {}
-      client.close();
-      if (!completed) {
-        try {
-          await part.delete();
-        } catch (_) {}
-      }
+      if (!completed) await _deleteQuietly(part);
     }
   }
+
+  void close() => _downloads.close();
 
   static Future<void> _deleteQuietly(File file) async {
     try {
@@ -270,7 +297,27 @@ class DependencyService {
   static Future<bool> _isValidExecutable(File file) async {
     try {
       if (!await file.exists() || await file.length() < 1024) return false;
-      return await _hasMagic(file, const [0x4D, 0x5A]);
+      final handle = await file.open();
+      try {
+        final header = await handle.read(64);
+        if (header.length != 64 || header[0] != 0x4D || header[1] != 0x5A)
+          return false;
+        final offset =
+            header[60] |
+            (header[61] << 8) |
+            (header[62] << 16) |
+            (header[63] << 24);
+        if (offset < 64 || offset > await handle.length() - 4) return false;
+        await handle.setPosition(offset);
+        final signature = await handle.read(4);
+        return signature.length == 4 &&
+            signature[0] == 0x50 &&
+            signature[1] == 0x45 &&
+            signature[2] == 0 &&
+            signature[3] == 0;
+      } finally {
+        await handle.close();
+      }
     } catch (_) {
       return false;
     }

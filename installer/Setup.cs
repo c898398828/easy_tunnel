@@ -5,12 +5,10 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
-using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace EasyTunnelInstaller
 {
@@ -116,8 +114,7 @@ namespace EasyTunnelInstaller
     public class ModernInstallerForm : Form
     {
         private const string AppName = "Easy Tunnel";
-        private const string AppVersion = "1.2.0";
-        private const string RegistryKeyName = "EasyTunnel";
+        private static readonly string AppVersion = ReadPackageVersion();
 
         private readonly float dpiScale;
         private bool usesDwmRoundedCorners = false;
@@ -685,9 +682,6 @@ namespace EasyTunnelInstaller
             {
                 try
                 {
-                    UpdateProgress("正在安全退出后台运行的 Easy Tunnel 实例...", 10);
-                    KillRunningProcess(targetDir);
-
                     UpdateProgress("正在准备安装目录...", 18);
                     if (!Directory.Exists(targetDir))
                     {
@@ -695,11 +689,7 @@ namespace EasyTunnelInstaller
                     }
 
                     UpdateProgress("正在解压核心应用组件...", 22);
-                    ExtractEmbeddedPackage(targetDir);
-
-                    UpdateProgress("正在创建快捷方式与卸载注册项...", 95);
-                    CreateShortcuts(targetDir, createDesktop);
-                    RegisterUninstall(targetDir);
+                    ExtractEmbeddedPackage(targetDir, createDesktop);
 
                     this.Invoke(new Action(() =>
                     {
@@ -764,6 +754,15 @@ namespace EasyTunnelInstaller
             }
         }
 
+        private static string ReadPackageVersion()
+        {
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("package_version.txt"))
+            {
+                if (stream == null) return Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+                using (StreamReader reader = new StreamReader(stream)) return reader.ReadToEnd().Trim();
+            }
+        }
+
         private void KillRunningProcess(string targetDir)
         {
             string fullTarget = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -786,7 +785,11 @@ namespace EasyTunnelInstaller
                 using (Process process = Process.Start(start))
                 {
                     if (process == null) throw new InvalidOperationException("无法启动安装维护脚本。");
-                    process.WaitForExit();
+                    if (!process.WaitForExit(30000))
+                    {
+                        process.Kill();
+                        throw new InvalidOperationException("安装维护脚本停止旧进程超时，请重试。");
+                    }
                     if (process.ExitCode != 0) throw new InvalidOperationException("无法停止该安装目录的旧进程，请检查权限后重试。");
                 }
             }
@@ -796,148 +799,46 @@ namespace EasyTunnelInstaller
             }
         }
 
-        private void ExtractEmbeddedPackage(string targetDir)
+        private void ExtractEmbeddedPackage(string targetDir, bool createDesktop)
         {
             Assembly assembly = Assembly.GetExecutingAssembly();
             using (Stream stream = assembly.GetManifestResourceStream("app_package.zip"))
+            using (Stream manifest = assembly.GetManifestResourceStream("package_manifest.txt"))
             {
                 if (stream == null)
                 {
                     throw new Exception("安装程序内未检测到嵌入的核心资源包。");
                 }
 
-                string tempZip = Path.Combine(Path.GetTempPath(), "EasyTunnel_pkg_" + Guid.NewGuid().ToString("N") + ".zip");
-                try
-                {
-                    using (FileStream fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write))
-                    {
-                        stream.CopyTo(fs);
-                    }
-
-                    using (ZipArchive archive = ZipFile.OpenRead(tempZip))
-                    {
-                        List<string> installedFiles = new List<string>();
-                        int count = Math.Max(1, archive.Entries.Count);
-                        int idx = 0;
-                        string fullTarget = Path.GetFullPath(targetDir);
-                        if (!fullTarget.EndsWith(Path.DirectorySeparatorChar.ToString()))
-                        {
-                            fullTarget += Path.DirectorySeparatorChar;
-                        }
-
-                        foreach (ZipArchiveEntry entry in archive.Entries)
-                        {
-                            idx++;
-                            int progress = 22 + (int)((double)idx / count * 70);
-                            UpdateProgress("正在解压核心组件 (" + idx + "/" + count + ")...", progress);
-
-                            string destinationPath = Path.GetFullPath(Path.Combine(targetDir, entry.FullName));
-                            if (!destinationPath.StartsWith(fullTarget, StringComparison.OrdinalIgnoreCase))
-                            {
-                                continue;
-                            }
-
-                            if (string.IsNullOrEmpty(entry.Name))
-                            {
-                                Directory.CreateDirectory(destinationPath);
-                            }
-                            else
-                            {
-                                string parent = Path.GetDirectoryName(destinationPath);
-                                if (!Directory.Exists(parent))
-                                {
-                                    Directory.CreateDirectory(parent);
-                                }
-                                entry.ExtractToFile(destinationPath, true);
-                                installedFiles.Add(entry.FullName);
-                            }
-                        }
-                        File.WriteAllLines(Path.Combine(targetDir, "install_manifest.txt"), installedFiles.ToArray(), new System.Text.UTF8Encoding(true));
-                    }
-                }
-                finally
-                {
-                    try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
-                }
+                InstallerTransaction.Install(targetDir, stream, manifest, AppVersion,
+                    ReadMaintenanceScript(), createDesktop, true,
+                    KillRunningProcess, UpdateProgress, null, ValidateStartup);
             }
         }
 
-        private void CreateShortcuts(string targetDir, bool createDesktop)
+        private static void ValidateStartup(string targetDir)
         {
-            string exePath = Path.Combine(targetDir, "easy_tunnel.exe");
-            if (!File.Exists(exePath)) return;
-
-            string startMenuDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "Microsoft", "Windows", "Start Menu", "Programs");
-            if (!Directory.Exists(startMenuDir)) Directory.CreateDirectory(startMenuDir);
-
-            CreateWshShortcut(Path.Combine(startMenuDir, AppName + ".lnk"), exePath, targetDir);
-
-            if (createDesktop)
+            ProcessStartInfo start = new ProcessStartInfo(Path.Combine(targetDir, "easy_tunnel.exe"));
+            start.Arguments = "--installer-self-check";
+            start.UseShellExecute = false;
+            start.CreateNoWindow = true;
+            start.WindowStyle = ProcessWindowStyle.Hidden;
+            using (Process process = Process.Start(start))
             {
-                string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                CreateWshShortcut(Path.Combine(desktopDir, AppName + ".lnk"), exePath, targetDir);
-            }
-        }
-
-        private void CreateWshShortcut(string shortcutPath, string targetPath, string workingDir)
-        {
-            try
-            {
-                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                dynamic shell = Activator.CreateInstance(shellType);
-                dynamic shortcut = shell.CreateShortcut(shortcutPath);
-                shortcut.TargetPath = targetPath;
-                shortcut.WorkingDirectory = workingDir;
-                shortcut.Description = AppName + " - 内网穿透管家";
-                shortcut.IconLocation = targetPath + ",0";
-                shortcut.Save();
-            }
-            catch { }
-        }
-
-        private void RegisterUninstall(string targetDir)
-        {
-            try
-            {
-                string exePath = Path.Combine(targetDir, "easy_tunnel.exe");
-                string uninstallerPath = Path.Combine(targetDir, "Uninstall.cmd");
-
-                CreateUninstallerScript(targetDir);
-
-                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + RegistryKeyName))
+                if (process == null) throw new InvalidOperationException("无法启动程序自检。");
+                if (!process.WaitForExit(30000))
                 {
-                    if (key != null)
-                    {
-                        key.SetValue("DisplayName", AppName);
-                        key.SetValue("DisplayVersion", AppVersion);
-                        key.SetValue("Publisher", "Easy Tunnel");
-                        key.SetValue("DisplayIcon", exePath + ",0");
-                        key.SetValue("InstallLocation", targetDir);
-                        key.SetValue("UninstallString", "\"" + uninstallerPath + "\"");
-                        key.SetValue("NoModify", 1, RegistryValueKind.DWord);
-                        key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                        key.SetValue("EstimatedSize", 85000, RegistryValueKind.DWord);
-                    }
+                    process.Kill();
+                    process.WaitForExit(5000);
+                    throw new InvalidOperationException("程序启动自检超时，正在恢复旧版本。");
                 }
+                if (process.ExitCode != 0) throw new InvalidOperationException("程序启动自检失败，正在恢复旧版本。");
             }
-            catch { }
         }
 
         private static void CreateUninstallerScript(string targetDir)
         {
-            string uninstallCmd = Path.Combine(targetDir, "Uninstall.cmd");
-            File.WriteAllText(Path.Combine(targetDir, "Uninstall.ps1"), ReadMaintenanceScript(), new System.Text.UTF8Encoding(true));
-            string[] lines = new string[]
-            {
-                "@echo off",
-                "setlocal DisableDelayedExpansion",
-                "\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"%~dp0Uninstall.ps1\"",
-                "exit /b %errorlevel%"
-            };
-            string content = string.Join("\r\n", lines) + "\r\n";
-            File.WriteAllText(uninstallCmd, content, System.Text.Encoding.ASCII);
+            InstallerTransaction.WriteMaintenanceFiles(targetDir, ReadMaintenanceScript());
         }
 
         private void LaunchApp(string targetDir)

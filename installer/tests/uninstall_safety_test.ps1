@@ -108,9 +108,9 @@ try {
         '/nologo', '/target:exe', '/optimize+', '/codepage:65001',
         '/main:EasyTunnelInstaller.InstallerSafetyTest',
         '/r:System.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
-        '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
+        '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Xml.dll',
         "/resource:$maintenanceScript,Uninstall.ps1", "/out:$testExecutable",
-        (Join-Path $installerDirectory 'Setup.cs'), (Join-Path $PSScriptRoot 'InstallerSafetyTest.cs')
+        (Join-Path $installerDirectory 'Setup.cs'), (Join-Path $installerDirectory 'InstallTransaction.cs'), (Join-Path $PSScriptRoot 'InstallerSafetyTest.cs')
     )
     & $compiler $compilerArguments
     Assert-True ($LASTEXITCODE -eq 0) 'C# installer regression compilation failed'

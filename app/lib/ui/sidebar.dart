@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/tunnel_provider.dart';
+import '../services/update_service.dart';
 import '../theme.dart';
 import 'widgets/engine_config_dialog.dart';
+import 'widgets/update_dialog.dart';
 
 class Sidebar extends StatelessWidget {
   const Sidebar({super.key});
@@ -96,50 +98,164 @@ class Sidebar extends StatelessWidget {
 
           const Spacer(),
 
-          // 底部 Docker 服务状态 (极简紧凑)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          // 底部版本与更新状态卡片
+          const _SidebarUpdateCard(),
+        ],
+      ),
+    );
+  }
+}
+
+class _SidebarUpdateCard extends StatefulWidget {
+  const _SidebarUpdateCard();
+
+  @override
+  State<_SidebarUpdateCard> createState() => _SidebarUpdateCardState();
+}
+
+class _SidebarUpdateCardState extends State<_SidebarUpdateCard> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.watch<TunnelProvider>();
+    final checking = provider.isCheckingUpdate;
+    final result = provider.updateResult;
+    final hasUpdate = provider.hasUpdateAvailable;
+    final isFailed = result?.isFailed ?? false;
+    final isUpToDate = result?.isUpToDate ?? false;
+
+    final Color iconColor;
+    final IconData leadingIcon;
+    if (hasUpdate) {
+      iconColor = AppColors.blueLight;
+      leadingIcon = Icons.system_update_rounded;
+    } else if (isFailed) {
+      iconColor = AppColors.amber;
+      leadingIcon = Icons.sync_problem_rounded;
+    } else if (isUpToDate) {
+      iconColor = AppColors.green;
+      leadingIcon = Icons.verified_outlined;
+    } else {
+      iconColor = AppColors.textSub;
+      leadingIcon = Icons.cloud_sync_outlined;
+    }
+
+    final String actionText;
+    final Color actionColor;
+    if (checking) {
+      actionText = '正在检查更新...';
+      actionColor = AppColors.sky;
+    } else if (hasUpdate) {
+      actionText = '发现新版本 ${result!.latestVersionDisplay}';
+      actionColor = AppColors.blueLight;
+    } else if (isFailed) {
+      actionText = '检查失败 · 点击重试';
+      actionColor = AppColors.amber;
+    } else if (isUpToDate) {
+      actionText = '已是最新版本';
+      actionColor = AppColors.textSub;
+    } else {
+      actionText = '检查更新';
+      actionColor = AppColors.textSub;
+    }
+
+    final Color bgColor = hasUpdate
+        ? const Color(0xFF172235)
+        : (_hover ? const Color(0xFF242424) : const Color(0xFF1E1E1E));
+    final Color borderColor = hasUpdate
+        ? AppColors.blue.withValues(alpha: _hover ? 0.75 : 0.5)
+        : (_hover ? AppColors.borderLight : AppColors.border);
+
+    return Tooltip(
+      message: hasUpdate
+          ? '发现新版本 ${result!.latestVersionDisplay}，点击查看更新详情'
+          : '当前版本 ${UpdateService.appVersionDisplay}，点击检查更新',
+      waitDuration: const Duration(milliseconds: 450),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: () => showUpdateDialog(context),
+          behavior: HitTestBehavior.opaque,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             decoration: BoxDecoration(
-              color: const Color(0xFF1E1E1E),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.border),
+              color: bgColor,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: borderColor),
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Icon(Icons.dns_outlined, size: 14, color: AppColors.sky),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    'Docker 服务',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w400,
-                      color: AppColors.textSub,
+                Row(
+                  children: [
+                    Icon(leadingIcon, size: 14, color: iconColor),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'Easy Tunnel',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
                     ),
-                  ),
+                    Text(
+                      provider.currentVersionDisplay,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontFamily: 'Consolas',
+                        color: AppColors.textSub,
+                      ),
+                    ),
+                  ],
                 ),
-                Container(
-                  width: 5,
-                  height: 5,
-                  decoration: const BoxDecoration(
-                    color: AppColors.green,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  '${provider.dockerContainers.length}',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontFamily: 'Consolas',
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.green,
-                  ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    if (checking)
+                      const SizedBox(
+                        width: 10,
+                        height: 10,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.5,
+                          color: AppColors.sky,
+                        ),
+                      )
+                    else
+                      Icon(
+                        hasUpdate
+                            ? Icons.arrow_circle_up_rounded
+                            : Icons.refresh_rounded,
+                        size: 12,
+                        color: hasUpdate ? AppColors.blueLight : AppColors.textSub,
+                      ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        actionText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight:
+                              hasUpdate ? FontWeight.w600 : FontWeight.w400,
+                          color: actionColor,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }

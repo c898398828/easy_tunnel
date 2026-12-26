@@ -1,5 +1,6 @@
 // window_manager 0.7.0 moved the 0.5.x-compatible API to legacy.dart.
 // ignore_for_file: deprecated_member_use
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -34,6 +35,9 @@ class _EasyTunnelAppState extends State<EasyTunnelApp> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (widget.provider.settings.autoCheckUpdates) {
+        unawaited(widget.provider.checkForUpdates(manual: false));
+      }
       _tray = TrayWindowService(
         shouldHideOnClose: () =>
             _trayReady && widget.provider.settings.closeToTray,

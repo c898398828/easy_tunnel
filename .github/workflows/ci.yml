@@ -5,11 +5,15 @@ on:
     branches: [ main ]
     paths:
       - 'app/**'
+      - 'installer/**'
+      - '.github/workflows/release.yml'
       - '.github/workflows/ci.yml'
   pull_request:
     branches: [ main ]
     paths:
       - 'app/**'
+      - 'installer/**'
+      - '.github/workflows/release.yml'
       - '.github/workflows/ci.yml'
 
 jobs:
@@ -45,3 +49,13 @@ jobs:
 
       - name: Build Windows Runner (Release)
         run: flutter build windows --release
+
+      - name: Installer and publishing regressions
+        working-directory: .
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($test in Get-ChildItem installer/tests/*_test.ps1) {
+            & powershell -NoProfile -File $test.FullName
+            if ($LASTEXITCODE -ne 0) { throw "$($test.Name) failed." }
+          }

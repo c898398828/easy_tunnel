@@ -111,7 +111,13 @@ function Get-EasyTunnelRemovalPaths {
         $candidate = [IO.Path]::GetFullPath((Join-Path $root $entry))
         if (-not $candidate.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw '安装清单超出安装目录。' }
         $name = [IO.Path]::GetFileName($candidate)
-        if ($name -in @('config.json', 'device.json', 'usage_history.json') -or $name -like '*.token' -or $name -like '*.local.json' -or $name -like '*.conf') { continue }
+        if ($name -in @('config.json', 'device.json', 'usage_history.json', 'state.xml') -or $name -like '*.token' -or $name -like '*.local.json' -or $name -like '*.conf' -or $name -like '*.bak' -or $name -like '*.log' -or $entry -like '.easy_tunnel_upgrade\*' -or $entry -like 'data\data-migration\*') { continue }
+        $relative = $candidate.Substring($prefix.Length).Replace('/', '\')
+        $managed = $relative -eq 'easy_tunnel.exe' -or
+            ($relative.IndexOf('\') -lt 0 -and $relative.EndsWith('.dll', [StringComparison]::OrdinalIgnoreCase)) -or
+            $relative -in @('data\app.so','data\icudtl.dat','bin\cloudflared.exe','bin\ngrok.exe','Uninstall.cmd','Uninstall.ps1','install_manifest.txt','install_integrity.txt') -or
+            $relative.StartsWith('data\flutter_assets\', [StringComparison]::OrdinalIgnoreCase)
+        if (-not $managed) { throw '安装清单包含无法确认归属的文件。' }
         $current = $candidate
         while ($current -ne $root) {
             if (Test-Path -LiteralPath $current) {
@@ -128,6 +134,7 @@ function Get-EasyTunnelRemovalPaths {
 function Remove-EasyTunnelFiles {
     param([string]$Directory)
     $root = Get-EasyTunnelInstallRoot $Directory
+    if ([IO.File]::Exists((Join-Path $root '.easy_tunnel_upgrade\state.xml'))) { throw '升级尚未完成，请先重新运行匹配的安装器恢复程序。' }
     $manifest = Join-Path $root 'install_manifest.txt'
     if (-not [IO.File]::Exists($manifest)) { throw '未找到安装清单，已保留文件，请重新安装后再卸载。' }
     $entries = @(Get-Content -LiteralPath $manifest -Encoding UTF8) + @('bin\cloudflared.exe', 'bin\ngrok.exe')
@@ -135,7 +142,7 @@ function Remove-EasyTunnelFiles {
     foreach ($file in $files) {
         if ([IO.File]::Exists($file)) { Remove-Item -LiteralPath $file -Force }
     }
-    $reserved = @(Get-EasyTunnelRemovalPaths $root @('Uninstall.cmd', 'Uninstall.ps1', 'install_manifest.txt'))
+    $reserved = @(Get-EasyTunnelRemovalPaths $root @('Uninstall.cmd', 'Uninstall.ps1', 'install_manifest.txt', 'install_integrity.txt'))
     foreach ($file in $reserved) {
         for ($attempt = 0; [IO.File]::Exists($file); $attempt++) {
             try { Remove-Item -LiteralPath $file -Force }
@@ -227,9 +234,27 @@ function Invoke-EasyTunnelUninstall {
         }
         catch [ArgumentException] { }
     }
-    Stop-EasyTunnelProcesses $root
-    Remove-EasyTunnelFiles $root
-    Remove-EasyTunnelRegistration $root
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { $digest = ([BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())))).Replace('-', '').ToLowerInvariant() }
+    finally { $algorithm.Dispose() }
+    $mutex = New-Object Threading.Mutex($false, ('Local\EasyTunnelInstall_' + $digest))
+    $registrationMutex = New-Object Threading.Mutex($false, 'Local\EasyTunnelInstallRegistration')
+    $held = $false
+    $registrationHeld = $false
+    try {
+        try { $held = $mutex.WaitOne([TimeSpan]::FromMinutes(2)) } catch [Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) { throw '另一个安装维护进程正在处理该目录，请稍后重试。' }
+        try { $registrationHeld = $registrationMutex.WaitOne([TimeSpan]::FromMinutes(2)) } catch [Threading.AbandonedMutexException] { $registrationHeld = $true }
+        if (-not $registrationHeld) { throw '另一个安装维护进程正在更新维护项，请稍后重试。' }
+        Stop-EasyTunnelProcesses $root
+        Remove-EasyTunnelFiles $root
+        Remove-EasyTunnelRegistration $root
+    } finally {
+        if ($registrationHeld) { $registrationMutex.ReleaseMutex() }
+        if ($held) { $mutex.ReleaseMutex() }
+        $registrationMutex.Dispose()
+        $mutex.Dispose()
+    }
     Add-Type -AssemblyName System.Windows.Forms
     $null = [Windows.Forms.MessageBox]::Show('Easy Tunnel 已卸载，您的隧道配置和凭据已保留。', 'Easy Tunnel')
 }
