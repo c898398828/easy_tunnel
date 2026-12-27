@@ -6,6 +6,8 @@ on:
     paths:
       - 'app/**'
       - 'installer/**'
+      - 'start-tunnel.sh'
+      - 'tests/start_tunnel_test.sh'
       - '.github/workflows/release.yml'
       - '.github/workflows/sync-r2.yml'
       - '.github/workflows/ci.yml'
@@ -14,6 +16,8 @@ on:
     paths:
       - 'app/**'
       - 'installer/**'
+      - 'start-tunnel.sh'
+      - 'tests/start_tunnel_test.sh'
       - '.github/workflows/release.yml'
       - '.github/workflows/sync-r2.yml'
       - '.github/workflows/ci.yml'
@@ -27,6 +31,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --test installer/tests/release_site.test.mjs
+      - run: bash tests/start_tunnel_test.sh
 
   analyze-and-test:
     name: Flutter Analyze & Test (Windows)

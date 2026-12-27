@@ -43,6 +43,14 @@ const _tunnelB = CloudflareTunnelSummary(
 class _DialogProvider extends TunnelProvider {
   final cloudWrites = <Map<String, dynamic>>[];
   bool currentSnapshot = true;
+  bool failProbe = false;
+  bool dnsConflict = false;
+
+  @override
+  Future<PortStatus> inspectPort(int port) async {
+    if (failProbe) throw const ProcessException('netstat', []);
+    return PortStatus(port: port, inUse: false);
+  }
 
   _DialogProvider()
     : super(
@@ -90,7 +98,7 @@ class _DialogProvider extends TunnelProvider {
     required String zoneId,
     required String hostname,
     String? existingTunnelId,
-    bool allowOverwriteDns = false,
+    CloudflareDnsConflictException? confirmedDns,
   }) async {
     cloudWrites.add({
       'zoneId': zoneId,
@@ -98,6 +106,13 @@ class _DialogProvider extends TunnelProvider {
       'existingTunnelId': existingTunnelId,
       'name': name,
     });
+    if (dnsConflict) {
+      throw CloudflareDnsConflictException(
+        hostname: hostname,
+        targetContent: 'new.cfargotunnel.com',
+        conflictingRecords: const [],
+      );
+    }
     return TunnelModel(id: 'created', name: name, targetPort: targetPort);
   }
 }
@@ -170,6 +185,20 @@ Iterable<String?> _dropdownIds(WidgetTester tester, int index) {
 }
 
 void main() {
+  testWidgets('端口探测失败可重试，不能误报空闲', (tester) async {
+    final provider = _DialogProvider()..failProbe = true;
+    await _pumpDialog(tester, provider);
+    await tester.enterText(_field('8080'), '8080');
+    await tester.tap(find.text('探测端口占用'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法确认端口'), findsOneWidget);
+    expect(find.textContaining('端口 8080 空闲'), findsNothing);
+    provider.failProbe = false;
+    await tester.tap(find.text('探测端口占用'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法确认端口'), findsNothing);
+    expect(find.textContaining('端口 8080 空闲'), findsOneWidget);
+  });
   testWidgets('新建时要求明确选择主域名', (tester) async {
     final provider = _DialogProvider();
     await _pumpDialog(tester, provider);
@@ -243,6 +272,21 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('关闭冲突提示不会再次提交，保留表单供用户更换域名', (tester) async {
+    final provider = _DialogProvider()..dnsConflict = true;
+    await _pumpDialog(tester, provider, mode: '自定义域名');
+    await _selectZone(tester, 'zone-a');
+    await tester.tap(find.text('保存并加入'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请更换域名'), findsOneWidget);
+    expect(find.textContaining('覆盖原记录'), findsNothing);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(provider.cloudWrites, hasLength(1));
+    expect(find.text('web-service'), findsOneWidget);
+    expect(find.text('保存并加入').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('已有 Tunnel 刷新保留 ID 并使用用户的明确选择', (tester) async {
     final provider = _DialogProvider();
     await _pumpDialog(tester, provider, mode: '自定义域名');
@@ -284,9 +328,7 @@ void main() {
       provider.refresh();
       await tester.pumpAndSettle();
       expect(_dropdown(tester, 2).initialValue, isNull);
-      expect(_dropdownIds(tester, 2), [
-        'tunnel-b',
-      ]);
+      expect(_dropdownIds(tester, 2), ['tunnel-b']);
       await tester.tap(find.text('保存并加入'));
       await tester.pumpAndSettle();
       expect(provider.cloudWrites, isEmpty);

@@ -394,60 +394,41 @@ void main() {
     expect(recorded.where((r) => r.method != 'GET'), isEmpty);
   });
 
-  test(
-    'upsertDnsCnameRecord 在 allowOverwrite=true 时删除冲突 A 记录并创建 CNAME',
-    () async {
-      var deletedA = false;
-      var createdCname = false;
-      handler = (req, body) async {
-        if (req.method == 'GET' && req.uri.path == '/zones/z1/dns_records') {
-          await writeJson(req, {
-            'success': true,
-            'result': [
-              {
-                'id': 'rec-a',
-                'type': 'A',
-                'name': 'api.example.com',
-                'content': '1.2.3.4',
-                'proxied': false,
-              },
-            ],
-          });
-          return;
-        }
-        if (req.method == 'DELETE' &&
-            req.uri.path == '/zones/z1/dns_records/rec-a') {
-          deletedA = true;
-          await writeJson(req, {
-            'success': true,
-            'result': {'id': 'rec-a'},
-          });
-          return;
-        }
-        if (req.method == 'POST' && req.uri.path == '/zones/z1/dns_records') {
-          createdCname = true;
-          expect(body?['type'], 'CNAME');
-          expect(body?['content'], 'tun-mine.cfargotunnel.com');
-          await writeJson(req, {
-            'success': true,
-            'result': {'id': 'rec-new-cname'},
-          });
-          return;
-        }
+  for (final type in ['A', 'AAAA', 'CNAME', 'NS']) {
+    test('即使提供旧版确认、相同 ID 和快照也不覆盖已有 $type', () async {
+      final record = {
+        'id': 'original',
+        'type': type,
+        'name': 'app.example.test',
+        'content': switch (type) {
+          'A' => '192.0.2.1',
+          'AAAA' => '2001:db8::1',
+          _ => 'other.example.test',
+        },
+        'proxied': false,
       };
-
-      final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
-      final id = await api.upsertDnsCnameRecord(
-        zoneId: 'z1',
-        hostname: 'api.example.com',
-        tunnelId: 'tun-mine',
-        allowOverwrite: true,
+      handler = (req, body) async {
+        await writeJson(req, {
+          'success': true,
+          'result': [record],
+        });
+      };
+      final api = CloudflareApiService(apiToken: 'fixture', baseUrl: baseUrl);
+      addTearDown(api.close);
+      await expectLater(
+        api.upsertDnsCnameRecord(
+          zoneId: 'zone',
+          hostname: 'app.example.test',
+          tunnelId: 'new-tun',
+          existingRecordId: 'original',
+          allowOverwrite: true,
+          expectedRecords: [CloudflareDnsRecord.fromJson(record)],
+        ),
+        throwsA(isA<CloudflareDnsConflictException>()),
       );
-      expect(deletedA, isTrue);
-      expect(createdCname, isTrue);
-      expect(id, 'rec-new-cname');
-    },
-  );
+      expect(recorded.map((r) => r.method), ['GET']);
+    });
+  }
 
   test('deleteDnsRecord 忽略 404', () async {
     handler = (req, body) async {
@@ -1043,66 +1024,126 @@ void main() {
     },
   );
 
-  test('upsertDnsCnameRecord 删除冲突 A 记录后创建 CNAME 失败时自动恢复原 A 记录', () async {
-    var postAttempts = 0;
-    Map<String, dynamic>? restoredPayload;
-    handler = (req, body) async {
-      if (req.method == 'GET' && req.uri.path == '/zones/z1/dns_records') {
+  for (final status in [400, 409]) {
+    test('最后一次读取后出现并发记录，POST 返回 $status 时只读回冲突详情', () async {
+      var concurrentWrite = false;
+      handler = (req, body) async {
+        if (req.method == 'POST') {
+          concurrentWrite = true;
+          await writeJson(req, {
+            'success': false,
+            'errors': [
+              if (status == 400) {'code': 81053, 'message': 'private detail'},
+            ],
+          }, statusCode: status);
+          return;
+        }
         await writeJson(req, {
           'success': true,
           'result': [
-            {
-              'id': 'rec-a',
-              'type': 'A',
-              'name': 'api.example.com',
-              'content': '1.2.3.4',
-              'proxied': false,
-            },
+            if (concurrentWrite)
+              {
+                'id': 'external',
+                'type': 'CNAME',
+                'name': 'app.example.test',
+                'content': 'other.example.test',
+                'proxied': true,
+              },
           ],
         });
-        return;
-      }
-      if (req.method == 'DELETE' &&
-          req.uri.path == '/zones/z1/dns_records/rec-a') {
-        await writeJson(req, {
-          'success': true,
-          'result': {'id': 'rec-a'},
-        });
-        return;
-      }
-      if (req.method == 'POST' && req.uri.path == '/zones/z1/dns_records') {
-        postAttempts += 1;
-        if (postAttempts == 1) {
-          await writeJson(req, {
-            'success': false,
-            'errors': [],
-          }, statusCode: 500);
-          return;
-        }
-        restoredPayload = body;
-        await writeJson(req, {
-          'success': true,
-          'result': {'id': 'rec-a-restored'},
-        });
-        return;
-      }
-    };
+      };
+      final api = CloudflareApiService(apiToken: 'fixture', baseUrl: baseUrl);
+      addTearDown(api.close);
+      await expectLater(
+        api.writeTunnelDns(
+          zoneId: 'zone',
+          hostname: 'app.example.test',
+          tunnelId: 'remote',
+          allowOverwrite: false,
+          expectedRecords: const [],
+        ),
+        throwsA(
+          isA<CloudflareDnsConflictException>().having(
+            (e) => e.conflictingRecords.single.id,
+            'remote record',
+            'external',
+          ),
+        ),
+      );
+      expect(recorded.map((r) => r.method), ['GET', 'POST', 'GET']);
+    });
+  }
 
-    final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
-    await expectLater(
-      () => api.upsertDnsCnameRecord(
-        zoneId: 'z1',
-        hostname: 'api.example.com',
-        tunnelId: 'tun-mine',
-        allowOverwrite: true,
-      ),
-      throwsA(isA<CloudflareApiException>()),
+  test('同一隧道只读复用已代理 CNAME，不改动未代理记录或自动分配的同名记录', () async {
+    var proxied = true;
+    handler = (req, body) async {
+      await writeJson(req, {
+        'success': true,
+        'result': [
+          {
+            'id': 'original',
+            'type': 'CNAME',
+            'name': 'web.example.com',
+            'content': 'my-tun.cfargotunnel.com',
+            'proxied': proxied,
+            'comment': 'keep',
+          },
+        ],
+      });
+    };
+    final api = CloudflareApiService(apiToken: 'fixture', baseUrl: baseUrl);
+    addTearDown(api.close);
+    Future<String> write({bool createOnly = false}) => api.writeTunnelDns(
+      zoneId: 'z1',
+      hostname: 'web.example.com',
+      tunnelId: 'my-tun',
+      allowOverwrite: false,
+      createOnly: createOnly,
     );
-    expect(postAttempts, 2);
-    expect(restoredPayload?['type'], 'A');
-    expect(restoredPayload?['content'], '1.2.3.4');
-    expect(restoredPayload?['proxied'], isFalse);
+    expect(await write(), 'original');
+    await expectLater(
+      write(createOnly: true),
+      throwsA(isA<CloudflareDnsConflictException>()),
+    );
+    proxied = false;
+    await expectLater(write(), throwsA(isA<CloudflareDnsConflictException>()));
+    expect(recorded.map((r) => r.method), ['GET', 'GET', 'GET']);
   });
+
+  for (final changed in [true, false]) {
+    test('按域名清理前逐条重新读取 DNS，列表返回后目标已变化=$changed', () async {
+      const record = {
+        'id': 'dns-shared',
+        'type': 'CNAME',
+        'name': 'web.example.com',
+        'content': 'my-tun.cfargotunnel.com',
+        'proxied': true,
+      };
+      handler = (req, body) async {
+        final listing = req.uri.path == '/zones/z1/dns_records';
+        await writeJson(req, {
+          'success': true,
+          'result': listing
+              ? [record]
+              : {...record, if (changed) 'content': 'other.cfargotunnel.com'},
+        });
+      };
+      final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+      addTearDown(api.close);
+      final count = await api.deleteDnsRecordsIfTargetsTunnelByHost(
+        zoneId: 'z1',
+        hostname: 'web.example.com',
+        expectedTunnelId: 'my-tun',
+      );
+      expect(count, changed ? 0 : 1);
+      expect(recorded.map((request) => request.method), [
+        'GET',
+        'GET',
+        if (!changed) 'DELETE',
+      ]);
+      expect(recorded[1].uri.path, '/zones/z1/dns_records/dns-shared');
+    });
+  }
 
   test('deleteDnsRecordIfTargetsTunnel 仅在记录仍归属当前 Tunnel 时删除', () async {
     var recordContent = 'other-device-tun.cfargotunnel.com';
@@ -1158,7 +1199,7 @@ void main() {
     expect(deleteCalls, 1);
   });
 
-  test('restoreOverwrittenDnsRecords 恢复原地覆盖的 CNAME，并在被外部修改时安全中止', () async {
+  test('旧版待恢复任务遇到现有 CNAME 时只核对，不能写回旧快照', () async {
     var currentContent = 'new-tun.cfargotunnel.com';
     Map<String, dynamic>? putBody;
     handler = (req, body) async {
@@ -1173,6 +1214,7 @@ void main() {
               'content': currentContent,
               'proxied': true,
               'ttl': 1,
+              ...?putBody,
             },
           ],
         });
@@ -1227,12 +1269,9 @@ void main() {
       writtenRecordId: 'rec-cname',
       previousRecords: prev,
     );
-    expect(ok, isTrue);
-    expect(putBody?['content'], 'old-origin.example.net');
-    expect(putBody?['proxied'], isFalse);
-    expect(putBody?['ttl'], 120);
-    expect(putBody?['comment'], 'keep original');
-    expect(putBody?['tags'], ['owner:original']);
+    expect(ok, isFalse);
+    expect(putBody, isNull);
+    expect(recorded.map((r) => r.method), ['GET']);
 
     // 已被外部修改为其他目标：不再覆盖并返回 false
     putBody = null;
@@ -1248,7 +1287,7 @@ void main() {
     expect(putBody, isNull);
   });
 
-  test('restoreOverwrittenDnsRecords 删除新建 CNAME 并重建原 A 记录', () async {
+  test('旧版待恢复任务不能删除当前 CNAME 并替换为原 A 记录', () async {
     var deletedCname = false;
     Map<String, dynamic>? createdA;
     handler = (req, body) async {
@@ -1256,7 +1295,9 @@ void main() {
         await writeJson(req, {
           'success': true,
           'result': deletedCname
-              ? []
+              ? [
+                  if (createdA != null) {'id': 'rec-a-restored', ...?createdA},
+                ]
               : [
                   {
                     'id': 'rec-new-cname',
@@ -1320,11 +1361,10 @@ void main() {
         ),
       ],
     );
-    expect(ok, isTrue);
-    expect(deletedCname, isTrue);
-    expect(createdA?['type'], 'A');
-    expect(createdA?['content'], '203.0.113.10');
-    expect(createdA?['proxied'], isFalse);
+    expect(ok, isFalse);
+    expect(deletedCname, isFalse);
+    expect(createdA, isNull);
+    expect(recorded.map((r) => r.method), ['GET']);
   });
 
   group('12d8833 Ingress 规则保留', () {
@@ -2264,5 +2304,115 @@ void main() {
     );
 
     expect(recorded.where((request) => request.method == 'DELETE'), isEmpty);
+  });
+
+  for (final change in ['替换 ID', '原 ID 改目标', '增加记录', '更改代理', '记录消失']) {
+    test('确认 DNS 后$change，预检和写入均拒绝覆盖', () async {
+      final api = CloudflareApiService(apiToken: 'fake', baseUrl: baseUrl);
+      addTearDown(api.close);
+      const host = 'app.example.test';
+      const original = {
+        'id': 'prior-record',
+        'name': host,
+        'type': 'A',
+        'content': '192.0.2.1',
+        'proxied': true,
+      };
+      var records = [original];
+      handler = (req, body) async {
+        await writeJson(req, {'success': true, 'result': records});
+      };
+      Future<List<CloudflareDnsRecord>> prepare([
+        CloudflareDnsConflictException? confirmed,
+      ]) => api.prepareTunnelDns(
+        accountId: 'acc',
+        zoneId: 'zone',
+        hostname: host,
+        expectedTunnelId: 'remote',
+        confirmed: confirmed,
+      );
+      late CloudflareDnsConflictException confirmation;
+      try {
+        await prepare();
+        fail('需要显式确认原记录');
+      } on CloudflareDnsConflictException catch (conflict) {
+        confirmation = conflict;
+      }
+      await expectLater(
+        prepare(confirmation),
+        throwsA(isA<CloudflareDnsConflictException>()),
+      );
+      final approved = confirmation.conflictingRecords;
+      expect(confirmation.accountId, 'acc');
+      expect(confirmation.zoneId, 'zone');
+      records = switch (change) {
+        '替换 ID' => [
+          {...original, 'id': 'new-record'},
+        ],
+        '原 ID 改目标' => [
+          {...original, 'content': '192.0.2.2'},
+        ],
+        '增加记录' => [
+          original,
+          {...original, 'id': 'another', 'content': '192.0.2.2'},
+        ],
+        '更改代理' => [
+          {...original, 'proxied': false},
+        ],
+        _ => [],
+      };
+      final changed = throwsA(isA<CloudflareDnsChangedException>());
+      await expectLater(prepare(confirmation), changed);
+      await expectLater(
+        api.writeTunnelDns(
+          zoneId: 'zone',
+          hostname: host,
+          tunnelId: 'remote',
+          allowOverwrite: true,
+          expectedRecords: approved,
+        ),
+        changed,
+      );
+      expect(recorded.where((r) => r.method != 'GET'), isEmpty);
+    });
+  }
+
+  test('确认 CNAME 后换成同名新解析，不能 PUT 到新记录', () async {
+    final api = CloudflareApiService(apiToken: 'fake', baseUrl: baseUrl);
+    addTearDown(api.close);
+    var changed = false;
+    handler = (req, body) async {
+      final record = {
+        'id': changed ? 'new-record' : 'prior-record',
+        'name': 'app.example.test',
+        'type': 'CNAME',
+        'content': changed ? 'another.example.net' : 'previous.example.net',
+        'proxied': true,
+      };
+      await writeJson(req, {
+        'success': true,
+        'result': req.uri.path.endsWith('dns_records') ? [record] : record,
+      });
+    };
+    final prompt = await api.findDnsConflicts(
+      zoneId: 'zone',
+      hostname: 'app.example.test',
+      expectedTunnelId: 'remote',
+    );
+    expect(prompt.single.id, 'prior-record');
+    changed = true;
+    for (final snapshot in [prompt, null]) {
+      await expectLater(
+        api.writeTunnelDns(
+          zoneId: 'zone',
+          hostname: 'app.example.test',
+          tunnelId: 'remote',
+          allowOverwrite: true,
+          expectedRecords: snapshot,
+        ),
+        throwsA(isA<CloudflareDnsChangedException>()),
+      );
+    }
+    expect(recorded.where((r) => r.method != 'GET'), isEmpty);
   });
 }

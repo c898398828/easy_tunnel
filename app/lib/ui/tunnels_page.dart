@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/tunnel_model.dart';
 import '../providers/tunnel_provider.dart';
+import '../services/storage_service.dart';
 import '../theme.dart';
 import 'widgets/log_drawer.dart';
 import 'widgets/new_tunnel_dialog.dart';
@@ -445,6 +446,71 @@ class _QuickQueueStatusBanner extends StatelessWidget {
   }
 }
 
+class _RecoveryActions extends StatefulWidget {
+  final TunnelProvider provider;
+  final PendingCloudCleanup task;
+
+  const _RecoveryActions({required this.provider, required this.task});
+
+  @override
+  State<_RecoveryActions> createState() => _RecoveryActionsState();
+}
+
+class _RecoveryActionsState extends State<_RecoveryActions> {
+  bool busy = false;
+  bool verified = false;
+  String? error;
+
+  Future<void> _check() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.provider.verifyCloudRecovery(widget.task, confirm: verified);
+      if (mounted) setState(() => verified = true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        verified = false;
+        error = e is StateError
+            ? widget.provider.describeError(e.message)
+            : '核对或保存失败，请检查网络、权限和磁盘后重试';
+      });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        error ??
+            (verified
+                ? '核对通过。确认后将再次验证并移除此待办，不会修改云端资源。'
+                : '请在 Cloudflare 控制台处理后重新验证。验证只读取云端状态。'),
+        style: TextStyle(
+          fontSize: 12,
+          color: error == null ? null : AppColors.amber,
+        ),
+      ),
+      TextButton(
+        onPressed: busy ? null : _check,
+        child: Text(
+          busy
+              ? '核对中…'
+              : verified
+              ? '确认已人工处理'
+              : '重新验证',
+        ),
+      ),
+    ],
+  );
+}
+
 class _PendingCloudCleanupsBanner extends StatelessWidget {
   final TunnelProvider provider;
 
@@ -457,46 +523,57 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
         title: const Text('待核对的云端资源'),
         content: SizedBox(
           width: 580,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final item in provider.settings.pendingCloudCleanups)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.hostname ??
-                              item.expectedTunnelName ??
-                              item.tunnelId ??
-                              '待确认资源',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        Text('账号 ${item.accountId ?? '待确认'}'),
-                        if (item.ownerDeviceId != null)
-                          Text('设备 ${item.ownerDeviceId}'),
-                        if (item.tunnelId != null)
-                          Text('Tunnel ${item.tunnelId}'),
-                        if (item.expectedTunnelName != null)
-                          Text('创建名称 ${item.expectedTunnelName}'),
-                        if (item.previousHostname != null)
-                          Text('原域名 ${item.previousHostname}'),
-                        Text(
-                          item.resourceType == 'dns_restore'
-                              ? 'DNS 或路由恢复需要人工核对'
-                              : item.status == 'needs_manual_review'
-                              ? '资源归属或路由需要人工核对'
-                              : item.status == 'needs_verification'
-                              ? '云端操作结果尚未确认'
-                              : '资源清理待重试',
-                        ),
-                      ],
+          child: ListenableBuilder(
+            listenable: provider,
+            builder: (context, _) => SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (provider.settings.pendingCloudCleanups.isEmpty)
+                    const Text('所有待办均已处理'),
+                  for (final item in provider.settings.pendingCloudCleanups)
+                    Padding(
+                      key: ObjectKey(item),
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.hostname ??
+                                item.expectedTunnelName ??
+                                item.tunnelId ??
+                                '待确认资源',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          Text('账号 ${item.accountId ?? '待确认'}'),
+                          if (item.ownerDeviceId != null)
+                            Text('设备 ${item.ownerDeviceId}'),
+                          if (item.tunnelId != null)
+                            Text('Tunnel ${item.tunnelId}'),
+                          if (item.expectedTunnelName != null)
+                            Text('创建名称 ${item.expectedTunnelName}'),
+                          if (item.previousHostname != null)
+                            Text('原域名 ${item.previousHostname}'),
+                          if (item.zoneId != null) Text('Zone ${item.zoneId}'),
+                          if (item.dnsRecordId != null)
+                            Text('DNS ${item.dnsRecordId}'),
+                          Text(
+                            item.resourceType == 'dns_restore'
+                                ? 'DNS 或路由恢复需要人工核对'
+                                : item.requiresManualReview
+                                ? '资源归属或路由需要人工核对'
+                                : item.status == 'needs_verification'
+                                ? '云端操作结果尚未确认'
+                                : '资源清理待重试',
+                          ),
+                          if (item.requiresRecovery)
+                            _RecoveryActions(provider: provider, task: item),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -513,13 +590,7 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = provider.settings.pendingCloudCleanups;
-    final manualCount = items
-        .where(
-          (e) =>
-              e.status == 'needs_manual_review' ||
-              e.resourceType == 'dns_restore',
-        )
-        .length;
+    final manualCount = items.where((e) => e.requiresManualReview).length;
     final verifyCount = items
         .where(
           (e) =>
@@ -539,7 +610,7 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
     if (failedCount > 0) summaryParts.add('$failedCount 条清理失败');
 
     final description = manualCount > 0 && !hasAutoCleanable
-        ? '检测到 $manualCount 条需人工核对的 Cloudflare 云端记录（如 DNS 覆盖恢复失败，已保护对应 Tunnel 不自动删除），请前往 Cloudflare 控制台确认后再清理。'
+        ? '有 $manualCount 条 Cloudflare 记录待人工核对。请在控制台处理后，打开“查看待办”重新验证。'
         : '检测到 ${items.length} 条未完成回滚的 Cloudflare 云端资源（${summaryParts.join("，")}），建议及时核对清理以免残留孤儿记录。';
 
     return Container(
@@ -571,18 +642,24 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
           InkWell(
             onTap: canReconcile
                 ? () async {
-                    final cleaned = await provider
-                        .reconcilePendingCloudCleanups();
+                    final int cleaned;
+                    try {
+                      cleaned = await provider.reconcilePendingCloudCleanups();
+                    } catch (_) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('云端核对未完成，请检查账号、网络和存储权限后重试'),
+                        ),
+                      );
+                      return;
+                    }
                     if (!context.mounted) return;
                     final remainingItems =
                         provider.settings.pendingCloudCleanups;
                     final remaining = remainingItems.length;
                     final remainingManual = remainingItems
-                        .where(
-                          (e) =>
-                              e.status == 'needs_manual_review' ||
-                              e.resourceType == 'dns_restore',
-                        )
+                        .where((e) => e.requiresManualReview)
                         .length;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(

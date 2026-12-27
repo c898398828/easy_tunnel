@@ -637,6 +637,66 @@ void main() {
       expect(provider.portStatuses['stale-port']!.pid, 50102);
     });
 
+    test('命令卡住不阻塞启动，刷新到期释放名额，迟来的结果不能覆盖新状态', () async {
+      final slow = Completer<ProcessResult>();
+      final entered = Completer<void>();
+      var calls = 0;
+      final service = PortMonitorService(
+        timeout: const Duration(seconds: 5),
+        runner: (exe, args) async {
+          if (exe == 'netstat' && ++calls == 1) {
+            entered.complete();
+            return slow.future;
+          }
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+      storage.stored.tunnels.addAll([
+        ngrokTunnel('slow'),
+        ngrokTunnel('other').copyWith(targetPort: 8081),
+      ]);
+      final checked = TunnelProvider(
+        storage: storage,
+        deps: _FakeDependencies(directory),
+        engine: engine,
+        portMonitor: service,
+        docker: DockerService(
+          runner: (e, a) async => ProcessResult(0, 0, '', ''),
+        ),
+        monitorRequestLimits: const RequestLimits(
+          connect: Duration(seconds: 1),
+          headers: Duration(seconds: 1),
+          idle: Duration(seconds: 1),
+          total: Duration(milliseconds: 250),
+        ),
+      );
+      addTearDown(checked.dispose);
+      const bound = Duration(seconds: 2);
+      try {
+        await checked.init().timeout(bound);
+        await entered.future.timeout(bound);
+        final refresh = checked.inspectAllPorts();
+        await _waitUntil(() => checked.portStatuses.containsKey('other'));
+        expect(calls, 2);
+        await refresh.timeout(bound);
+        expect(checked.portStatuses.containsKey('slow'), isFalse);
+        await checked.inspectAllPorts().timeout(bound);
+        expect(calls, 4);
+        expect(checked.portStatuses['slow']!.inUse, isFalse);
+      } finally {
+        slow.complete(
+          ProcessResult(
+            0,
+            0,
+            '  TCP    127.0.0.1:8787    0.0.0.0:0    LISTENING    9412\r\n',
+            '',
+          ),
+        );
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(checked.portStatuses['slow']!.inUse, isFalse);
+    });
+
     test('巡检等待期间新增记录不会使遍历抛出并发修改异常', () async {
       await provider.addTunnel(ngrokTunnel('inspecting'));
       await Future<void>.delayed(Duration.zero);
@@ -723,7 +783,7 @@ void main() {
         if (sockets.length > peak) peak = sockets.length;
         void ended() {
           sockets.remove(socket);
-          if (requests == 4 && sockets.isEmpty && !closed.isCompleted) {
+          if (requests == 6 && sockets.isEmpty && !closed.isCompleted) {
             closed.complete();
           }
         }
@@ -766,7 +826,7 @@ void main() {
       }
       await Future.wait(probing);
       await closed.future.timeout(const Duration(seconds: 3));
-      expect(requests, 4);
+      expect(requests, 6);
       expect(peak, lessThanOrEqualTo(4));
       expect(sockets, isEmpty);
     });
@@ -1191,5 +1251,139 @@ void main() {
     await initialization;
     await start;
     expect(engine.startCount, 1);
+  });
+
+  test('未监听的业务端口不能用作监控端口', () async {
+    final port = await TunnelEngine.allocateFreeMetricsPort(
+      preferredStart: 20241,
+    );
+    provider.settings.metricsPort = port;
+    provider.tunnels.add(ngrokTunnel('other').copyWith(targetPort: port + 1));
+    final t = TunnelModel(
+      id: 'local',
+      name: 'local',
+      provider: 'cloudflare',
+      mode: 'quick',
+      targetPort: port,
+    );
+    await provider.addTunnel(t);
+    await provider.startTunnel(t.id);
+    expect(engine.startedModels.single.targetPort, port);
+    final metrics = Uri.parse(t.metricsUrl!).port;
+    final args = TunnelEngine.buildInvocation(
+      engine.startedModels.single,
+      cloudflaredPath: 'fake',
+      ngrokPath: 'fake',
+      metricsPort: metrics,
+    ).arguments;
+    expect(metrics, isNot(port));
+    expect(metrics, isNot(port + 1));
+    expect(args, contains('127.0.0.1:$metrics'));
+    expect(args, contains('http://127.0.0.1:$port'));
+  });
+  for (final (providerName, mode) in [
+    ('cloudflared', 'quick'),
+    ('cloudflare', 'other'),
+    ('ngrok', 'bad'),
+  ]) {
+    test('拒绝未知的服务商或模式 $providerName $mode', () async {
+      final t = TunnelModel(
+        id: 'unknown',
+        name: 'unknown',
+        targetPort: 8080,
+        provider: providerName,
+        mode: mode,
+      );
+      expect(
+        () => AppConfig.fromJson({
+          'tunnels': [t.toJson()],
+        }, strict: true),
+        throwsFormatException,
+      );
+      expect(
+        () => TunnelEngine.buildInvocation(
+          t,
+          cloudflaredPath: 'fake',
+          ngrokPath: 'fake',
+        ),
+        throwsFormatException,
+      );
+      provider.tunnels.add(t);
+      await provider.startTunnel(t.id);
+      expect(engine.startCount, 0);
+      expect(t.status, TunnelStatus.error);
+    });
+  }
+
+  test('路径中包含 200 时按真实状态统计 500 错误', () async {
+    final t = ngrokTunnel('numeric');
+    await provider.addTunnel(t);
+    await provider.startTunnel(t.id);
+    engine.handles[t.id]!.onLine('GET /invoice/200 status=500');
+    expect(t.successCount, 0);
+    expect(t.errorCount, 1);
+  });
+  test('四条并发隧道均能获得端口巡检和延迟探测', () async {
+    final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => http.close(force: true));
+    var metricsRequests = 0;
+    http.listen((r) async {
+      if (r.uri.path == '/metrics') {
+        metricsRequests++;
+        r.response.write('cloudflared_tunnel_total_requests 0\n');
+      }
+      await r.response.close();
+    });
+    for (int i = 0; i < 4; ++i) {
+      provider.tunnels.add(
+        TunnelModel(
+            id: 'poll$i',
+            name: 'poll$i',
+            targetPort: http.port,
+            provider: 'cloudflare',
+            mode: 'quick',
+          )
+          ..status = TunnelStatus.running
+          ..metricsUrl = 'http://127.0.0.1:${http.port}/metrics',
+      );
+    }
+    await provider.inspectAllPorts();
+    expect(provider.portStatuses.keys, hasLength(4));
+    await _waitUntil(
+      () =>
+          metricsRequests == 4 &&
+          provider.tunnels.every((t) => t.lastProbeOk != null),
+    );
+    expect(provider.tunnels.map((t) => t.lastProbeOk), everyElement(isTrue));
+  });
+  test('Docker 迟到的旧响应不会覆盖较新结果', () async {
+    var calls = 0;
+    final old = Completer<ProcessResult>();
+    final d = TunnelProvider(
+      storage: storage,
+      deps: _FakeDependencies(directory),
+      engine: engine,
+      portMonitor: monitor,
+      docker: DockerService(
+        runner: (e, a) async {
+          if (++calls == 1) return old.future;
+          return ProcessResult(
+            0,
+            0,
+            'two|current|127.0.0.1:9898->80/tcp|Up',
+            '',
+          );
+        },
+      ),
+    );
+    addTearDown(d.dispose);
+    final first = d.refreshDocker();
+    await d.refreshDocker();
+    expect(d.dockerContainers.single.name, 'current');
+    old.complete(
+      ProcessResult(0, 0, 'one|obsolete|127.0.0.1:7777->80/tcp|Up', ''),
+    );
+    await first;
+    expect(d.dockerContainers.single.name, 'current');
   });
 }

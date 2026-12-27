@@ -204,30 +204,6 @@ class _FakeCloudflareApi extends CloudflareApiService {
   }
 
   @override
-  Future<List<CloudflareDnsRecord>> findDnsConflicts({
-    required String zoneId,
-    required String hostname,
-    String? expectedTunnelId,
-    String? allowedRecordId,
-  }) async {
-    final normalized = hostname.trim().toLowerCase();
-    final existing = dnsByHostname[normalized] ?? const [];
-    final expectedContent =
-        expectedTunnelId != null && expectedTunnelId.isNotEmpty
-        ? '$expectedTunnelId.cfargotunnel.com'.toLowerCase()
-        : null;
-    return existing.where((r) {
-      if (allowedRecordId != null && r.id == allowedRecordId) return false;
-      if (expectedContent != null &&
-          r.type.toUpperCase() == 'CNAME' &&
-          r.content.trim().toLowerCase() == expectedContent) {
-        return false;
-      }
-      return true;
-    }).toList();
-  }
-
-  @override
   Future<void> bindTunnelRoute({
     required String accountId,
     required String tunnelId,
@@ -299,64 +275,13 @@ class _FakeCloudflareApi extends CloudflareApiService {
   }
 
   @override
-  Future<String> createDnsRecord({
-    required String zoneId,
-    required String type,
-    required String name,
-    required String content,
-    bool proxied = true,
-    int ttl = 1,
-    Map<String, dynamic> attributes = const {},
-  }) async {
-    final id = 'dns-restored-${++_dnsSeq}';
-    dnsByHostname
-        .putIfAbsent(name, () => [])
-        .add(
-          CloudflareDnsRecord(
-            id: id,
-            type: type,
-            name: name,
-            content: content,
-            proxied: proxied,
-            ttl: ttl,
-            attributes: attributes,
-          ),
-        );
-    return id;
-  }
-
-  @override
-  Future<String> updateDnsRecord({
-    required String zoneId,
-    required String recordId,
-    required String type,
-    required String name,
-    required String content,
-    bool proxied = true,
-    int ttl = 1,
-    Map<String, dynamic> attributes = const {},
-  }) async {
-    dnsByHostname[name] = [
-      CloudflareDnsRecord(
-        id: recordId,
-        type: type,
-        name: name,
-        content: content,
-        proxied: proxied,
-        ttl: ttl,
-        attributes: attributes,
-      ),
-    ];
-    return recordId;
-  }
-
-  @override
   Future<String> upsertDnsCnameRecord({
     required String zoneId,
     required String hostname,
     required String tunnelId,
     String? existingRecordId,
     bool allowOverwrite = false,
+    List<CloudflareDnsRecord>? expectedRecords,
     bool createOnly = false,
   }) async {
     if (failOnUpsertDns) {
@@ -370,13 +295,15 @@ class _FakeCloudflareApi extends CloudflareApiService {
       expectedTunnelId: tunnelId,
       allowedRecordId: existingRecordId,
     );
-    if (conflicts.isNotEmpty && !allowOverwrite) {
+    if (conflicts.isNotEmpty) {
       throw CloudflareDnsConflictException(
         hostname: normalized,
         targetContent: target,
         conflictingRecords: conflicts,
       );
     }
+    final current = dnsByHostname[normalized]?.firstOrNull;
+    if (current != null) return current.id;
     _dnsSeq += 1;
     final recId = 'dns-$_dnsSeq';
     dnsByHostname[normalized] = [
@@ -476,13 +403,18 @@ class _Review3CloudflareApi extends _FakeCloudflareApi {
   Future<Map<String, dynamic>?> getTunnelConfiguration({
     required String accountId,
     required String tunnelId,
-  }) async => {
-    'ingress': [
-      for (final route in (routePorts[tunnelId] ?? {}).entries)
-        {'hostname': route.key, 'service': 'http://localhost:${route.value}'},
-      {'service': 'http_status:404'},
-    ],
-  };
+  }) async => deletedTunnelIds.contains(tunnelId)
+      ? null
+      : {
+          'ingress': [
+            for (final route in (routePorts[tunnelId] ?? {}).entries)
+              {
+                'hostname': route.key,
+                'service': 'http://localhost:${route.value}',
+              },
+            {'service': 'http_status:404'},
+          ],
+        };
 
   @override
   Future<void> setTunnelConfiguration({
@@ -526,29 +458,18 @@ class _Review3CloudflareApi extends _FakeCloudflareApi {
     required String tunnelId,
     String? existingRecordId,
     bool allowOverwrite = false,
+    List<CloudflareDnsRecord>? expectedRecords,
     bool createOnly = false,
   }) async {
-    final previous = dnsByHostname[hostname]?.firstOrNull;
-    final createdId = await super.upsertDnsCnameRecord(
+    final recordId = await super.upsertDnsCnameRecord(
       zoneId: zoneId,
       hostname: hostname,
       tunnelId: tunnelId,
       existingRecordId: existingRecordId,
       allowOverwrite: allowOverwrite,
+      expectedRecords: expectedRecords,
       createOnly: createOnly,
     );
-    final recordId = !createOnly && previous?.type == 'CNAME'
-        ? previous!.id
-        : createdId;
-    dnsByHostname[hostname] = [
-      CloudflareDnsRecord(
-        id: recordId,
-        type: 'CNAME',
-        name: hostname,
-        content: '$tunnelId.cfargotunnel.com',
-        proxied: true,
-      ),
-    ];
     if (loseDnsResponse) {
       _dnsResponseLost = true;
       throw const SocketException('response lost after remote DNS write');
@@ -565,58 +486,6 @@ class _Review3CloudflareApi extends _FakeCloudflareApi {
       throw const SocketException('DNS read-back unavailable');
     }
     return super.listDnsRecords(zoneId: zoneId, hostname: hostname);
-  }
-
-  @override
-  Future<String> createDnsRecord({
-    required String zoneId,
-    required String type,
-    required String name,
-    required String content,
-    bool proxied = true,
-    int ttl = 1,
-    Map<String, dynamic> attributes = const {},
-  }) async {
-    final recordId = 'restored-${dnsByHostname[name]?.length ?? 0}';
-    dnsByHostname
-        .putIfAbsent(name, () => [])
-        .add(
-          CloudflareDnsRecord(
-            id: recordId,
-            type: type,
-            name: name,
-            content: content,
-            proxied: proxied,
-            ttl: ttl,
-            attributes: attributes,
-          ),
-        );
-    return recordId;
-  }
-
-  @override
-  Future<String> updateDnsRecord({
-    required String zoneId,
-    required String recordId,
-    required String type,
-    required String name,
-    required String content,
-    bool proxied = true,
-    int ttl = 1,
-    Map<String, dynamic> attributes = const {},
-  }) async {
-    dnsByHostname[name] = [
-      CloudflareDnsRecord(
-        id: recordId,
-        type: type,
-        name: name,
-        content: content,
-        proxied: proxied,
-        ttl: ttl,
-        attributes: attributes,
-      ),
-    ];
-    return recordId;
   }
 
   @override
@@ -739,7 +608,6 @@ void main() {
         targetPort: 8080,
         hostname: 'taken.example.com',
         zoneId: 'z1',
-        allowOverwriteDns: false,
       ),
       throwsA(isA<CloudflareDnsConflictException>()),
     );
@@ -891,18 +759,49 @@ void main() {
 
     expect(provider.tunnelById('leg1')!.isLegacySharedCloudflare, isTrue);
 
-    // 首次不确认覆盖时抛冲突，且不提前创建远端 Tunnel
+    // 使用首次预检返回的冲突对象确认，不重新构造授权。
+    late CloudflareDnsConflictException confirmation;
+    try {
+      await provider.migrateLegacyCloudflareTunnel('leg1');
+      fail('未确认应抛出冲突');
+    } on CloudflareDnsConflictException catch (conflict) {
+      confirmation = conflict;
+    }
+    expect(api.createdTunnelNames, isEmpty);
+
+    final original = api.dnsByHostname['legacy.example.com']!;
+    api.dnsByHostname['legacy.example.com'] = [
+      const CloudflareDnsRecord(
+        id: 'new',
+        type: 'CNAME',
+        name: 'legacy.example.com',
+        content: 'other.example.com',
+        proxied: true,
+      ),
+    ];
     await expectLater(
-      () => provider.migrateLegacyCloudflareTunnel('leg1'),
+      provider.migrateLegacyCloudflareTunnel(
+        'leg1',
+        confirmedDns: confirmation,
+      ),
+      throwsA(isA<CloudflareDnsChangedException>()),
+    );
+    expect(api.createdTunnelNames, isEmpty);
+    expect(api.dnsByHostname['legacy.example.com']!.single.id, 'new');
+    api.dnsByHostname['legacy.example.com'] = original;
+
+    // 即使传入旧版确认，仍需用户在 Cloudflare 手动处理后重试。
+    await expectLater(
+      provider.migrateLegacyCloudflareTunnel(
+        'leg1',
+        confirmedDns: confirmation,
+      ),
       throwsA(isA<CloudflareDnsConflictException>()),
     );
     expect(api.createdTunnelNames, isEmpty);
-
-    // 确认覆盖后完成迁移
-    await provider.migrateLegacyCloudflareTunnel(
-      'leg1',
-      allowOverwriteDns: true,
-    );
+    expect(api.dnsByHostname['legacy.example.com']!.single.id, 'legacy-dns');
+    api.dnsByHostname.remove('legacy.example.com');
+    await provider.migrateLegacyCloudflareTunnel('leg1');
     final migrated = provider.tunnelById('leg1')!;
     expect(migrated.managedByApp, isTrue);
     expect(migrated.hasDedicatedCloudflareTunnel, isTrue);
@@ -1263,6 +1162,76 @@ void main() {
       return provider;
     }
 
+    test('改名时遇到已占用的域名，保留原绑定和目标域名的解析', () async {
+      final api = _Review3CloudflareApi();
+      final provider = ready(_FakeStorage(), api);
+      const oldHost = 'old.example.com';
+      const taken = 'taken.example.com';
+      final tunnel = await provider.createCloudflareCustomTunnel(
+        name: 'Web',
+        targetPort: 8080,
+        zoneId: 'z1',
+        hostname: oldHost,
+      );
+      final initial = api.dnsByHostname[oldHost]!.single;
+      api.dnsByHostname[taken] = const [
+        CloudflareDnsRecord(
+          id: 'external',
+          type: 'A',
+          name: taken,
+          content: '192.0.2.30',
+          proxied: false,
+        ),
+      ];
+      await expectLater(
+        provider.updateTunnelWithCloudSync(
+          tunnel.copyWith(customDomain: taken),
+          zoneId: 'z1',
+        ),
+        throwsA(isA<CloudflareDnsConflictException>()),
+      );
+      expect(provider.tunnelById(tunnel.id)!.customDomain, oldHost);
+      expect(api.routePorts[tunnel.cloudflareTunnelId], {oldHost: 8080});
+      expect(api.dnsByHostname[oldHost]!.single, same(initial));
+      expect(api.dnsByHostname[taken]!.single.id, 'external');
+      expect(api.deletedDnsRecordIds, isEmpty);
+      expect(provider.settings.pendingCloudCleanups, isEmpty);
+    });
+
+    test('复用路由期间其他设备抢先添加解析，只回滚本次新增的路由', () async {
+      final api = _Review3CloudflareApi()..bindingGate = Completer<void>();
+      final provider = ready(_FakeStorage(), api);
+      const host = 'race.example.com';
+      final creation = provider.createCloudflareCustomTunnel(
+        name: 'Web',
+        targetPort: 8080,
+        zoneId: 'z1',
+        hostname: host,
+        existingTunnelId: 'existing-tun',
+      );
+      await api.bindingEntered.future.timeout(const Duration(seconds: 2));
+      api.dnsByHostname[host] = const [
+        CloudflareDnsRecord(
+          id: 'external',
+          type: 'CNAME',
+          name: host,
+          content: 'other.example.com',
+          proxied: true,
+        ),
+      ];
+      api.bindingGate!.complete();
+      await expectLater(
+        creation,
+        throwsA(isA<CloudflareDnsConflictException>()),
+      );
+      expect(api.dnsByHostname[host]!.single.id, 'external');
+      expect(api.deletedDnsRecordIds, isEmpty);
+      expect(api.deletedTunnelIds, isEmpty);
+      expect(api.routePorts['existing-tun']?.containsKey(host), isFalse);
+      expect(provider.settings.pendingCloudCleanups, isEmpty);
+      expect(provider.tunnels, isEmpty);
+    });
+
     test('删除自动创建记录时保留另一条记录复用的 Tunnel', () async {
       final api = _Review3CloudflareApi();
       final provider = ready(_FakeStorage(), api);
@@ -1424,18 +1393,9 @@ void main() {
       );
     });
 
-    test('迁移 DNS 在远端成功但响应丢失时恢复旧目标再清理新 Tunnel', () async {
+    test('手动处理冲突后迁移，远端创建成功但响应丢失时只清理本次新增资源', () async {
       final api = _Review3CloudflareApi()..loseDnsResponse = true;
       final provider = ready(_FakeStorage(), api);
-      api.dnsByHostname['legacy.example.com'] = const [
-        CloudflareDnsRecord(
-          id: 'legacy-dns',
-          type: 'CNAME',
-          name: 'legacy.example.com',
-          content: 'old-shared.cfargotunnel.com',
-          proxied: true,
-        ),
-      ];
       await provider.addTunnel(
         TunnelModel(
           id: 'legacy',
@@ -1447,16 +1407,11 @@ void main() {
       );
 
       await expectLater(
-        provider.migrateLegacyCloudflareTunnel(
-          'legacy',
-          zoneId: 'z1',
-          allowOverwriteDns: true,
-        ),
+        provider.migrateLegacyCloudflareTunnel('legacy', zoneId: 'z1'),
         throwsA(isA<SocketException>()),
       );
 
-      final target = api.dnsByHostname['legacy.example.com']!.single.content;
-      expect(target, 'old-shared.cfargotunnel.com');
+      expect(api.dnsByHostname['legacy.example.com'], isEmpty);
       expect(api.deletedTunnelIds, ['created-tun-1']);
     });
 
@@ -1545,22 +1500,12 @@ void main() {
       );
     });
 
-    test('迁移响应丢失且读回失败时保留新 Tunnel 及持久化原 DNS 快照', () async {
+    test('迁移新建解析后响应丢失且读回失败时保留新 Tunnel 及写入前的空快照', () async {
       final storage = _FakeStorage();
       final api = _Review3CloudflareApi()
         ..loseDnsResponse = true
         ..failVerificationAfterResponseLoss = true;
       final provider = ready(storage, api);
-      api.dnsByHostname['legacy.example.com'] = const [
-        CloudflareDnsRecord(
-          id: 'legacy-dns',
-          type: 'CNAME',
-          name: 'legacy.example.com',
-          content: 'old-shared.cfargotunnel.com',
-          proxied: false,
-          ttl: 120,
-        ),
-      ];
       await provider.addTunnel(
         TunnelModel(
           id: 'legacy',
@@ -1572,11 +1517,7 @@ void main() {
       );
 
       await expectLater(
-        provider.migrateLegacyCloudflareTunnel(
-          'legacy',
-          zoneId: 'z1',
-          allowOverwriteDns: true,
-        ),
+        provider.migrateLegacyCloudflareTunnel('legacy', zoneId: 'z1'),
         throwsA(isA<SocketException>()),
       );
 
@@ -1584,11 +1525,7 @@ void main() {
       final pending = (await storage.load()).settings.pendingCloudCleanups
           .singleWhere((item) => item.resourceType == 'dns_restore');
       expect(pending.resourceType, 'dns_restore');
-      expect(
-        pending.previousDnsRecords.single['content'],
-        'old-shared.cfargotunnel.com',
-      );
-      expect(pending.previousDnsRecords.single['ttl'], 120);
+      expect(pending.previousDnsRecords, isEmpty);
       expect(pending.tunnelId, 'created-tun-1');
     });
 

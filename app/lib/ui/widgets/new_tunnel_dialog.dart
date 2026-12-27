@@ -33,6 +33,7 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
   int _selectionGeneration = 0;
   String? _selectionNotice;
   PortStatus? _probe;
+  bool _probeFailed = false;
   bool _probing = false;
   bool _isSaving = false;
   late final String _recordId;
@@ -120,14 +121,24 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
     if (!mounted) return;
     final port = int.tryParse(_portCtrl.text.trim());
     if (port == null || port < 1 || port > 65535) return;
-    setState(() => _probing = true);
-    final provider = context.read<TunnelProvider>();
-    final result = await provider.inspectPort(port);
-    if (!mounted) return;
     setState(() {
-      _probe = result;
-      _probing = false;
+      _probing = true;
+      _probe = null;
+      _probeFailed = false;
     });
+    final provider = context.read<TunnelProvider>();
+    try {
+      final result = await provider.inspectPort(port);
+      if (mounted && int.tryParse(_portCtrl.text.trim()) == port) {
+        setState(() => _probe = result);
+      }
+    } catch (_) {
+      if (mounted && int.tryParse(_portCtrl.text.trim()) == port) {
+        setState(() => _probeFailed = true);
+      }
+    } finally {
+      if (mounted) setState(() => _probing = false);
+    }
   }
 
   Future<void> _killProbed() async {
@@ -151,6 +162,8 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
         setState(() {
           _dockerSelection = c.name;
           _portCtrl.text = c.hostPorts.first.toString();
+          _probe = null;
+          _probeFailed = false;
           if (_nameCtrl.text.isEmpty) _nameCtrl.text = c.name;
         });
         return;
@@ -308,49 +321,34 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
       final dockerContainerName = _dockerSelection;
       final useExisting = _cfBindingMode == 'existing';
       try {
-        Future<void> runCreate({required bool allowOverwriteDns}) {
-          final currentScope = (
-            provider.settings.cloudflareAccountId.trim(),
-            provider.settings.cloudflareApiToken,
-          );
-          if (selectionScope != currentScope ||
-              _resolveZone(provider)?.id != selectedZone.id ||
-              (useExisting &&
-                  !_tunnelChoices(
-                    provider,
-                  ).any((tunnel) => tunnel.id == selectedExistingTunnelId))) {
-            throw StateError('Cloudflare 账号或所选资源已变更，请重新选择');
-          }
-          return provider.createCloudflareCustomTunnel(
-            id: _recordId,
-            name: name,
-            targetPort: port,
-            dockerContainerName: dockerContainerName,
-            zoneId: selectedZone.id,
-            hostname: fullCustomDomain!,
-            existingTunnelId: useExisting ? selectedExistingTunnelId : null,
-            allowOverwriteDns: allowOverwriteDns,
-          );
+        final currentScope = (
+          provider.settings.cloudflareAccountId.trim(),
+          provider.settings.cloudflareApiToken,
+        );
+        if (selectionScope != currentScope ||
+            _resolveZone(provider)?.id != selectedZone.id ||
+            (useExisting &&
+                !_tunnelChoices(provider)
+                    .any((tunnel) => tunnel.id == selectedExistingTunnelId))) {
+          throw StateError('Cloudflare 账号或所选资源已变更，请重新选择');
         }
-
-        try {
-          await runCreate(allowOverwriteDns: false);
-        } on CloudflareDnsConflictException catch (conflict) {
-          if (!mounted) return;
-          final confirmed = await showCloudflareDnsConflictDialog(
-            context,
-            conflict,
-          );
-          if (!confirmed) {
-            if (mounted) setState(() => _isSaving = false);
-            return;
-          }
-          await runCreate(allowOverwriteDns: true);
-        }
-
+        await provider.createCloudflareCustomTunnel(
+          id: _recordId,
+          name: name,
+          targetPort: port,
+          dockerContainerName: dockerContainerName,
+          zoneId: selectedZone.id,
+          hostname: fullCustomDomain!,
+          existingTunnelId: useExisting ? selectedExistingTunnelId : null,
+        );
         if (!mounted) return;
         setState(() => _isSaving = false);
         Navigator.pop(context);
+        return;
+      } on CloudflareDnsConflictException catch (conflict) {
+        if (!mounted) return;
+        setState(() => _isSaving = false);
+        await showCloudflareDnsConflictDialog(context, conflict);
         return;
       } catch (e) {
         if (!mounted) return;
@@ -563,6 +561,10 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
                             width: 130,
                             child: TextField(
                               controller: _portCtrl,
+                              onChanged: (_) => setState(() {
+                                _probe = null;
+                                _probeFailed = false;
+                              }),
                               keyboardType: TextInputType.number,
                               style: const TextStyle(
                                 fontSize: 13,
@@ -626,6 +628,16 @@ class _NewTunnelDialogState extends State<NewTunnelDialog> {
                       if (_probe != null) ...[
                         const SizedBox(height: 8),
                         _ProbeResult(probe: _probe!, onKill: _killProbed),
+                      ],
+                      if (_probeFailed) ...[
+                        const SizedBox(height: 8),
+                        const Text(
+                          '暂时无法确认端口占用情况，请重试。',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.amber,
+                          ),
+                        ),
                       ],
 
                       const SizedBox(height: 14),

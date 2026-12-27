@@ -67,6 +67,7 @@ Traditional solutions present frequent headaches:
 - 🌐 **Flexible Dual-Mode Domains**
   - **Quick Zero-Config Mode**: Instant temporary public URL (`*.trycloudflare.com`), zero registration needed;
   - **Custom Branded Domains**: Sync owned domains via Cloudflare API Token with dedicated per-record Tunnels (multi-device safe, independent start/stop), DNS conflict detection, and verified cloud cleanup.
+    - If creating, renaming, or migrating a tunnel encounters a DNS conflict, Easy Tunnel leaves the existing records intact. Choose another hostname or resolve the conflict in Cloudflare before retrying. An existing proxied CNAME pointing to the same tunnel can be reused without changing its settings.
 - 📊 **Dynamic Observability Dashboard**
   - Smooth semi-circular tunnel uptime gauge;
   - Interactive request volume and latency charts across multiple time horizons (`10 Minutes`, `1 Hour`, `1 Day`, `1 Week`, `1 Month`, and `Custom`);

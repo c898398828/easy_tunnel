@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'parsers.dart';
+import 'request_executor.dart';
 
 typedef CommandRunner = Future<ProcessResult> Function(
-    String executable, List<String> arguments);
+  String executable,
+  List<String> arguments,
+);
 
 class PortStatus {
   final int port;
@@ -20,28 +24,83 @@ class PortStatus {
 }
 
 class PortMonitorService {
-  final CommandRunner _run;
+  final CommandRunner? _runner;
+  final Duration timeout;
 
-  PortMonitorService({CommandRunner? runner}) : _run = runner ?? Process.run;
+  PortMonitorService({this._runner, Duration? timeout})
+    : timeout = timeout ?? RequestLimits.monitoring.total;
+
+  Future<ProcessResult> _run(
+    String executable,
+    List<String> arguments, {
+    Duration? remaining,
+  }) async {
+    final limit = remaining ?? timeout;
+    if (limit <= Duration.zero) throw TimeoutException('$executable 超时');
+    final runner = _runner;
+    if (runner != null) return runner(executable, arguments).timeout(limit);
+
+    // 超时既要结束等待，也要终止本次启动的进程，包括超时后才启动完成的情况。
+    Process? child;
+    var expired = false;
+    Future<ProcessResult> run() async {
+      final process = await Process.start(executable, arguments);
+      child = process;
+      if (expired) process.kill();
+      final output = await (
+        process.exitCode,
+        process.stdout.transform(systemEncoding.decoder).join(),
+        process.stderr.drain<void>(),
+      ).wait;
+      return ProcessResult(process.pid, output.$1, output.$2, '');
+    }
+
+    return run().timeout(
+      limit,
+      onTimeout: () {
+        expired = true;
+        child?.kill();
+        throw TimeoutException('$executable 超时', limit);
+      },
+    );
+  }
 
   Future<PortStatus> inspect(int port) async {
-    final net = await _run('netstat', ['-ano', '-p', 'tcp']);
+    final elapsed = Stopwatch()..start();
+    const args = ['-ano', '-p', 'tcp'];
+    final net = await _run('netstat', args);
+    if (net.exitCode != 0) {
+      throw ProcessException('netstat', args, '端口检测失败', net.exitCode);
+    }
     final pid = parseNetstatListeningPid((net.stdout as String?) ?? '', port);
     if (pid == null || pid == 0) {
       return PortStatus(port: port, inUse: false);
     }
     String? name;
     try {
-      final tl = await _run(
-          'tasklist', ['/FI', 'PID eq $pid', '/FO', 'CSV', '/NH']);
-      name = parseTasklistName((tl.stdout as String?) ?? '');
+      final tl = await _run('tasklist', [
+        '/FI',
+        'PID eq $pid',
+        '/FO',
+        'CSV',
+        '/NH',
+      ], remaining: timeout - elapsed.elapsed);
+      if (tl.exitCode == 0) {
+        name = parseTasklistName((tl.stdout as String?) ?? '');
+      }
     } catch (_) {}
     return PortStatus(port: port, inUse: true, pid: pid, processName: name);
   }
 
   Future<bool> killProcessTree(int pid) async {
-    final r = await _run('taskkill', ['/F', '/T', '/PID', '$pid']);
-    return r.exitCode == 0;
+    try {
+      final r = await _run('taskkill', ['/F', '/T', '/PID', '$pid']);
+      return r.exitCode == 0;
+    } on TimeoutException {
+      return false;
+    } on ProcessException {
+      return false;
+    }
   }
 
   static String buildReleaseGuardScript({

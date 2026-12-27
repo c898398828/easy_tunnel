@@ -111,6 +111,18 @@ try {
     Assert-True ([IO.File]::Exists((Join-Path $pendingRoot '.easy_tunnel_upgrade\state.xml'))) 'Pending upgrade removed recovery evidence'
     Write-Output 'PASS pending upgrade protects all managed files and recovery evidence'
 
+    foreach ($phase in @('committed','rolledback')) {
+        $finishedRoot = Join-Path $testRoot "Finish $phase"
+        $finished = Join-Path $finishedRoot ('.easy_tunnel_upgrade\' + [Guid]::NewGuid().ToString('N') + '\finished.xml')
+        Write-TestFile (Join-Path $finishedRoot 'easy_tunnel.exe')
+        Write-TestFile $finished "<upgrade status='$phase' />"
+        Write-TestFile (Join-Path $finishedRoot 'install_manifest.txt') 'easy_tunnel.exe'
+        Assert-Fails { Remove-EasyTunnelFiles $finishedRoot }
+        Assert-True ([IO.File]::Exists((Join-Path $finishedRoot 'easy_tunnel.exe'))) 'Interrupted finalization removed application files'
+        Assert-True ([IO.File]::Exists($finished)) 'Finalization evidence was lost'
+        Write-Output "PASS unfinished $phase cleanup prevents uninstall"
+    }
+
     $backupRoot = Join-Path $testRoot 'Recovery materials'
     Write-TestFile (Join-Path $backupRoot 'easy_tunnel.exe')
     Write-TestFile (Join-Path $backupRoot 'data\config.json.bak') 'user-backup'
@@ -135,7 +147,7 @@ try {
     Assert-True ($LASTEXITCODE -eq 0) 'C# installer regression compilation failed'
     & $testExecutable
     Assert-True ($LASTEXITCODE -eq 0) 'C# uninstaller generation regression failed'
-    Write-Output 'PASS installer safety suite (10 cases)'
+    Write-Output 'PASS installer safety suite (12 cases)'
 }
 finally {
     if ($testRoot.StartsWith($temporaryRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($testRoot).StartsWith('EasyTunnel-InstallerTests-')) {

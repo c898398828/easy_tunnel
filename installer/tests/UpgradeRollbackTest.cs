@@ -629,6 +629,106 @@ namespace EasyTunnelInstaller
                 }
                 finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
             });
+            foreach (bool oldShortcut in new bool[] { false, true })
+            {
+                Case("Shell refresh followed by startup failure restores shortcuts, existing=" + oldShortcut, delegate {
+                    string root = Path.Combine(testRoot, "Refreshed shortcuts " + oldShortcut);
+                    Fixture(root);
+                    InstallerEnvironment environment = MaintenanceEnvironment(root);
+                    if (oldShortcut) PrepareMaintenance(environment);
+                    try
+                    {
+                        bool refreshed = false;
+                        ExpectFailure(delegate {
+                            Install(root, null, delegate(string _) {
+                                foreach (string folder in new[] { environment.StartMenuDirectory, environment.DesktopDirectory })
+                                {
+                                    string path = Path.Combine(folder, "Easy Tunnel.lnk");
+                                    byte[] bytes = File.ReadAllBytes(path);
+                                    // Shell Link header's WriteTime may be refreshed without changing the target.
+                                    Check(bytes.Length >= 76 && bytes[0] == 76, "Missing Shell Link header");
+                                    bytes[44] ^= 1;
+                                    File.WriteAllBytes(path, bytes);
+                                }
+                                refreshed = true;
+                                throw new IOException("fixture startup failure");
+                            }, null, null, environment);
+                        });
+                        Check(refreshed, "Did not reach startup validation");
+                        OldComplete(root);
+                        Check(!File.Exists(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml")), "Rollback was blocked");
+                        if (oldShortcut) OldMaintenance(environment);
+                        else
+                        {
+                            Check(!File.Exists(Path.Combine(environment.StartMenuDirectory, "Easy Tunnel.lnk")), "New start link remained");
+                            Check(!File.Exists(Path.Combine(environment.DesktopDirectory, "Easy Tunnel.lnk")), "New desktop link remained");
+                            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(environment.RegistryPath))
+                                Check(key == null, "New registration survived rollback");
+                        }
+                    }
+                    finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
+                });
+            }
+            Case("external shortcut appears before first install write", delegate {
+                string root = Path.Combine(testRoot, "New shortcut review");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                string path = Path.Combine(environment.StartMenuDirectory, "Easy Tunnel.lnk");
+                byte[] saved = null;
+                try {
+                    ExpectFailure(delegate {
+                        Install(root, delegate(string step) {
+                            if (step != "prepared") return;
+                            Directory.CreateDirectory(environment.StartMenuDirectory);
+                            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                            dynamic link = shell.CreateShortcut(path);
+                            try {
+                                link.TargetPath=Path.Combine(root,"easy_tunnel.exe");
+                                link.WorkingDirectory=root;
+                                link.Description="Easy Tunnel - 内网穿透管家";
+                                link.IconLocation=Path.Combine(root,"easy_tunnel.exe")+",0";
+                                link.WindowStyle=7;
+                                link.Save();
+                            } finally {
+                                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link);
+                                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+                            }
+                            saved=File.ReadAllBytes(path);
+                            throw new IOException("fixture interruption before any installer link writes");
+                        }, null,null,null,environment);
+                    });
+                    Check(saved!=null,"fixture did not create an external link");
+                    OldComplete(root);
+                    Check(!File.Exists(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml")), "Rollback did not complete");
+                    Check(File.Exists(path), "rollback removed the external shortcut that predated any installer writes");
+                    Check(Digest(File.ReadAllBytes(path))==Digest(saved),"external shortcut was overwritten");
+                } finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
+            });
+
+            Case("rollback protects a newly created shortcut with changed arguments", delegate {
+                string root = Path.Combine(testRoot, "Changed shortcut");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                string path = Path.Combine(environment.StartMenuDirectory, "Easy Tunnel.lnk");
+                byte[] saved = null;
+                try
+                {
+                    ExpectFailure(delegate {
+                        Install(root, null, delegate(string _) {
+                            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                            dynamic link = shell.CreateShortcut(path);
+                            try { link.Arguments = "--different"; link.Save(); }
+                            finally { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link); System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell); }
+                            saved = File.ReadAllBytes(path);
+                            throw new IOException("fixture startup failure");
+                        }, null, null, environment);
+                    });
+                    Check(saved != null && Digest(File.ReadAllBytes(path)) == Digest(saved), "Changed shortcut was removed");
+                    ExpectFailure(delegate { InstallerTransaction.Recover(root, environment); });
+                    Check(File.Exists(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml")), "Missing recovery journal");
+                }
+                finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
+            });
             Case("zero numbered prerelease completes a verified installation", delegate {
                 string root = Path.Combine(testRoot, "Prerelease zero");
                 Fixture(root);

@@ -8,6 +8,11 @@ class TunnelModel {
   String? dockerContainerName;
   String provider; // 'cloudflare' | 'ngrok'
   String mode; // 'quick' | 'custom'
+
+  bool get hasSupportedEngine =>
+      (provider == 'cloudflare' || provider == 'ngrok') &&
+      (mode == 'quick' || mode == 'custom');
+
   String? customDomain;
   String? token;
   String? cloudflareTunnelId;

@@ -48,6 +48,8 @@ namespace EasyTunnelInstaller
         internal bool NewExists;
         internal long NewSize;
         internal string NewHash;
+        // 新建快捷方式的卷号和文件 ID。空串表示尚未开始写入，null 兼容旧日志。
+        internal string ShortcutIdentity;
     }
 
     internal sealed class UpgradeRegistryValue
@@ -398,7 +400,30 @@ namespace EasyTunnelInstaller
             return Path.Combine(SnapshotDirectory(state), index.ToString(CultureInfo.InvariantCulture) + (original ? ".old" : ".new"));
         }
 
-        private static void ReplaceFile(string target, string source, string id)
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct FileInformation
+        {
+            internal uint Attributes;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+            internal uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(
+            Microsoft.Win32.SafeHandles.SafeFileHandle handle, out FileInformation information);
+
+        private static string ShortcutIdentity(string path)
+        {
+            FileInformation info;
+            using (FileStream input = File.OpenRead(path))
+                if (!GetFileInformationByHandle(input.SafeFileHandle, out info) ||
+                    (info.IndexHigh == 0 && info.IndexLow == 0))
+                    throw new IOException("无法确认快捷方式的文件身份，已停止升级。");
+            return string.Format(CultureInfo.InvariantCulture, "{0:X8}{1:X8}{2:X8}",
+                info.Volume, info.IndexHigh, info.IndexLow);
+        }
+
+        private static void ReplaceFile(string target, string source, string id, Action<string> beforeCreate = null)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             string temporary = target + "." + id + ".tmp";
@@ -410,7 +435,13 @@ namespace EasyTunnelInstaller
                     input.CopyTo(output);
                     output.Flush(true);
                 }
-                if (File.Exists(target)) File.Replace(temporary, target, null, true);
+                if (beforeCreate != null)
+                {
+                    // 在同一目录中原子改名，禁止覆盖准备后并发出现的快捷方式。
+                    beforeCreate(temporary);
+                    File.Move(temporary, target);
+                }
+                else if (File.Exists(target)) File.Replace(temporary, target, null, true);
                 else File.Move(temporary, target);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
@@ -447,6 +478,8 @@ namespace EasyTunnelInstaller
                         writer.WriteAttributeString("newExists", XmlConvert.ToString(file.NewExists));
                         writer.WriteAttributeString("newSize", XmlConvert.ToString(file.NewSize));
                         writer.WriteAttributeString("newHash", file.NewHash ?? "");
+                        if (file.ShortcutIdentity != null)
+                            writer.WriteAttributeString("shortcutIdentity", file.ShortcutIdentity);
                         writer.WriteEndElement();
                     }
                     foreach (UpgradeRegistryValue value in state.Registry)
@@ -513,8 +546,14 @@ namespace EasyTunnelInstaller
                             OldHash = item.GetAttribute("oldHash"),
                             NewExists = XmlConvert.ToBoolean(item.GetAttribute("newExists")),
                             NewSize = XmlConvert.ToInt64(item.GetAttribute("newSize")),
-                            NewHash = item.GetAttribute("newHash")
+                            NewHash = item.GetAttribute("newHash"),
+                            ShortcutIdentity = item.HasAttribute("shortcutIdentity") ? item.GetAttribute("shortcutIdentity") : null
                         };
+                        if (file.ShortcutIdentity != null &&
+                            (!IsShortcutFile(file) || file.OldExists || !file.NewExists ||
+                             (file.ShortcutIdentity.Length == 0 ? state.Status == "committed" :
+                              !Regex.IsMatch(file.ShortcutIdentity, @"\A[0-9A-F]{24}\z"))))
+                            throw new InvalidDataException("快捷方式恢复记录无效。");
                         string target = ResolveFile(root, file, environment);
                         if (!files.Add(target) || file.OldSize < 0 || file.NewSize < 0 ||
                             (file.OldExists && (!Digest(file.OldHash) || file.OldTicks < 0 || file.OldTicks > DateTime.MaxValue.Ticks)) ||
@@ -671,12 +710,16 @@ namespace EasyTunnelInstaller
                     string arguments = Convert.ToString(link.Arguments, CultureInfo.InvariantCulture) ?? "";
                     string workingDirectory = Convert.ToString(link.WorkingDirectory, CultureInfo.InvariantCulture) ?? "";
                     string icon = Convert.ToString(link.IconLocation, CultureInfo.InvariantCulture) ?? "";
+                    int iconSeparator = icon.LastIndexOf(',');
                     string description = Convert.ToString(link.Description, CultureInfo.InvariantCulture) ?? "";
                     return string.Equals(target.Trim(), application, StringComparison.OrdinalIgnoreCase) &&
                            string.Equals(workingDirectory.Trim(), root, StringComparison.OrdinalIgnoreCase) &&
                            string.Equals(description, "Easy Tunnel - 内网穿透管家", StringComparison.Ordinal) &&
                            arguments.Length == 0 &&
-                           icon.StartsWith(application, StringComparison.OrdinalIgnoreCase);
+                           Convert.ToInt32(link.WindowStyle, CultureInfo.InvariantCulture) == 1 &&
+                           string.IsNullOrEmpty(Convert.ToString(link.Hotkey, CultureInfo.InvariantCulture)) &&
+                           iconSeparator > 0 && icon.Substring(iconSeparator + 1).Trim() == "0" &&
+                           string.Equals(icon.Substring(0, iconSeparator), application, StringComparison.OrdinalIgnoreCase);
                 }
                 finally
                 {
@@ -690,16 +733,24 @@ namespace EasyTunnelInstaller
             }
         }
 
-        private static void CheckCurrent(UpgradeState state, UpgradeFile file)
+        private static void CheckCurrent(UpgradeState state, UpgradeFile file, bool recovering = false)
         {
             string target = ResolveFile(state.Root, file, state.Environment);
+            if (recovering && file.ShortcutIdentity == "") return;
+            if (file.ShortcutIdentity != null && File.Exists(target) &&
+                (!recovering || ShortcutIdentity(target) != file.ShortcutIdentity))
+                throw new InvalidDataException("快捷方式已被其他文件替换，已保留恢复材料。");
             string digest = File.Exists(target) ? HashFile(target) : null;
             if ((digest == null && (!file.OldExists || !file.NewExists)) ||
                 (file.OldExists && digest == file.OldHash) ||
                 (file.NewExists && digest == file.NewHash)) return;
             // Windows Shell 可能在升级窗口内重写 .lnk 的时间戳/追踪块，
             // 快捷方式按语义字段校验，避免仅因二进制头变化误判为外部修改。
-            if (IsShortcutFile(file) && file.OldExists && file.NewExists && ShortcutMatchesApp(target, state.Root)) return;
+            // 首次创建的快捷方式也可能被 Shell 重写。仅在回滚时允许这种情况，
+            // 提交前仍拒绝覆盖准备之后意外出现的文件。
+            if (IsShortcutFile(file) && file.NewExists &&
+                (file.OldExists || (recovering && !string.IsNullOrEmpty(file.ShortcutIdentity))) &&
+                ShortcutMatchesApp(target, state.Root)) return;
             throw new InvalidDataException("受管文件在升级期间被其他操作修改，已保留恢复材料。");
         }
 
@@ -744,6 +795,7 @@ namespace EasyTunnelInstaller
         {
             foreach (UpgradeFile file in state.Files)
             {
+                if (original && file.ShortcutIdentity == "") continue;
                 string current = CurrentHash(state, file);
                 bool exists = original ? file.OldExists : file.NewExists;
                 string digest = original ? file.OldHash : file.NewHash;
@@ -840,13 +892,15 @@ namespace EasyTunnelInstaller
                     for (int index = 0; index < state.Files.Count; index++)
                     {
                         UpgradeFile file = state.Files[index];
-                        CheckCurrent(state, file);
+                        CheckCurrent(state, file, true);
                     }
                     CheckManifestMembership(state);
                     CheckRegistry(state);
                     for (int index = state.Files.Count - 1; index >= 0; index--)
                     {
                         UpgradeFile file = state.Files[index];
+                        if (file.ShortcutIdentity == "") continue;
+                        if (file.ShortcutIdentity != null) CheckCurrent(state, file, true);
                         string target = ResolveFile(root, file, environment);
                         string current = CurrentHash(state, file);
                         if (file.OldExists)
@@ -1112,6 +1166,8 @@ namespace EasyTunnelInstaller
                             }
                             CheckSnapshot(state, file, index, true);
                         }
+                        if (IsShortcutFile(file) && !file.OldExists && file.NewExists)
+                            file.ShortcutIdentity = "";
                         required = Math.Max(required, file.NewSize);
                     }
                     string volume = Path.GetPathRoot(root);
@@ -1128,7 +1184,14 @@ namespace EasyTunnelInstaller
                         CheckJournal(state);
                         CheckCurrent(state, file);
                         string target = ResolveFile(root, file, environment);
-                        if (file.NewExists) ReplaceFile(target, SnapshotPath(state, index, false), state.Id);
+                        if (file.ShortcutIdentity != null)
+                        {
+                            ReplaceFile(target, SnapshotPath(state, index, false), state.Id, delegate(string temporary) {
+                                file.ShortcutIdentity = ShortcutIdentity(temporary);
+                                SaveState(state, journal);
+                            });
+                        }
+                        else if (file.NewExists) ReplaceFile(target, SnapshotPath(state, index, false), state.Id);
                         else if (File.Exists(target)) File.Delete(target);
                         if (progress != null) progress("正在提交已校验的程序文件", 25 + (index + 1) * 65 / state.Files.Count);
                         if (checkpoint != null) checkpoint("file:" + index.ToString(CultureInfo.InvariantCulture));

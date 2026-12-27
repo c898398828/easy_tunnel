@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:easy_tunnel/providers/tunnel_provider.dart';
+import 'package:easy_tunnel/services/cloudflare_api_service.dart';
+import 'package:easy_tunnel/ui/widgets/cloudflare_conflict_dialog.dart';
 import 'package:easy_tunnel/services/dependency_service.dart';
 import 'package:easy_tunnel/services/docker_service.dart';
 import 'package:easy_tunnel/services/port_monitor_service.dart';
@@ -24,6 +26,7 @@ class _SettingsProvider extends TunnelProvider {
   final changes = <Map<String, dynamic>>[];
   final settingsAtCommit = <Map<String, dynamic>>[];
   bool failSave = true;
+  void Function()? beforeSave;
 
   _SettingsProvider()
     : super(
@@ -39,6 +42,7 @@ class _SettingsProvider extends TunnelProvider {
 
   @override
   Future<void> updateSettings(Map<String, dynamic> change) async {
+    beforeSave?.call();
     changes.add(Map.of(change));
     settingsAtCommit.add(settings.toJson());
     if (failSave) {
@@ -266,5 +270,99 @@ void main() {
     expect(provider.settingsAtCommit.single['updateChannel'], original);
     expect(find.textContaining('test-secret-must-stay-hidden'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('关闭当前开机启动保留其他安装的启动项', (tester) async {
+    final provider = _SettingsProvider()..failSave = false;
+    provider.settings.launchAtStartup = true;
+    final runner = _StartupRunner({
+      'exists': true,
+      'kind': 'String',
+      'value': r'"D:\OtherInstall\easy_tunnel.exe"',
+    });
+    await _pumpSettings(tester, provider, runner);
+    _switch(tester, 3).onChanged(false);
+    await tester.pumpAndSettle();
+    expect(runner.state['exists'], isTrue);
+    expect(runner.writes, isEmpty);
+    expect(provider.settings.launchAtStartup, isFalse);
+  });
+  testWidgets('最小窗口的长 DNS 冲突列表可滚动且能操作', (tester) async {
+    tester.view.physicalSize = const Size(948, 622);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => TextButton(
+            onPressed: () {
+              showCloudflareDnsConflictDialog(
+                ctx,
+                CloudflareDnsConflictException(
+                  hostname: 'name.example.test',
+                  targetContent: 'tunnel',
+                  conflictingRecords: [
+                    for (int i = 0; i < 24; i++)
+                      CloudflareDnsRecord(
+                        id: 'rec$i',
+                        type: 'A',
+                        name: 'name.example.test',
+                        content: '192.0.2.$i',
+                        proxied: false,
+                      ),
+                  ],
+                ),
+              );
+            },
+            child: const Text('show'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('show'));
+    await tester.pumpAndSettle();
+    final exception = tester.takeException();
+    expect(exception, isNull);
+    await tester.ensureVisible(find.textContaining('192.0.2.23'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('192.0.2.23').hitTestable(), findsOneWidget);
+    expect(find.text('覆盖原记录并继续'), findsNothing);
+    expect(find.textContaining('在 Cloudflare 手动处理'), findsOneWidget);
+    await tester.tap(find.text('知道了').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+  testWidgets('关闭自身启动项只移除当前程序', (tester) async {
+    final provider = _SettingsProvider()..failSave = false;
+    provider.settings.launchAtStartup = true;
+    final runner = _StartupRunner({
+      'exists': true,
+      'kind': 'String',
+      'value': '"${Platform.resolvedExecutable}" --start',
+    });
+    await _pumpSettings(tester, provider, runner);
+    _switch(tester, 3).onChanged(false);
+    await tester.pumpAndSettle();
+    expect(runner.writes.single, {'exists': false});
+    expect(provider.settings.launchAtStartup, isFalse);
+  });
+
+  testWidgets('保存失败时不回滚其他实例刚接管的启动项', (tester) async {
+    final runner = _StartupRunner({'exists': false});
+    final replacement = {
+      'exists': true,
+      'kind': 'String',
+      'value': r'"D:\OtherInstall\easy_tunnel.exe"',
+    };
+    final provider = _SettingsProvider()
+      ..beforeSave = () {
+        runner.state = replacement;
+      };
+    await _pumpSettings(tester, provider, runner);
+    _switch(tester, 3).onChanged(true);
+    await tester.pumpAndSettle();
+    expect(runner.writes, hasLength(1));
+    expect(runner.state, replacement);
+    expect(provider.settings.launchAtStartup, isFalse);
   });
 }

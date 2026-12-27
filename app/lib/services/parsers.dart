@@ -1,3 +1,27 @@
+final _httpStatusField = RegExp(
+  r'(?:^|\s)status[=:]\s*"?([1-5]\d{2})\b',
+  caseSensitive: false,
+);
+final _httpStatusLine = RegExp(
+  r'(?:^|\s)(?:HTTP/\d(?:\.\d)?"?|->)\s+([1-5]\d{2})\b',
+  caseSensitive: false,
+);
+final _httpMethodStatus = RegExp(
+  r'\b(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+/\S*\s+([1-5]\d{2})\b',
+  caseSensitive: false,
+);
+final _httpOk = RegExp(r'(?:^|\s)200 OK\b', caseSensitive: false);
+
+/// 优先读取明确的状态字段，避免把 URL、端口和耗时中的数字当作状态码。
+int? parseHttpAccessStatus(String line) {
+  final match =
+      _httpStatusField.firstMatch(line) ??
+      _httpStatusLine.firstMatch(line) ??
+      _httpMethodStatus.firstMatch(line);
+  if (match != null) return int.parse(match.group(1)!);
+  return _httpOk.hasMatch(line) ? 200 : null;
+}
+
 class DockerContainer {
   final String id;
   final String name;
@@ -360,7 +384,10 @@ int? parseCounterSample(String value) {
 
 TunnelStats? parseCloudflarePrometheusMetrics(String body) {
   int? samples(String name, {bool required = false}) {
-    final prefix = RegExp('^${RegExp.escape(name)}' r'(?=[{\s]|$)');
+    final prefix = RegExp(
+      '^${RegExp.escape(name)}'
+      r'(?=[{\s]|$)',
+    );
     final samplePattern = RegExp(
       '^${RegExp.escape(name)}'
       r'(?:\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})?\s+([^\s]+)',

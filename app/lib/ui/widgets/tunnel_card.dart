@@ -883,45 +883,8 @@ Future<bool> _migrateLegacyTunnel(
     return true;
   } on CloudflareDnsConflictException catch (conflict) {
     if (!context.mounted) return false;
-    final confirmed = await showCloudflareDnsConflictDialog(
-      context,
-      conflict,
-      isMigration: true,
-    );
-    if (!confirmed) return false;
-    try {
-      await provider.migrateLegacyCloudflareTunnel(
-        tunnel.id,
-        allowOverwriteDns: true,
-      );
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              _migrationStatusMessage(tunnel),
-              style: const TextStyle(fontSize: 12),
-            ),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
-      return true;
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              e is CloudflareTunnelSwitchException ? e.message : '迁移失败: $e',
-              style: const TextStyle(fontSize: 12),
-            ),
-            behavior: SnackBarBehavior.floating,
-            backgroundColor: const Color(0xFF3A1D1D),
-          ),
-        );
-      }
-      return false;
-    }
+    await showCloudflareDnsConflictDialog(context, conflict, isMigration: true);
+    return false;
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

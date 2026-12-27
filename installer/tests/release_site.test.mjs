@@ -249,3 +249,26 @@ test('version notes and metadata remain immutable across repeated synchronizatio
   await assert.rejects(publish(s,{...release,notes:Buffer.from('changed notes')}),/Immutable/);
   assert.equal(s.writes.length,before);
 });
+
+test('R2 health requires exact version and channel lines', async () => {
+  const html = readFileSync(new URL('../templates/release_index.html', import.meta.url), 'utf8');
+  const probe = html.slice(html.indexOf('function probeR2('), html.indexOf('let toastTimer'));
+  for (const [version, channel, ok] of [
+    ['1.2.1-rc.1', 'rc', true],
+    ['1.2.1-rc.10', 'rc', false],
+    ['1.2.1-rc.1', 'rc-other', false],
+    ['1.2.1-rc.1', 'rc\nchannel=stable', false],
+  ]) {
+    const dot = {};
+    vm.runInNewContext(probe + '\nprobeR2(true)', {
+      document: {getElementById: id => id === 'r2-dot' ? dot : {}},
+      location: {protocol: 'https:'}, URLS: {health: 'local'},
+      DATA: {version: '1.2.1-rc.1'}, channelCode: () => 'rc',
+      performance, AbortController, setTimeout, clearTimeout,
+      fetch: async () => ({ok: true, text: async () =>
+        'EasyTunnel OK\r\nversion=' + version + '\r\nchannel=' + channel + '\r\n'}),
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dot.className, ok ? 'dot' : 'dot err');
+  }
+});

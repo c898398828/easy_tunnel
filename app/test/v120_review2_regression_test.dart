@@ -19,6 +19,7 @@ import 'package:easy_tunnel/ui/widgets/edit_tunnel_dialog.dart';
 class _MemStorage extends StorageService {
   AppConfig stored = AppConfig();
   bool failNextSave = false;
+  int? failSaveCall;
   int saveCalls = 0;
 
   _MemStorage() : super(File('unused_review2.json'));
@@ -37,7 +38,7 @@ class _MemStorage extends StorageService {
   @override
   Future<void> save(AppConfig config) async {
     saveCalls += 1;
-    if (failNextSave &&
+    if ((failNextSave || saveCalls == failSaveCall) &&
         !config.settings.pendingCloudCleanups.any(
           (item) => item.expectedTunnelName != null,
         )) {
@@ -261,6 +262,7 @@ class _Review2CfApi extends CloudflareApiService {
     required String tunnelId,
     String? existingRecordId,
     bool allowOverwrite = false,
+    List<CloudflareDnsRecord>? expectedRecords,
     bool createOnly = false,
   }) async {
     _dnsSeq += 1;
@@ -946,6 +948,46 @@ void main() {
       expect(api.configurations, isEmpty);
     });
 
+    test('在线切换专属路由同步地址与端口，延迟到达的旧地址不会覆盖新地址', () async {
+      final storage = _MemStorage();
+      final provider = createProvider(storage);
+      final tunnel = boundTunnel().copyWith(managedByApp: false);
+      api.configurations['bound-tunnel'] = {
+        'ingress': [
+          {'hostname': 'bound.example.com', 'service': 'http://localhost:3000'},
+          {'service': 'http_status:404'},
+        ],
+      };
+      await provider.addTunnel(tunnel);
+      await provider.startTunnel(tunnel.id);
+      final process = engine.latest(tunnel.id)!;
+      process.onUrl('https://bound.example.com');
+      expect(tunnel.status, TunnelStatus.running);
+      expect(provider.activeTargetPort(tunnel), 3000);
+      // 让恢复快照先写入，下一次提交新端口时模拟磁盘故障。
+      storage.failSaveCall = storage.saveCalls + 2;
+      await expectLater(
+        provider.updateTunnelWithCloudSync(tunnel.copyWith(targetPort: 9000)),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(provider.activeTargetPort(tunnel), 3000);
+      expect(tunnel.publicUrl, 'https://bound.example.com');
+      expect(storage.stored.tunnels.single.targetPort, 3000);
+      expect(provider.settings.pendingCloudCleanups, isEmpty);
+      await provider.updateTunnelWithCloudSync(
+        tunnel.copyWith(customDomain: 'next.example.com', targetPort: 9090),
+      );
+      expect(tunnel.publicUrl, 'https://next.example.com');
+      expect(provider.activeTargetPort(tunnel), 9090);
+      expect(provider.hasPendingTunnelConfiguration(tunnel), isFalse);
+      await provider.inspectAllPorts();
+      expect(provider.portStatuses[tunnel.id]?.port, 9090);
+      process.onUrl('https://bound.example.com');
+      expect(tunnel.publicUrl, 'https://next.example.com');
+      expect(tunnel.processPid, process.proc.pid);
+      expect(engine.startedIds, [tunnel.id]);
+    });
+
     test('迁移旧进程停止失败报告部分提交并保留新资源', () async {
       final storage = _MemStorage();
       final provider = createProvider(storage);
@@ -1510,8 +1552,8 @@ void main() {
     });
   });
 
-  group('P0-3: 覆盖 DNS 后本地保存失败的快照恢复与保护机制', () {
-    test('覆盖原 DNS 后本地落盘失败：恢复成功时回滚原 DNS 并删除新建 Tunnel', () async {
+  group('DNS 冲突保护和新建失败的回滚', () {
+    test('旧版确认不能授权覆盖，冲突必须先于本地持久化和远端创建中止', () async {
       final storage = _MemStorage();
       final api = _Review2CfApi();
       api.dnsByHost['prod.example.com'] = const [
@@ -1546,31 +1588,29 @@ void main() {
           targetPort: 8080,
           zoneId: 'z-1',
           hostname: 'prod.example.com',
-          allowOverwriteDns: true,
+          confirmedDns: CloudflareDnsConflictException(
+            accountId: 'acc-1',
+            zoneId: 'z-1',
+            hostname: 'prod.example.com',
+            targetContent: '<新独立 Tunnel>.cfargotunnel.com',
+            conflictingRecords: api.dnsByHost['prod.example.com']!,
+          ),
         ),
-        throwsA(isA<FileSystemException>()),
+        throwsA(isA<CloudflareDnsConflictException>()),
       );
 
-      expect(api.restoredHosts, ['prod.example.com']);
+      expect(api.restoredHosts, isEmpty);
+      expect(storage.failNextSave, isTrue);
       expect(api.dnsByHost['prod.example.com']?.single.content, '198.51.100.8');
-      expect(api.deletedTunnelIds, ['cf-tun-1']);
+      expect(api.deletedTunnelIds, isEmpty);
       expect(provider.settings.pendingCloudCleanups, isEmpty);
 
       provider.dispose();
     });
 
-    test('覆盖原 DNS 后本地落盘失败且 DNS 恢复失败：保留新建 Tunnel 避免域名黑洞并写入人工核对项', () async {
+    test('新建 DNS 后本地落盘失败且 DNS 清理失败：保留新建 Tunnel 避免域名黑洞并写入人工核对项', () async {
       final storage = _MemStorage();
       final api = _Review2CfApi()..failRestoreDns = true;
-      api.dnsByHost['prod.example.com'] = const [
-        CloudflareDnsRecord(
-          id: 'orig-a',
-          type: 'A',
-          name: 'prod.example.com',
-          content: '198.51.100.8',
-          proxied: false,
-        ),
-      ];
 
       final provider = TunnelProvider(
         storage: storage,
@@ -1594,7 +1634,6 @@ void main() {
           targetPort: 8080,
           zoneId: 'z-1',
           hostname: 'prod.example.com',
-          allowOverwriteDns: true,
         ),
         throwsA(isA<FileSystemException>()),
       );

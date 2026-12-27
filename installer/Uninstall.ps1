@@ -140,10 +140,25 @@ function Get-EasyTunnelRemovalPaths {
     }
 }
 
+# 和 InstallTransaction.RecoverLocked 一致，已提交及已回滚的事务都可能仍在收尾。
+function Assert-EasyTunnelUpgradeComplete {
+    param([string]$Root)
+    $control = Join-Path $Root '.easy_tunnel_upgrade'
+    if (-not (Test-Path -LiteralPath $control)) { return }
+    $message = '升级尚未完成，请先重新运行匹配的安装器恢复程序。'
+    if (([IO.File]::GetAttributes($control) -band [IO.FileAttributes]::ReparsePoint) -or
+        (Test-Path -LiteralPath (Join-Path $control 'state.xml'))) { throw $message }
+    foreach ($snapshot in [IO.Directory]::GetDirectories($control)) {
+        if ([IO.Path]::GetFileName($snapshot) -notmatch '^[0-9a-f]{32}$') { continue }
+        if (([IO.File]::GetAttributes($snapshot) -band [IO.FileAttributes]::ReparsePoint) -or
+            (Test-Path -LiteralPath (Join-Path $snapshot 'finished.xml'))) { throw $message }
+    }
+}
+
 function Remove-EasyTunnelFiles {
     param([string]$Directory)
     $root = Get-EasyTunnelInstallRoot $Directory
-    if ([IO.File]::Exists((Join-Path $root '.easy_tunnel_upgrade\state.xml'))) { throw '升级尚未完成，请先重新运行匹配的安装器恢复程序。' }
+    Assert-EasyTunnelUpgradeComplete $root
     $manifest = Join-Path $root 'install_manifest.txt'
     if (-not [IO.File]::Exists($manifest)) { throw '未找到安装清单，已保留文件，请重新安装后再卸载。' }
     $entries = @(Get-Content -LiteralPath $manifest -Encoding UTF8) + @('bin\cloudflared.exe', 'bin\ngrok.exe')
@@ -220,6 +235,7 @@ function Invoke-EasyTunnelUninstall {
         return
     }
     if (-not $Worker) {
+        Assert-EasyTunnelUpgradeComplete $root
         if (-not [IO.File]::Exists((Join-Path $root 'install_manifest.txt'))) { throw '未找到安装清单。' }
         $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([char[]]'\/')
         if ($temporaryRoot -eq $root -or $temporaryRoot.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
@@ -258,6 +274,7 @@ function Invoke-EasyTunnelUninstall {
         if (-not $held) { throw '另一个安装维护进程正在处理该目录，请稍后重试。' }
         try { $registrationHeld = $registrationMutex.WaitOne([TimeSpan]::FromMinutes(2)) } catch [Threading.AbandonedMutexException] { $registrationHeld = $true }
         if (-not $registrationHeld) { throw '另一个安装维护进程正在更新维护项，请稍后重试。' }
+        Assert-EasyTunnelUpgradeComplete $root
         Stop-EasyTunnelProcesses $root
         Remove-EasyTunnelFiles $root
         Remove-EasyTunnelRegistration $root

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +74,37 @@ void main() {
     final s = await svc.inspect(3000);
     expect(s.inUse, isFalse);
     expect(s.pid, isNull);
+  });
+
+  test('netstat 超时或失败不会被报告为端口空闲，下一次巡检仍能成功', () async {
+    final stalled = Completer<ProcessResult>();
+    var calls = 0;
+    final svc = PortMonitorService(
+      timeout: const Duration(milliseconds: 50),
+      runner: (exe, args) async {
+        if (++calls == 1) return stalled.future;
+        return ProcessResult(0, calls == 2 ? 1 : 0, '', '');
+      },
+    );
+    await expectLater(svc.inspect(3000), throwsA(isA<TimeoutException>()));
+    await expectLater(svc.inspect(3000), throwsA(isA<ProcessException>()));
+    expect((await svc.inspect(3000)).inUse, isFalse);
+    stalled.complete(ProcessResult(0, 0, netstatOut, ''));
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, 3);
+  });
+
+  test('tasklist 超时仍保留已查到的 PID，不能把端口判为空闲', () async {
+    final svc = PortMonitorService(
+      timeout: const Duration(milliseconds: 50),
+      runner: (exe, args) async => exe == 'netstat'
+          ? ProcessResult(0, 0, netstatOut, '')
+          : Completer<ProcessResult>().future,
+    );
+    final status = await svc.inspect(3000).timeout(const Duration(seconds: 1));
+    expect(status.inUse, isTrue);
+    expect(status.pid, 9412);
+    expect(status.processName, isNull);
   });
 
   test('killProcessTree 成功时返回 true', () async {

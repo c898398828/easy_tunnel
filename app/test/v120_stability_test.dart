@@ -184,9 +184,12 @@ class _AutoCfFakeApi extends CloudflareApiService {
   bool failListDnsOnVerify = false;
   bool failDeleteTunnelOnRollback = false;
   bool failDeleteDnsOnRollback = false;
+  void Function(String id, String tunnelId, String host)?
+  beforeRollbackDnsDelete;
   bool failBindRoute = false;
 
   final List<String> createdTunnelIds = [];
+  final Map<String, String> createdTunnelNames = {};
   final List<String> deletedTunnelIds = [];
   final List<String> deletedDnsRecordIds = [];
   final Map<String, String> dnsToTunnel = {};
@@ -206,7 +209,11 @@ class _AutoCfFakeApi extends CloudflareApiService {
   Future<List<CloudflareTunnelSummary>> listTunnels(String accountId) async => [
     for (final id in createdTunnelIds)
       if (!deletedTunnelIds.contains(id))
-        CloudflareTunnelSummary(id: id, name: id, status: 'inactive'),
+        CloudflareTunnelSummary(
+          id: id,
+          name: createdTunnelNames[id] ?? id,
+          status: 'inactive',
+        ),
   ];
 
   @override
@@ -266,6 +273,7 @@ class _AutoCfFakeApi extends CloudflareApiService {
     createTunnelCalls += 1;
     final id = 'cf-tun-$createTunnelCalls';
     createdTunnelIds.add(id);
+    createdTunnelNames[id] = name;
     configurations[id] = {
       'ingress': [
         {'service': 'http_status:404'},
@@ -329,6 +337,7 @@ class _AutoCfFakeApi extends CloudflareApiService {
     required String tunnelId,
     String? existingRecordId,
     bool allowOverwrite = false,
+    List<CloudflareDnsRecord>? expectedRecords,
     bool createOnly = false,
   }) async {
     upsertDnsCalls += 1;
@@ -397,6 +406,11 @@ class _AutoCfFakeApi extends CloudflareApiService {
     required String expectedTunnelId,
     String? expectedHostname,
   }) async {
+    beforeRollbackDnsDelete?.call(
+      recordId,
+      expectedTunnelId,
+      expectedHostname!,
+    );
     if (failDeleteDnsOnRollback) {
       throw Exception('rollback dns delete timeout');
     }
@@ -1224,6 +1238,43 @@ void main() {
       ];
       return p;
     }
+
+    test('创建回滚中记录 ID 被更换，保留 Tunnel 和新解析，重试不删新记录', () async {
+      final storage = _MemStorage()..failNextSave = true;
+      final api = _AutoCfFakeApi();
+      final provider = buildCfProvider(storage, api, labels: ['et-reviewrace']);
+      addTearDown(provider.dispose);
+      api.beforeRollbackDnsDelete = (id, tunnelId, host) {
+        final old = api.remoteDnsByHost[host]!.single;
+        api.remoteDnsByHost[host] = [
+          CloudflareDnsRecord.fromJson({...old.toJson(), 'id': 'changed-id'}),
+        ];
+        api.dnsToTunnel.remove(id);
+        api.dnsToTunnel['changed-id'] = tunnelId;
+      };
+      await expectLater(
+        provider.createAutoCloudflareCustomTunnel(
+          name: 'test',
+          targetPort: 8787,
+          zoneId: 'z-1',
+          zoneName: 'example.com',
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(
+        storage
+            .stored
+            .settings
+            .pendingCloudCleanups
+            .single
+            .requiresManualReview,
+        isTrue,
+      );
+      expect(await provider.reconcilePendingCloudCleanups(), 0);
+      expect(api.deletedTunnelIds, isEmpty);
+      expect(api.deletedDnsRecordIds, isEmpty);
+      expect(api.remoteDnsByHost.values.single.single.id, 'changed-id');
+    });
 
     test('仅在 DNS 冲突时换候选名，严格 createOnly 且不覆盖已有记录', () async {
       final storage = _MemStorage();

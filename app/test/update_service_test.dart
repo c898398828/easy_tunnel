@@ -910,4 +910,26 @@ void main() {
     final invalid = AppSettings.fromJson({'updateChannel': 'nightly'});
     expect(invalid.updateChannel, 'stable');
   });
+
+  for (final channel in ['rc', 'beta']) {
+    test('拒绝 GitHub 预发布标志不一致的 $channel 版本', () async {
+      final server = await startServer([], {
+        '/channels/$channel/latest.json': const _Reply(500, []),
+        '/github/latest': _Reply(
+          200,
+          _jsonBytes([
+            {..._githubRelease('1.3.0-$channel.1'), 'prerelease': false},
+          ]),
+        ),
+      });
+      final service = UpdateService(
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        githubApiUrl: 'http://127.0.0.1:${server.port}/github/latest',
+      );
+      addTearDown(service.close);
+      final result = await service.checkForUpdate(channel: channel);
+      expect(result.hasUpdate, isFalse);
+      expect(result.errorMessage, isNotNull);
+    });
+  }
 }

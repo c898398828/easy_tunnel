@@ -110,13 +110,27 @@ try {
     }
   }
 
-  Future<void> _writeStartupValue(Map<String, dynamic> state) async {
+  bool _ownsStartupValue(Map<String, dynamic> state) {
+    if (state['exists'] != true || state['kind'] != 'String') return false;
+    final path = Platform.resolvedExecutable.toLowerCase();
+    final value = (state['value'] as String).trim().toLowerCase();
+    return value == path || value == '"$path"' || value.startsWith('"$path" ');
+  }
+
+  Future<void> _writeStartupValue(
+    Map<String, dynamic> state, {
+    Map<String, dynamic>? expected,
+  }) async {
+    // 删除和补偿只允许改动刚刚核对过的值，避免覆盖另一安装实例的变更。
+    final expectedEncoded = base64Encode(utf8.encode(jsonEncode(expected)));
     final encoded = base64Encode(utf8.encode(jsonEncode(state)));
     final script =
         r"$ErrorActionPreference = 'Stop'"
         '\n'
         r'$state = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('
         "'$encoded')) | ConvertFrom-Json\n"
+        r'$expected = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('
+        "'$expectedEncoded')) | ConvertFrom-Json\n"
         r'''
 $path = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $key = if ($state.exists) {
@@ -125,6 +139,12 @@ $key = if ($state.exists) {
   [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path, $true)
 }
 try {
+  if ($null -ne $expected) {
+    $present = $null -ne $key -and $key.GetValueNames() -contains 'EasyTunnel'
+    if ($expected.exists -ne $present) { throw 'Startup value has changed' }
+    if ($present -and ($key.GetValueKind('EasyTunnel').ToString() -ne 'String' -or
+        $key.GetValue('EasyTunnel') -cne $expected.value)) { throw 'Startup owner has changed' }
+  }
   if ($state.exists) {
     $kind = [Enum]::Parse([Microsoft.Win32.RegistryValueKind], [string]$state.kind)
     switch ([string]$state.kind) {
@@ -177,19 +197,20 @@ try {
     final provider = context.read<TunnelProvider>();
     setState(() => _changingStartup = true);
     Map<String, dynamic>? previous;
+    final desired = enabled
+        ? <String, dynamic>{
+            'exists': true,
+            'kind': 'String',
+            'value': '"${Platform.resolvedExecutable}"',
+          }
+        : <String, dynamic>{'exists': false};
     var changeAttempted = false;
     try {
       previous = await _readStartupValue();
-      changeAttempted = true;
-      await _writeStartupValue(
-        enabled
-            ? {
-                'exists': true,
-                'kind': 'String',
-                'value': '"${Platform.resolvedExecutable}"',
-              }
-            : {'exists': false},
-      );
+      if (enabled || _ownsStartupValue(previous)) {
+        changeAttempted = true;
+        await _writeStartupValue(desired, expected: enabled ? null : previous);
+      }
       await provider.updateSettings({'launchAtStartup': enabled});
       _startupObservedExists = null;
       _startupStateUnknown = false;
@@ -197,7 +218,12 @@ try {
     } catch (error) {
       if (previous != null && changeAttempted) {
         try {
-          await _writeStartupValue(previous);
+          final current = await _readStartupValue();
+          if (current['exists'] == desired['exists'] &&
+              current['kind'] == desired['kind'] &&
+              current['value'] == desired['value']) {
+            await _writeStartupValue(previous, expected: desired);
+          }
           _startupObservedExists = null;
           _startupStateUnknown = false;
           _startupWarning = null;
@@ -205,7 +231,7 @@ try {
           _startupWarning = '开机启动项恢复失败，请在系统启动应用中核对实际状态。';
           try {
             final actual = await _readStartupValue();
-            _startupObservedExists = actual['exists'] as bool;
+            _startupObservedExists = _ownsStartupValue(actual);
             _startupStateUnknown = false;
           } catch (_) {
             _startupObservedExists = null;

@@ -110,20 +110,32 @@ check_linux_amd64() {
 }
 
 # -------------------- 进程管理 --------------------
-get_pid() { local f; f="$(tool_pid_file "$1")"; [[ -f "$f" ]] && cat "$f" || true; }
-
-is_running() { # is_running <tool>
-    local pid
-    pid="$(get_pid "$1")"
-    [[ -n "$pid" ]] || return 1
-    kill -0 "$pid" 2>/dev/null && return 0
-    sudo kill -0 "$pid" 2>/dev/null && return 0
-    return 1
+# 保存 Linux 启动时钟，避免 PID 被复用后误停其他进程。
+process_start() {
+    local stat
+    [[ "$1" =~ ^[1-9][0-9]*$ && "$1" != 1 ]] || return 1
+    IFS= read -r stat < "/proc/$1/stat" 2>/dev/null || return 1
+    # comm 字段可能含空格和括号。去掉前两列后，第 20 列为 starttime。
+    local -a fields
+    read -r -a fields <<< "${stat##*) }"
+    [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "${fields[19]}"
 }
 
-pkill_by_tool() { # 兜底清理
-    sudo pkill -f "$(tool_bin "$1")" 2>/dev/null || true
+get_pid() {
+    local file pid started current
+    file="$(tool_pid_file "$1")"
+    [[ -f "$file" ]] || return 1
+    read -r pid started < "$file" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 && "$started" =~ ^[0-9]+$ ]] || return 1
+    current="$(process_start "$pid")" || return 1
+    [[ "$current" == "$started" ]] || return 1
+    # 兼容 sudo / ip netns exec 包装进程，仅接受完整的工具路径参数。
+    grep -Fzxq -- "$(tool_bin "$1")" "/proc/$pid/cmdline" 2>/dev/null || return 1
+    printf '%s\n' "$pid"
 }
+
+is_running() { get_pid "$1" >/dev/null; }
 
 # -------------------- 安装 --------------------
 install_cloudflared() {
@@ -251,12 +263,16 @@ start_one() {
 
     info "后台启动 ${tool} (netns=${NETNS:-none}), 日志: ${log_file}"
     # nohup 无法执行 shell 函数, 通过脚本自身内部命令 __run 调起
-    nohup "$0" __run "$tool" >"$log_file" 2>&1 &
-    echo $! > "$pid_file"
+    local pid started
+    nohup bash "$SCRIPT_DIR/start-tunnel.sh" __run "$tool" >"$log_file" 2>&1 &
+    pid=$!
+    started="$(process_start "$pid")" || { error "无法确认 $tool 的启动进程"; return 1; }
+    printf '%s %s\n' "$pid" "$started" > "$pid_file" || return 1
     sleep 2
     if is_running "$tool"; then
         info "${tool} 启动成功, PID $(get_pid "$tool")"
-        [[ "$tool" == "ngrok" ]] && tip_ngrok_url
+        if [[ "$tool" == "ngrok" ]]; then tip_ngrok_url; fi
+        return 0
     else
         error "${tool} 启动失败, 最近日志 (${log_file}):"
         tail -n 20 "$log_file" || true
@@ -268,7 +284,7 @@ start_one() {
 tip_ngrok_url() {
     local url
     url="$(grep -oE 'https://[a-zA-Z0-9.-]+ngrok[a-zA-Z0-9.-]*' "$(tool_log_file ngrok)" 2>/dev/null | tail -1 || true)"
-    [[ -n "$url" ]] && info "ngrok 公网地址: ${url}"
+    if [[ -n "$url" ]]; then info "ngrok 公网地址: ${url}"; fi
 }
 
 # 解析要启动哪些工具; 参数为任意组合的 [tool|all] [fg], 顺序不限
@@ -276,14 +292,22 @@ resolve_tools() {
     local arg="" fg="" a
     for a in "$@"; do
         if [[ "$a" == "fg" ]]; then fg="fg"
-        elif [[ -n "$a" ]]; then arg="$a"
+        elif [[ -n "$a" ]]; then
+            if [[ -n "$arg" || ! "$a" =~ ^(cloudflared|ngrok|all)$ ]]; then
+                error "无效的启动工具: $a"; return 1
+            fi
+            arg="$a"
         fi
     done
     local ready
     ready="$(ready_tools)"
     case "$ready" in
         "") error "没有任何工具完成配置 (需 token + 二进制), 请先 ./start-tunnel.sh install"; exit 1 ;;
-        cloudflared|ngrok) echo "$ready $fg" ; return ;;
+        cloudflared|ngrok)
+            if [[ -n "$arg" && "$arg" != all && "$arg" != "$ready" ]]; then
+                error "$arg 未就绪，请先安装并配置该工具"; return 1
+            fi
+            echo "$ready $fg"; return 0 ;;
     esac
 
     # 两个都就绪
@@ -292,7 +316,8 @@ resolve_tools() {
     elif [[ "$arg" == "cloudflared" || "$arg" == "ngrok" ]]; then
         echo "$arg $fg"
     else
-        echo "$(prompt_two_choice) $fg"
+        arg="$(prompt_two_choice)" || return 1
+        echo "$arg $fg"
     fi
 }
 
@@ -310,7 +335,7 @@ prompt_two_choice() {
 # do_start [tool|all] [fg] — 参数顺序不限
 do_start() {
     local resolved fg="" t failed=0
-    resolved="$(resolve_tools "$@")"
+    resolved="$(resolve_tools "$@")" || return 1
     [[ "$resolved" == *" fg" || "$resolved" == "fg" ]] && fg="fg"
     for t in $resolved; do
         [[ "$t" == "fg" ]] && continue
@@ -345,28 +370,30 @@ do_status() {
 
 stop_one() {
     local tool="$1"
-    if ! is_running "$tool"; then
-        pkill_by_tool "$tool"
-        warn "${tool} 未在运行"
-        rm -f "$(tool_pid_file "$tool")"
+    local pid i
+    if ! pid="$(get_pid "$tool")"; then
+        warn "$tool 未运行或无法确认进程归属，未发送停止信号"
         return 0
     fi
-    local pid
-    pid="$(get_pid "$tool")"
-    info "停止 ${tool} (PID ${pid}) ..."
-    sudo kill "$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
-    local i
-    for i in $(seq 1 10); do
-        is_running "$tool" || break
+    info "停止 $tool (PID $pid) ..."
+    kill "$pid" 2>/dev/null || {
+        [[ "$(get_pid "$tool")" == "$pid" ]] || return 0
+        sudo kill "$pid" || return 1
+    }
+    for i in {1..10}; do
+        [[ "$(get_pid "$tool")" == "$pid" ]] || break
         sleep 0.5
     done
-    if is_running "$tool"; then
-        warn "${tool} 未退出, 强制清理 ..."
-        sudo kill -9 "$pid" 2>/dev/null || true
-        pkill_by_tool "$tool"
+    if [[ "$(get_pid "$tool")" == "$pid" ]]; then
+        warn "$tool 未退出，请核对进程 $pid"
+        return 1
     fi
-    rm -f "$(tool_pid_file "$tool")"
-    info "${tool} 已停止"
+    local file saved_pid
+    file="$(tool_pid_file "$tool")"
+    if [[ -f "$file" ]] && read -r saved_pid _ < "$file" && [[ "$saved_pid" == "$pid" ]]; then
+        rm -f -- "$file"
+    fi
+    info "$tool 已停止"
 }
 
 running_tools() {
@@ -378,9 +405,10 @@ running_tools() {
 do_stop() {
     local arg="${1:-}"
     local running
+    case "$arg" in ""|all|cloudflared|ngrok) ;; *) error "无效的停止工具: $arg"; return 1 ;; esac
     running="$(running_tools)"
     case "$running" in
-        "") pkill_by_tool cloudflared; pkill_by_tool ngrok; warn "没有隧道在运行"; exit 0 ;;
+        "") warn "没有可确认归属的隧道，未停止任何进程"; return 0 ;;
         cloudflared|ngrok)
             [[ "$arg" == "cloudflared" || "$arg" == "ngrok" ]] && running="$arg"
             ;;

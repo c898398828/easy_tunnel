@@ -15,6 +15,38 @@ class CloudflareZone {
     required this.accountId,
   });
 
+  /// 清理前从可见 Zone 中选择最具体的域名，拒绝同级冲突和跨账号结果。
+  static CloudflareZone? forHostname(
+    Iterable<CloudflareZone> zones,
+    String accountId,
+    String hostname,
+  ) {
+    final host = hostname.trim().toLowerCase();
+    CloudflareZone? best;
+    var length = 0;
+    var ambiguous = false;
+    for (final zone in zones) {
+      final name = zone.name.trim().toLowerCase();
+      if (name.isEmpty ||
+          name.length < length ||
+          (host != name && !host.endsWith('.$name'))) {
+        continue;
+      }
+      if (name.length == length) {
+        if (zone.id != best?.id || zone.accountId != best?.accountId) {
+          ambiguous = true;
+        }
+        continue;
+      }
+      best = zone;
+      length = name.length;
+      ambiguous = false;
+    }
+    return !ambiguous && accountId.isNotEmpty && best?.accountId == accountId
+        ? best
+        : null;
+  }
+
   factory CloudflareZone.fromJson(Map<String, dynamic> json) {
     final account = (json['account'] as Map<String, dynamic>?) ?? {};
     return CloudflareZone(
@@ -107,17 +139,27 @@ class CloudflareDnsRecord {
   };
 
   Map<String, dynamic> toJson() => {'id': id, ...toPayload()};
+
+  bool pointsToTunnel(String tunnelId, {String? hostname}) =>
+      tunnelId.trim().isNotEmpty &&
+      (hostname == null ||
+          name.trim().toLowerCase() == hostname.trim().toLowerCase()) &&
+      type.trim().toUpperCase() == 'CNAME' &&
+      content.trim().toLowerCase().replaceFirst(RegExp(r'\.$'), '') ==
+          '${tunnelId.trim().toLowerCase()}.cfargotunnel.com';
 }
 
 class CloudflareApiException implements Exception {
   final int statusCode;
   final String message;
   final Uri? uri;
+  final Set<int> errorCodes;
 
   const CloudflareApiException({
     required this.statusCode,
     required this.message,
     this.uri,
+    this.errorCodes = const {},
   });
 
   @override
@@ -160,12 +202,24 @@ class CloudflareCreateUnconfirmedException implements Exception {
   String toString() => 'Cloudflare Tunnel 创建结果尚未确认，请核对本次创建操作';
 }
 
+/// 预检后发生变化，尚未发送任何 DNS 写请求，不能按写入失败回滚 DNS。
+class CloudflareDnsChangedException implements Exception {
+  const CloudflareDnsChangedException();
+
+  @override
+  String toString() => 'DNS 记录或绑定目标已变化，本次未覆盖解析。请更换域名或在 Cloudflare 手动核对后重试。';
+}
+
 class CloudflareDnsConflictException implements Exception {
+  final String? accountId;
+  final String? zoneId;
   final String hostname;
   final String targetContent;
   final List<CloudflareDnsRecord> conflictingRecords;
 
   const CloudflareDnsConflictException({
+    this.accountId,
+    this.zoneId,
     required this.hostname,
     required this.targetContent,
     required this.conflictingRecords,
@@ -175,7 +229,7 @@ class CloudflareDnsConflictException implements Exception {
     final details = conflictingRecords
         .map((r) => '${r.type} -> ${r.content}')
         .join('；');
-    return '域名 $hostname 已被其他解析记录占用 ($details)';
+    return '域名 $hostname 已有解析记录${details.isEmpty ? '' : ' ($details)'}。请更换域名或在 Cloudflare 手动处理后重试。';
   }
 
   @override
@@ -208,6 +262,7 @@ class CloudflareApiService {
     'CNAME',
     'A',
     'AAAA',
+    'NS',
     'ALIAS',
     'HTTPS',
     'SRV',
@@ -233,11 +288,27 @@ class CloudflareApiService {
     if (isCurrent?.call() == false) throw const RequestCancelledException();
     final respText = utf8.decode(response.bytes);
 
+    // 只提取结构化错误码，避免把服务端返回的敏感文本写入日志。
+    Set<int> errorCodes(Object? data) {
+      if (data is! Map || data['errors'] is! List) return const {};
+      return {
+        for (final error in data['errors'] as List)
+          if (error is Map && error['code'] is int) error['code'] as int,
+      };
+    }
+
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      Set<int> codes = const {};
+      try {
+        codes = errorCodes(jsonDecode(respText));
+      } on FormatException {
+        // 非 JSON 错误响应只保留 HTTP 状态。
+      }
       throw CloudflareApiException(
         statusCode: response.statusCode,
         message: 'Cloudflare 请求返回 HTTP ${response.statusCode}',
         uri: uri,
+        errorCodes: codes,
       );
     }
 
@@ -250,7 +321,12 @@ class CloudflareApiService {
       throw const FormatException('Cloudflare 返回的数据结构错误');
     }
     if (json['success'] != true) {
-      throw Exception('Cloudflare API 请求未成功');
+      throw CloudflareApiException(
+        statusCode: response.statusCode,
+        message: 'Cloudflare API 请求未成功',
+        uri: uri,
+        errorCodes: errorCodes(json),
+      );
     }
 
     return json;
@@ -529,26 +605,66 @@ class CloudflareApiService {
     String? allowedRecordId,
   }) async {
     final records = await listDnsRecords(zoneId: zoneId, hostname: hostname);
-    final expectedTarget = expectedTunnelId == null || expectedTunnelId.isEmpty
-        ? null
-        : '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
+    return _dnsConflicts(records, expectedTunnelId, allowedRecordId);
+  }
 
-    return records.where((r) {
-      if (allowedRecordId != null &&
-          allowedRecordId.isNotEmpty &&
-          r.id == allowedRecordId) {
-        return false;
+  /// 旧版确认只用于识别过期请求，不授权覆盖。冲突必须在变更路由前中止。
+  Future<List<CloudflareDnsRecord>> prepareTunnelDns({
+    required String accountId,
+    required String zoneId,
+    required String hostname,
+    String? expectedTunnelId,
+    CloudflareDnsConflictException? confirmed,
+  }) async {
+    final records = await listDnsRecords(zoneId: zoneId, hostname: hostname);
+    final conflicts = _dnsConflicts(records, expectedTunnelId, null);
+    final target = expectedTunnelId == null
+        ? '<新独立 Tunnel>.cfargotunnel.com'
+        : '$expectedTunnelId.cfargotunnel.com';
+    if (confirmed != null) {
+      if (confirmed.accountId != accountId ||
+          confirmed.zoneId != zoneId ||
+          confirmed.hostname != hostname ||
+          confirmed.targetContent != target ||
+          conflicts.isEmpty ||
+          !matchesDnsSnapshot(
+            hostname,
+            conflicts,
+            confirmed.conflictingRecords,
+            requireSameIds: true,
+          )) {
+        throw const CloudflareDnsChangedException();
       }
-      final upperType = r.type.toUpperCase();
+    }
+    if (conflicts.isNotEmpty) {
+      throw CloudflareDnsConflictException(
+        accountId: accountId,
+        zoneId: zoneId,
+        hostname: hostname,
+        targetContent: target,
+        conflictingRecords: List.unmodifiable(conflicts),
+      );
+    }
+    return records;
+  }
+
+  static List<CloudflareDnsRecord> _dnsConflicts(
+    List<CloudflareDnsRecord> records,
+    String? expectedTunnelId,
+    String? allowedRecordId,
+  ) {
+    return records.where((r) {
+      final upperType = r.type.trim().toUpperCase();
       if (!_cnameConflictingTypes.contains(upperType)) {
         return false;
       }
-      if (upperType == 'CNAME' &&
-          expectedTarget != null &&
-          r.content.trim().toLowerCase() == expectedTarget) {
-        return false;
-      }
-      return true;
+      return expectedTunnelId == null ||
+          !r.pointsToTunnel(expectedTunnelId) ||
+          !r.proxied ||
+          r.id.trim().isEmpty ||
+          (allowedRecordId != null &&
+              allowedRecordId.isNotEmpty &&
+              r.id != allowedRecordId);
     }).toList();
   }
 
@@ -730,6 +846,22 @@ class CloudflareApiService {
     }
   }
 
+  /// 列表可能暂时漏项。只有列表与按 ID 读取的配置都未发现资源，才确认删除。
+  Future<bool> confirmTunnelAbsent({
+    required String accountId,
+    required String tunnelId,
+    List<CloudflareTunnelSummary>? listed,
+  }) async {
+    if (tunnelId.trim().isEmpty) return false;
+    final tunnels = listed ?? await listTunnels(accountId);
+    if (tunnels.any((item) => item.id == tunnelId)) return false;
+    final configuration = await getTunnelConfiguration(
+      accountId: accountId,
+      tunnelId: tunnelId,
+    );
+    return configuration == null;
+  }
+
   Future<void> setTunnelConfiguration({
     required String accountId,
     required String tunnelId,
@@ -757,6 +889,93 @@ class CloudflareApiService {
           ).every((index) => _sameJson(left[index], right[index]));
     }
     return left == right;
+  }
+
+  // 只读取并比较快照。DNS 恢复后 ID 可能改变，记录顺序也不稳定。
+  static bool matchesDnsSnapshot(
+    String hostname,
+    List<CloudflareDnsRecord> current,
+    List<CloudflareDnsRecord> previous, {
+    bool requireSameIds = false,
+  }) {
+    bool relevant(CloudflareDnsRecord record) =>
+        _cnameConflictingTypes.contains(record.type.toUpperCase());
+    if ([...previous, ...current].any(
+      (r) =>
+          r.name.trim().toLowerCase() != hostname ||
+          r.type.isEmpty ||
+          r.content.isEmpty,
+    )) {
+      return false;
+    }
+    final remaining = current.where(relevant).toList();
+    for (final record in previous.where(relevant)) {
+      final index = remaining.indexWhere(
+        (r) =>
+            (!requireSameIds || (record.id.isNotEmpty && r.id == record.id)) &&
+            _sameJson(r.toPayload(), record.toPayload()),
+      );
+      if (index < 0) return false;
+      remaining.removeAt(index);
+    }
+    return remaining.isEmpty;
+  }
+
+  /// 返回实际生效的默认路由。前置的通配规则可能遮住同名路由。
+  static String? defaultRouteService(
+    Map<String, dynamic>? config,
+    String hostname,
+  ) {
+    final rules = config?['ingress'];
+    if (rules is! List || hostname.isEmpty) return null;
+    for (final rule in rules) {
+      if (rule is! Map || rule['service'] is! String) return null;
+      final host = (rule['hostname'] as String? ?? '').trim().toLowerCase();
+      if ((rule['path'] as String? ?? '').isNotEmpty) continue;
+      if (_matchesIngressHostname(host, hostname)) {
+        return host == hostname ? rule['service'] as String : null;
+      }
+    }
+    return null;
+  }
+
+  static bool matchesIngressSnapshot(
+    Map<String, dynamic> current,
+    Map<String, dynamic> previous,
+    Set<String> hostnames,
+  ) {
+    // 只比较影响目标域名的规则及顺序，保留其他主机的独立变更。
+    List<dynamic>? selected(Map<String, dynamic> config) {
+      final rules = config['ingress'];
+      if (rules == null && !config.containsKey('ingress')) return [];
+      if (rules is! List) return null;
+      final result = <dynamic>[];
+      for (final rule in rules) {
+        if (rule is! Map ||
+            rule['service'] is! String ||
+            (rule['service'] as String).trim().isEmpty ||
+            (rule['path'] != null && rule['path'] is! String) ||
+            (rule['hostname'] != null && rule['hostname'] is! String)) {
+          return null;
+        }
+        final host = (rule['hostname'] as String? ?? '').trim().toLowerCase();
+        if (hostnames.any((name) => _matchesIngressHostname(host, name))) {
+          result.add(rule);
+        }
+      }
+      return result;
+    }
+
+    final actual = selected(current);
+    final expected = selected(previous);
+    if (actual == null || expected == null) return false;
+    // 首次给空 Tunnel 添加路由时可能自动补齐默认的 404 兜底。
+    if (expected.isEmpty &&
+        actual.length == 1 &&
+        _sameJson(actual.single, const {'service': 'http_status:404'})) {
+      return true;
+    }
+    return _sameJson(actual, expected);
   }
 
   /// 恢复本次修改的规则及原优先级，并保留并发添加的其他主机名。
@@ -988,6 +1207,7 @@ class CloudflareApiService {
     }
     final msg = error.message.toLowerCase();
     return error.statusCode == 409 ||
+        error.errorCodes.any(const {81053, 81057, 81058}.contains) ||
         msg.contains('already exists') ||
         msg.contains('record with that host') ||
         msg.contains('duplicate') ||
@@ -996,167 +1216,120 @@ class CloudflareApiService {
         msg.contains('81058');
   }
 
-  /// 自动在 Cloudflare 域名的 DNS 解析记录中添加或更新 CNAME 记录。
-  ///
-  /// 默认开启冲突保护（[allowOverwrite] == false）：若发现该域名已被指向其他目标的
-  /// CNAME / A / AAAA 记录占用，抛出 [CloudflareDnsConflictException] 交由用户确认。
-  /// 当 [createOnly] == true（用于自动生成专属子域名）时，严格禁止覆盖、复用或删除任何已有记录，
-  /// 遇到预检查冲突或并发写入冲突均直接抛出 [CloudflareDnsConflictException]。
-  /// 返回最终创建或更新的 DNS Record ID。
+  /// 写入响应缺少 ID 时必须读回唯一且归属一致的记录，否则不能提交新绑定或清理旧域名。
+  Future<String> writeTunnelDns({
+    required String zoneId,
+    required String hostname,
+    required String tunnelId,
+    required bool allowOverwrite,
+    List<CloudflareDnsRecord>? expectedRecords,
+    bool createOnly = false,
+  }) async {
+    if (allowOverwrite && expectedRecords == null) {
+      throw const CloudflareDnsChangedException();
+    }
+    final id = await upsertDnsCnameRecord(
+      zoneId: zoneId,
+      hostname: hostname,
+      tunnelId: tunnelId,
+      allowOverwrite: false,
+      expectedRecords: expectedRecords,
+      createOnly: createOnly,
+    );
+    if (id.trim().isNotEmpty) return id.trim();
+    final records = await listDnsRecords(zoneId: zoneId, hostname: hostname);
+    final candidates = records
+        .where(
+          (r) => _cnameConflictingTypes.contains(r.type.trim().toUpperCase()),
+        )
+        .toList();
+    if (candidates.length != 1 ||
+        candidates.single.id.trim().isEmpty ||
+        !candidates.single.proxied ||
+        !candidates.single.pointsToTunnel(tunnelId, hostname: hostname)) {
+      throw StateError('未能唯一确认 $hostname 的 DNS 写入结果，请核对解析目标');
+    }
+    return candidates.single.id.trim();
+  }
+
+  /// 仅创建新解析，或只读复用已经指向本隧道的代理 CNAME。
+  /// 兼容旧调用方的 [allowOverwrite] 和 [existingRecordId] 均不授予覆盖权限。
+  /// [createOnly] 用于自动分配的子域名，连相同目标的记录也不可复用。
   Future<String> upsertDnsCnameRecord({
     required String zoneId,
     required String hostname,
     required String tunnelId,
     String? existingRecordId,
     bool allowOverwrite = false,
+    List<CloudflareDnsRecord>? expectedRecords,
     bool createOnly = false,
   }) async {
     final normalizedHost = hostname.trim().toLowerCase();
     final cnameTarget = '$tunnelId.cfargotunnel.com';
-    final effectiveAllowOverwrite = createOnly ? false : allowOverwrite;
     final records = await listDnsRecords(
       zoneId: zoneId,
       hostname: normalizedHost,
     );
 
-    CloudflareDnsRecord? reusableRecord;
-    final conflicting = <CloudflareDnsRecord>[];
-
-    for (final r in records) {
-      final upperType = r.type.toUpperCase();
-      if (!createOnly &&
-          existingRecordId != null &&
-          existingRecordId.isNotEmpty &&
-          r.id == existingRecordId) {
-        reusableRecord = r;
-        continue;
-      }
-      if (!_cnameConflictingTypes.contains(upperType)) {
-        continue;
-      }
-      if (!createOnly &&
-          upperType == 'CNAME' &&
-          r.content.trim().toLowerCase() == cnameTarget.toLowerCase()) {
-        reusableRecord ??= r;
-        continue;
-      }
-      conflicting.add(r);
+    if ((allowOverwrite && expectedRecords == null) ||
+        (expectedRecords != null &&
+            !matchesDnsSnapshot(
+              normalizedHost,
+              records,
+              expectedRecords,
+              requireSameIds: true,
+            ))) {
+      throw const CloudflareDnsChangedException();
     }
 
-    if (conflicting.isNotEmpty && !effectiveAllowOverwrite) {
+    final existing = records
+        .where(
+          (r) => _cnameConflictingTypes.contains(r.type.trim().toUpperCase()),
+        )
+        .toList();
+    if (existing.isNotEmpty) {
+      if (!createOnly &&
+          existing.length == 1 &&
+          existing.single.name.trim().toLowerCase() == normalizedHost &&
+          _dnsConflicts(existing, tunnelId, existingRecordId).isEmpty) {
+        return existing.single.id;
+      }
       throw CloudflareDnsConflictException(
+        zoneId: zoneId,
         hostname: normalizedHost,
         targetContent: cnameTarget,
-        conflictingRecords: conflicting,
+        conflictingRecords: List.unmodifiable(existing),
       );
     }
 
-    // 确认覆盖时：若有可复用的 CNAME 冲突记录则更新它并清理其余冲突记录；
-    // 若只有 A/AAAA 等非 CNAME 冲突，先删除再创建 CNAME；若中途失败则尽力恢复已删记录。
-    final deletedSnapshots = <CloudflareDnsRecord>[];
-
-    Future<void> restoreDeletedSnapshots() async {
-      for (final snap in deletedSnapshots) {
-        try {
-          await createDnsRecord(
-            zoneId: zoneId,
-            type: snap.type,
-            name: snap.name,
-            content: snap.content,
-            proxied: snap.proxied,
-            ttl: snap.ttl,
-            attributes: snap.attributes,
-          );
-        } catch (_) {}
-      }
-    }
-
-    if (conflicting.isNotEmpty && effectiveAllowOverwrite) {
-      if (reusableRecord == null) {
-        for (final r in conflicting) {
-          if (r.type.toUpperCase() == 'CNAME') {
-            reusableRecord = r;
-            break;
-          }
-        }
-      }
-      try {
-        for (final r in conflicting) {
-          if (reusableRecord != null && r.id == reusableRecord.id) continue;
-          await deleteDnsRecord(zoneId: zoneId, recordId: r.id);
-          deletedSnapshots.add(r);
-        }
-      } catch (_) {
-        await restoreDeletedSnapshots();
-        rethrow;
-      }
-    }
-
-    final payload = {
-      'type': 'CNAME',
-      'name': normalizedHost,
-      'content': cnameTarget,
-      'proxied': true, // 开启 Cloudflare 代理以自动提供免费 SSL 证书
-      'ttl': 1, // 1 = Auto TTL
-    };
-
-    if (!createOnly &&
-        reusableRecord != null &&
-        reusableRecord.type.toUpperCase() == 'CNAME') {
-      try {
-        final res = await _request(
-          'PUT',
-          '/zones/$zoneId/dns_records/${reusableRecord.id}',
-          body: payload,
-        );
-        final updatedId =
-            (res['result'] as Map<String, dynamic>?)?['id'] as String?;
-        return updatedId ?? reusableRecord.id;
-      } catch (_) {
-        await restoreDeletedSnapshots();
-        rethrow;
-      }
-    }
-
-    if (!createOnly && reusableRecord != null) {
-      try {
-        await deleteDnsRecord(zoneId: zoneId, recordId: reusableRecord.id);
-        deletedSnapshots.add(reusableRecord);
-      } catch (_) {
-        await restoreDeletedSnapshots();
-        rethrow;
-      }
-    }
-
+    // 预检后仍可能有其他设备抢先创建。只有 POST，不回退到 PUT 或删除后重建。
     try {
       final res = await _request(
         'POST',
         '/zones/$zoneId/dns_records',
-        body: payload,
+        body: {
+          'type': 'CNAME',
+          'name': normalizedHost,
+          'content': cnameTarget,
+          'proxied': true,
+          'ttl': 1,
+        },
       );
-      final createdId =
-          (res['result'] as Map<String, dynamic>?)?['id'] as String?;
-      return createdId ?? '';
+      return (res['result'] as Map<String, dynamic>?)?['id'] as String? ?? '';
     } on CloudflareApiException catch (e) {
-      await restoreDeletedSnapshots();
-      if (createOnly && isDnsDuplicateApiError(e)) {
-        List<CloudflareDnsRecord> latest = const [];
-        try {
-          latest = await listDnsRecords(
-            zoneId: zoneId,
-            hostname: normalizedHost,
-          );
-        } catch (_) {}
-        throw CloudflareDnsConflictException(
-          hostname: normalizedHost,
-          targetContent: cnameTarget,
-          conflictingRecords: latest,
-        );
+      if (!isDnsDuplicateApiError(e)) rethrow;
+      List<CloudflareDnsRecord> latest = const [];
+      try {
+        latest = await listDnsRecords(zoneId: zoneId, hostname: normalizedHost);
+      } catch (_) {
+        // 无法读取详情也不能将已拒绝的写入当作待回滚的本机记录。
       }
-      rethrow;
-    } catch (_) {
-      await restoreDeletedSnapshots();
-      rethrow;
+      throw CloudflareDnsConflictException(
+        zoneId: zoneId,
+        hostname: normalizedHost,
+        targetContent: cnameTarget,
+        conflictingRecords: List.unmodifiable(latest),
+      );
     }
   }
 
@@ -1188,20 +1361,22 @@ class CloudflareApiService {
     String? expectedHostname,
   }) async {
     final record = await getDnsRecord(zoneId: zoneId, recordId: recordId);
-    if (record == null) return false;
-    final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
-    final sameType = record.type.trim().toUpperCase() == 'CNAME';
-    final sameTarget = record.content.trim().toLowerCase() == expectedTarget;
-    final sameHost =
-        expectedHostname == null ||
-        expectedHostname.trim().isEmpty ||
-        record.name.trim().toLowerCase() ==
-            expectedHostname.trim().toLowerCase();
-    if (!sameType || !sameTarget || !sameHost) {
+    if (record == null || record.id != recordId) return false;
+    if (!record.pointsToTunnel(expectedTunnelId, hostname: expectedHostname)) {
       return false;
     }
     await deleteDnsRecord(zoneId: zoneId, recordId: recordId);
     return true;
+  }
+
+  /// 旧 ID 消失后，同一域名仍可能有重建的记录指向原 Tunnel。
+  Future<bool> hasTunnelDns({
+    required String zoneId,
+    required String hostname,
+    required String tunnelId,
+  }) async {
+    final records = await listDnsRecords(zoneId: zoneId, hostname: hostname);
+    return records.any((r) => r.pointsToTunnel(tunnelId, hostname: hostname));
   }
 
   /// 当 DNS 写入结果未知（如 POST 超时/断流未拿到 recordId）时，按域名查询所有记录，
@@ -1213,83 +1388,31 @@ class CloudflareApiService {
     required String expectedTunnelId,
   }) async {
     final normalizedHost = hostname.trim().toLowerCase();
-    final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
     final records = await listDnsRecords(
       zoneId: zoneId,
       hostname: normalizedHost,
     );
     var deleted = 0;
     for (final r in records) {
-      if (r.type.trim().toUpperCase() != 'CNAME') continue;
-      if (r.name.trim().toLowerCase() != normalizedHost) continue;
-      if (r.content.trim().toLowerCase() != expectedTarget) continue;
-      await deleteDnsRecord(zoneId: zoneId, recordId: r.id);
-      deleted += 1;
+      if (!r.pointsToTunnel(expectedTunnelId, hostname: normalizedHost)) {
+        continue;
+      }
+      // 列表只用于筛选候选。删除前重新按 ID 核对域名和目标。
+      if (r.id.trim().isNotEmpty &&
+          await deleteDnsRecordIfTargetsTunnel(
+            zoneId: zoneId,
+            recordId: r.id,
+            expectedTunnelId: expectedTunnelId,
+            expectedHostname: normalizedHost,
+          )) {
+        deleted += 1;
+      }
     }
     return deleted;
   }
 
-  /// 创建单条 DNS 记录，返回新记录 ID。
-  Future<String> createDnsRecord({
-    required String zoneId,
-    required String type,
-    required String name,
-    required String content,
-    bool proxied = false,
-    int ttl = 1,
-    Map<String, dynamic> attributes = const {},
-  }) async {
-    final res = await _request(
-      'POST',
-      '/zones/$zoneId/dns_records',
-      body: {
-        ...attributes,
-        'type': type,
-        'name': name,
-        'content': content,
-        'proxied': proxied,
-        'ttl': ttl,
-      },
-    );
-    final createdId =
-        (res['result'] as Map<String, dynamic>?)?['id'] as String?;
-    return createdId ?? '';
-  }
-
-  /// 更新单条 DNS 记录，返回记录 ID。
-  Future<String> updateDnsRecord({
-    required String zoneId,
-    required String recordId,
-    required String type,
-    required String name,
-    required String content,
-    bool proxied = false,
-    int ttl = 1,
-    Map<String, dynamic> attributes = const {},
-  }) async {
-    final res = await _request(
-      'PUT',
-      '/zones/$zoneId/dns_records/$recordId',
-      body: {
-        ...attributes,
-        'type': type,
-        'name': name,
-        'content': content,
-        'proxied': proxied,
-        'ttl': ttl,
-      },
-    );
-    final updatedId =
-        (res['result'] as Map<String, dynamic>?)?['id'] as String?;
-    return updatedId ?? recordId;
-  }
-
-  /// 回滚被本次覆盖写入的 DNS 记录，尽量恢复到 [previousRecords] 快照。
-  ///
-  /// - 仅在当前 DNS 仍指向 [expectedTunnelId] 时才覆盖或删除，避免误伤并发写入；
-  /// - 若原本为复用更新的 CNAME 记录，则通过 PUT 恢复原目标与 proxied；
-  /// - 若原本为 A/AAAA 等已删除记录，则先删掉新建的 CNAME 再重建原记录；
-  /// - 仅当全部恢复步骤均成功时返回 true，调用方才可安全删除新建 Tunnel。
+  /// 已有解析只核对快照，旧版待恢复任务也不能覆盖或重建外部记录。
+  /// 只有原来没有冲突记录时，才可撤销本次创建且仍归属该 Tunnel 的 CNAME。
   Future<bool> restoreOverwrittenDnsRecords({
     required String zoneId,
     required String hostname,
@@ -1298,90 +1421,42 @@ class CloudflareApiService {
     required List<CloudflareDnsRecord> previousRecords,
   }) async {
     final normalizedHost = hostname.trim().toLowerCase();
-    final originalRecords = previousRecords
-        .where(
-          (r) =>
-              r.name.trim().toLowerCase() == normalizedHost &&
-              _cnameConflictingTypes.contains(r.type.trim().toUpperCase()),
-        )
-        .toList();
-    final currentRecords =
-        (await listDnsRecords(zoneId: zoneId, hostname: normalizedHost))
-            .where(
-              (record) => _cnameConflictingTypes.contains(
-                record.type.trim().toUpperCase(),
-              ),
-            )
-            .toList();
-    bool sameRecord(CloudflareDnsRecord left, CloudflareDnsRecord right) =>
-        _sameJson(left.toPayload(), right.toPayload());
-    final expectedTarget = '$expectedTunnelId.cfargotunnel.com'.toLowerCase();
-    final trimmedRecordId = writtenRecordId?.trim() ?? '';
+    final now = await listDnsRecords(zoneId: zoneId, hostname: normalizedHost);
+    if (matchesDnsSnapshot(normalizedHost, now, previousRecords)) return true;
+    bool relevant(CloudflareDnsRecord record) =>
+        _cnameConflictingTypes.contains(record.type.trim().toUpperCase());
+    if (previousRecords.any(relevant)) return false;
+    final current = now.where(relevant).toList();
+    if (current.length != 1) return false;
 
-    // 先检查全部记录，再进行任何恢复写入。原值相同的记录保持原样。
-    for (final current in currentRecords) {
-      if (originalRecords.any((original) => sameRecord(original, current))) {
-        continue;
-      }
-      if (current.type.toUpperCase() != 'CNAME' ||
-          current.content.trim().toLowerCase() != expectedTarget ||
-          !current.proxied ||
-          current.ttl != 1 ||
-          (trimmedRecordId.isNotEmpty && current.id != trimmedRecordId)) {
-        return false;
-      }
+    final record = current.single;
+    final expectedId = writtenRecordId?.trim() ?? '';
+    if (record.id.trim().isEmpty ||
+        (expectedId.isNotEmpty && record.id != expectedId) ||
+        !record.pointsToTunnel(expectedTunnelId, hostname: normalizedHost) ||
+        !record.proxied ||
+        record.ttl != 1) {
+      return false;
     }
-
-    final restoredOriginalIds = <String>{};
-    for (final current in currentRecords) {
-      final unchanged = originalRecords.where(
-        (original) => sameRecord(original, current),
-      );
-      if (unchanged.isNotEmpty) {
-        restoredOriginalIds.add(unchanged.first.id);
-        continue;
-      }
-      final verified = await getDnsRecord(zoneId: zoneId, recordId: current.id);
-      if (verified == null || !sameRecord(verified, current)) return false;
-      final original = originalRecords
-          .where((record) => record.id == current.id)
-          .firstOrNull;
-      if (original != null && original.type.toUpperCase() == 'CNAME') {
-        await updateDnsRecord(
-          zoneId: zoneId,
-          recordId: current.id,
-          type: original.type,
-          name: original.name,
-          content: original.content,
-          proxied: original.proxied,
-          ttl: original.ttl,
-          attributes: original.attributes,
-        );
-        restoredOriginalIds.add(original.id);
-      } else {
-        final deleted = await deleteDnsRecordIfTargetsTunnel(
-          zoneId: zoneId,
-          recordId: current.id,
-          expectedTunnelId: expectedTunnelId,
-          expectedHostname: normalizedHost,
-        );
-        if (!deleted) return false;
-      }
+    final verified = await getDnsRecord(zoneId: zoneId, recordId: record.id);
+    if (verified == null ||
+        verified.id != record.id ||
+        !_sameJson(verified.toPayload(), record.toPayload())) {
+      return false;
     }
-
-    for (final original in originalRecords) {
-      if (restoredOriginalIds.contains(original.id)) continue;
-      await createDnsRecord(
-        zoneId: zoneId,
-        type: original.type,
-        name: original.name,
-        content: original.content,
-        proxied: original.proxied,
-        ttl: original.ttl,
-        attributes: original.attributes,
-      );
+    if (!await deleteDnsRecordIfTargetsTunnel(
+      zoneId: zoneId,
+      recordId: record.id,
+      expectedTunnelId: expectedTunnelId,
+      expectedHostname: normalizedHost,
+    )) {
+      return false;
     }
-    return true;
+    return matchesDnsSnapshot(
+      normalizedHost,
+      await listDnsRecords(zoneId: zoneId, hostname: normalizedHost),
+      previousRecords,
+    );
   }
 
   /// 删除指定的 DNS 解析记录（404 视为已清理）

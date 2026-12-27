@@ -417,7 +417,9 @@ class UpdateService {
         json['draft'] == true ||
         (json.containsKey('draft') && json['draft'] is! bool) ||
         (json.containsKey('prerelease') && json['prerelease'] is! bool) ||
-        (requestedChannel == 'stable' && json['prerelease'] == true)) {
+        (requestedChannel == 'stable'
+            ? json['prerelease'] == true
+            : json['prerelease'] != true)) {
       throw const FormatException('GitHub Release 频道或发布状态不匹配');
     }
     final fileName = 'EasyTunnel-Setup-v$latestVersion.exe';

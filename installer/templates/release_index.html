@@ -1821,9 +1821,10 @@
           return res.text();
         })
         .then(text => {
-          if (!text.includes('EasyTunnel OK') ||
-              !text.includes(`version=${DATA.version}`) ||
-              !text.includes(`channel=${channelCode()}`)) {
+          const lines = text.trim().split(/\r?\n/);
+          if (lines.length !== 3 || lines[0] !== 'EasyTunnel OK' ||
+              lines[1] !== 'version=' + DATA.version ||
+              lines[2] !== 'channel=' + channelCode()) {
             throw new Error('Release health metadata mismatch');
           }
           clearTimeout(timer);

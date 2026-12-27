@@ -87,28 +87,11 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
       final matchedZone = widget.tunnel.mode == 'custom'
           ? provider.findZoneForHostname(domain)
           : null;
-      try {
-        await provider.updateTunnelWithCloudSync(
-          updated,
-          original: _originalTunnel,
-          zoneId: matchedZone?.id,
-          allowOverwriteDns: false,
-        );
-      } on CloudflareDnsConflictException catch (conflict) {
-        if (!mounted) return;
-        final confirmed =
-            await showCloudflareDnsConflictDialog(context, conflict);
-        if (!confirmed) {
-          if (mounted) setState(() => _saving = false);
-          return;
-        }
-        await provider.updateTunnelWithCloudSync(
-          updated,
-          original: _originalTunnel,
-          zoneId: matchedZone?.id,
-          allowOverwriteDns: true,
-        );
-      }
+      await provider.updateTunnelWithCloudSync(
+        updated,
+        original: _originalTunnel,
+        zoneId: matchedZone?.id,
+      );
 
       if (!mounted) return;
       setState(() => _saving = false);
@@ -118,6 +101,10 @@ class _EditTunnelDialogState extends State<EditTunnelDialog> {
         behavior: SnackBarBehavior.floating,
         duration: Duration(seconds: 2),
       ));
+    } on CloudflareDnsConflictException catch (conflict) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      await showCloudflareDnsConflictDialog(context, conflict);
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);

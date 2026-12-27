@@ -21,7 +21,13 @@ class TunnelEngine {
     required String ngrokPath,
     int? metricsPort,
   }) {
+    if (!tunnel.hasSupportedEngine) {
+      throw const FormatException('不支持的隧道服务商或运行模式');
+    }
     if (tunnel.provider == 'cloudflare') {
+      if (metricsPort == tunnel.targetPort) {
+        throw ArgumentError('监控端口不能与目标端口相同');
+      }
       final token = tunnel.token;
       if (tunnel.mode == 'custom' && token != null && token.isNotEmpty) {
         final args = <String>[
@@ -86,10 +92,13 @@ class TunnelEngine {
       } catch (_) {}
     }
 
-    final sock = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final port = sock.port;
-    await sock.close();
-    return port;
+    for (var attempt = 0; attempt < 16; attempt++) {
+      final sock = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = sock.port;
+      await sock.close();
+      if (!reserved.contains(port)) return port;
+    }
+    throw const SocketException('未找到可用的独立监控端口');
   }
 
   Future<Process> start(
