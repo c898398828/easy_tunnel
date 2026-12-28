@@ -21,6 +21,7 @@ if ($pubspecVersion -and $pubspecVersion.Split('+')[0] -ne $Version) { throw 'In
 $numericVersion = ($Version -split '-')[0]
 $buildNumber = if ($pubspecVersion -and $pubspecVersion -match '\+([0-9]+)$') { [int]$Matches[1] } else { 0 }
 $fileVersion = "$numericVersion.$buildNumber"
+$flutterFileVersion = "$numericVersion+$buildNumber"
 if ([string]::IsNullOrWhiteSpace($ReleaseDirectory)) { $ReleaseDirectory = Join-Path $projectDir 'app\build\windows\x64\runner\Release' }
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $OutputDirectory = Join-Path $projectDir 'dist' }
 $releaseDir = [IO.Path]::GetFullPath($ReleaseDirectory)
@@ -56,7 +57,7 @@ foreach ($relative in $requiredFiles) {
 if (-not [IO.Directory]::Exists($assetsPath)) { throw 'The release bundle has no Flutter assets.' }
 $exeVersionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $releaseDir 'easy_tunnel.exe'))
 $actualFileVersion = "$($exeVersionInfo.FileMajorPart).$($exeVersionInfo.FileMinorPart).$($exeVersionInfo.FileBuildPart).$($exeVersionInfo.FilePrivatePart)"
-if ($actualFileVersion -ne $fileVersion -or $exeVersionInfo.FileVersion -notin @($pubspecVersion, $fileVersion)) { throw "Release executable version differs from expected $fileVersion (got $actualFileVersion)." }
+if ($actualFileVersion -ne $fileVersion -or $exeVersionInfo.FileVersion -notin @($pubspecVersion, $fileVersion, $flutterFileVersion)) { throw "Release executable version differs from expected $fileVersion (got $actualFileVersion)." }
 $assetDirectories = New-Object 'System.Collections.Generic.Stack[string]'
 $assetDirectories.Push($assetsPath)
 $nonemptyAssets = 0

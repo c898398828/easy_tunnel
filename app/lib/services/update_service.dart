@@ -279,6 +279,9 @@ class UpdateService {
           ? '${baseUrl.replaceFirst(RegExp(r'/+$'), '')}/index.html'
           : '${baseUrl.replaceFirst(RegExp(r'/+$'), '')}/channels/$channel/index.html');
 
+  String get _rootIndexPageUrl =>
+      '${baseUrl.replaceFirst(RegExp(r'/+$'), '')}/index.html';
+
   UpdateCheckResult _failed(String channel, String error) => UpdateCheckResult(
     status: UpdateCheckStatus.failed,
     currentVersion: currentVersion,
@@ -286,7 +289,7 @@ class UpdateService {
     channel: channel,
     channelLabel: channelLabel(channel),
     downloadPageUrl: const {'stable', 'rc', 'beta'}.contains(channel)
-        ? _pageForChannel(channel)
+        ? (_downloadPageUrl ?? _rootIndexPageUrl)
         : null,
     sourceLabel: '自动检测',
     errorMessage: error,
@@ -312,7 +315,30 @@ class UpdateService {
         final json = await _getJson(uri, cancellation: cancellation);
         return _resultFromManifest(json, normalizedChannel);
       } catch (error) {
-        errors.add('主源 R2 ${safeUserError(error)}');
+        // rc 子目录清单在 R2 上尚不存在（404）时，兼容仍托管在根目录的候选版清单。
+        if (normalizedChannel == 'rc' &&
+            error is HttpException &&
+            error.message.contains('404') &&
+            !cancellation.isCancelled) {
+          try {
+            final rootJson = await _getJson(
+              Uri.parse(manifestUrlForChannel('stable')),
+              cancellation: cancellation,
+            );
+            return _resultFromManifest(
+              rootJson,
+              normalizedChannel,
+              pageUrlOverride: _rootIndexPageUrl,
+            );
+          } catch (_) {
+            // 根清单同样不适用时保留原主源错误，继续备用源检查。
+          }
+        }
+        errors.add(
+          error is HttpException
+              ? '主源 R2 返回 ${error.message}'
+              : '主源 R2 ${safeUserError(error)}',
+        );
       }
       if (_closed) return _failed(normalizedChannel, '应用已退出');
       if (cancellation.isCancelled) {
@@ -337,8 +363,9 @@ class UpdateService {
 
   UpdateCheckResult _resultFromManifest(
     Map<String, dynamic> json,
-    String requestedChannel,
-  ) {
+    String requestedChannel, {
+    String? pageUrlOverride,
+  }) {
     final versionRaw = json['version'];
     if (versionRaw is! String || versionRaw.isEmpty) {
       throw const FormatException('版本清单缺少 version 字段');
@@ -346,7 +373,9 @@ class UpdateService {
     final legacyRc = versionRaw == '1.2.0' && requestedChannel == 'rc';
     final channel = legacyRc ? 'rc' : _versionChannel(versionRaw);
     if (channel != requestedChannel || json['channel'] != requestedChannel) {
-      throw const FormatException('版本清单频道与请求不一致');
+      throw FormatException(
+        '版本清单当前为${channelLabel(json['channel'] is String ? json['channel'] as String : '')}，非${channelLabel(requestedChannel)}',
+      );
     }
     if (json.containsKey('tag') && json['tag'] != 'v$versionRaw') {
       throw const FormatException('版本清单标签与版本不一致');
@@ -393,7 +422,7 @@ class UpdateService {
       publishedAt: (json['publishedAt'] as String?)?.trim(),
       releaseNotesUrl: _optionalUrl(json['releaseNotesUrl']),
       downloadUrl: downloadUrl,
-      downloadPageUrl: _pageForChannel(channel),
+      downloadPageUrl: pageUrlOverride ?? _pageForChannel(channel),
       fileName: fileName,
       fileSize: fileSize,
       sha256: sha256,
@@ -413,13 +442,16 @@ class UpdateService {
     final latestVersion = rawTag.startsWith('v') || rawTag.startsWith('V')
         ? rawTag.substring(1)
         : rawTag;
-    if (_versionChannel(latestVersion) != requestedChannel ||
+    final isLegacyRc = latestVersion == '1.2.0' && requestedChannel == 'rc';
+    if ((!isLegacyRc && _versionChannel(latestVersion) != requestedChannel) ||
         json['draft'] == true ||
         (json.containsKey('draft') && json['draft'] is! bool) ||
         (json.containsKey('prerelease') && json['prerelease'] is! bool) ||
-        (requestedChannel == 'stable'
-            ? json['prerelease'] == true
-            : json['prerelease'] != true)) {
+        (!isLegacyRc &&
+            (requestedChannel == 'stable'
+                ? json['prerelease'] == true
+                : json['prerelease'] != true)) ||
+        (isLegacyRc && json['prerelease'] != true)) {
       throw const FormatException('GitHub Release 频道或发布状态不匹配');
     }
     final fileName = 'EasyTunnel-Setup-v$latestVersion.exe';
@@ -444,6 +476,9 @@ class UpdateService {
         throw const FormatException('GitHub 安装包摘要格式无效');
       }
       sha256 = _sha256(rawDigest.substring('sha256:'.length));
+    }
+    if (isLegacyRc && sha256 != _legacyRcSha256) {
+      throw const FormatException('历史候选版安装包摘要不一致');
     }
 
     final htmlUrl = _optionalUrl(json['html_url']);
@@ -488,30 +523,22 @@ class UpdateService {
         latest = candidate;
       }
     }
-    if (latest == null) throw const FormatException('GitHub 未提供当前频道可用的安装包');
+    if (latest == null) {
+      throw FormatException('当前没有已发布的${channelLabel(channel)}安装包');
+    }
     return latest;
   }
 
-  Future<UpdateCheckResult> _githubResult(
+  Future<UpdateCheckResult> _githubListResult(
     String channel,
-    RequestCancellation cancellation,
-  ) async {
-    if (_githubApiUrl != defaultGithubApiUrl || channel == 'stable') {
-      final decoded = await _getDecodedJson(
-        Uri.parse(_githubApiUrl),
-        cancellation: cancellation,
-      );
-      if (decoded is Map<String, dynamic>) {
-        return _resultFromGitHub(decoded, channel);
-      }
-      if (decoded is List) return _latestGitHub(decoded, channel);
-      throw const FormatException('GitHub 返回的发布结构无效');
-    }
+    RequestCancellation cancellation, {
+    required String listApiUrl,
+  }) async {
     const perPage = 20;
     const maxPages = 50;
     final releases = <dynamic>[];
     for (var page = 1; page <= maxPages; page++) {
-      final uri = Uri.parse(defaultGithubListApiUrl)
+      final uri = Uri.parse(listApiUrl)
           .replace(queryParameters: {'per_page': '$perPage', 'page': '$page'});
       final decoded = await _getDecodedJson(uri, cancellation: cancellation);
       if (decoded is! List) throw const FormatException('GitHub 返回的发布列表无效');
@@ -519,6 +546,45 @@ class UpdateService {
       if (decoded.length < perPage) return _latestGitHub(releases, channel);
     }
     throw const FormatException('GitHub 发布列表超过完整核对范围');
+  }
+
+  Future<UpdateCheckResult> _githubResult(
+    String channel,
+    RequestCancellation cancellation,
+  ) async {
+    if (_githubApiUrl != defaultGithubApiUrl || channel == 'stable') {
+      try {
+        final decoded = await _getDecodedJson(
+          Uri.parse(_githubApiUrl),
+          cancellation: cancellation,
+        );
+        if (decoded is Map<String, dynamic>) {
+          return _resultFromGitHub(decoded, channel);
+        }
+        if (decoded is List) return _latestGitHub(decoded, channel);
+        throw const FormatException('GitHub 返回的发布结构无效');
+      } on HttpException catch (error) {
+        // /releases/latest 仅返回非预发布版；尚无正式版时返回 404，改查发布列表确认。
+        if (channel == 'stable' &&
+            error.message.contains('404') &&
+            _githubApiUrl.endsWith('/releases/latest')) {
+          return _githubListResult(
+            channel,
+            cancellation,
+            listApiUrl: _githubApiUrl.substring(
+              0,
+              _githubApiUrl.length - '/latest'.length,
+            ),
+          );
+        }
+        rethrow;
+      }
+    }
+    return _githubListResult(
+      channel,
+      cancellation,
+      listApiUrl: defaultGithubListApiUrl,
+    );
   }
 
   Future<String?> fetchReleaseNotes(String? url, {int maxChars = 12000}) async {

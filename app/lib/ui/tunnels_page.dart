@@ -126,6 +126,13 @@ class TunnelsPage extends StatelessWidget {
                       message: '刷新本地端口与 Docker 容器状态',
                       child: InkWell(
                         onTap: () async {
+                          if (provider.canManageCloudflareApi &&
+                              !provider.hasCurrentCloudflareSnapshot) {
+                            try {
+                              await provider.syncCloudflareAccount();
+                            } catch (_) {}
+                          }
+                          if (!context.mounted) return;
                           await provider.inspectAllPorts();
                           await provider.refreshDocker();
                           if (!context.mounted) return;
@@ -590,7 +597,9 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = provider.settings.pendingCloudCleanups;
-    final manualCount = items.where((e) => e.requiresManualReview).length;
+    final manualCount = items
+        .where((e) => !provider.canAutoCleanPendingCleanup(e))
+        .length;
     final verifyCount = items
         .where(
           (e) =>
@@ -659,7 +668,9 @@ class _PendingCloudCleanupsBanner extends StatelessWidget {
                         provider.settings.pendingCloudCleanups;
                     final remaining = remainingItems.length;
                     final remainingManual = remainingItems
-                        .where((e) => e.requiresManualReview)
+                        .where(
+                          (e) => !provider.canAutoCleanPendingCleanup(e),
+                        )
                         .length;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(

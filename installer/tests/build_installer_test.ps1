@@ -19,7 +19,7 @@ function Write-TestFile {
 }
 
 function New-RunnerFixture {
-    param([string]$Name, [string]$Body, [string]$FileVersion = '1.2.1.5')
+    param([string]$Name, [string]$Body, [string]$FileVersion = '1.2.1.5', [string]$FileVersionString = '')
     $source = @'
 using System;
 using System.IO;
@@ -40,6 +40,25 @@ public static class Runner
     Write-TestFile $path ($source.Replace('FILE_VERSION', $FileVersion).Replace('FIXTURE_BODY', $Body))
     & $compiler /nologo /target:winexe ("/out:" + (Join-Path $testRoot ("runner-" + $Name + '.exe'))) $path
     Assert-True ($LASTEXITCODE -eq 0) "Fixture runner compilation failed: $Name"
+    if ($FileVersionString) {
+        $exePath = Join-Path $testRoot ("runner-" + $Name + '.exe')
+        $bytes = [IO.File]::ReadAllBytes($exePath)
+        $from = [Text.Encoding]::Unicode.GetBytes($FileVersion)
+        $to = [Text.Encoding]::Unicode.GetBytes($FileVersionString)
+        Assert-True ($from.Length -eq $to.Length) 'FileVersionString patch must preserve byte length'
+        $replaced = 0
+        for ($i = 0; $i -le $bytes.Length - $from.Length; $i++) {
+            $match = $true
+            for ($j = 0; $j -lt $from.Length; $j++) { if ($bytes[$i + $j] -ne $from[$j]) { $match = $false; break } }
+            if ($match) {
+                for ($j = 0; $j -lt $to.Length; $j++) { $bytes[$i + $j] = $to[$j] }
+                $replaced++
+                $i += $from.Length - 1
+            }
+        }
+        Assert-True ($replaced -gt 0) 'FileVersion string pattern not found in fixture exe'
+        [IO.File]::WriteAllBytes($exePath, $bytes)
+    }
 }
 
 function New-BuildFixture {
@@ -166,6 +185,7 @@ return 0;
     }
     foreach ($entry in $runnerBodies.GetEnumerator()) { New-RunnerFixture $entry.Key $entry.Value }
     New-RunnerFixture 'wrongNativeBuild' $runnerBodies.rc1 -FileVersion '1.2.1.4'
+    New-RunnerFixture 'rc1FlutterWindowsString' $runnerBodies.rc1 -FileVersionString '1.2.1+5'
 
     Invoke-TestCase 'single release bundle is packaged without invoking Flutter' {
         $fixture = New-BuildFixture 'Failed assemble & stale output' -FlutterExitCode 37
@@ -178,6 +198,13 @@ return 0;
         $hash = (Get-FileHash -LiteralPath $fixture.Setup -Algorithm SHA256).Hash.ToLowerInvariant()
         Assert-True ([IO.File]::ReadAllText($fixture.Checksums).Trim() -ceq ($hash + ' *' + [IO.Path]::GetFileName($fixture.Setup))) 'Installer and checksum output differ'
         Assert-True ([IO.File]::ReadAllText((Join-Path $fixture.Release 'data\app.so')) -eq 'release-snapshot') 'Builder changed the Release snapshot'
+    }
+
+    Invoke-TestCase 'Flutter Windows FileVersion base+build string is accepted for rc release' {
+        $fixture = New-BuildFixture 'Flutter Windows version string' -Runner 'rc1FlutterWindowsString'
+        $result = Invoke-BuildFixture $fixture
+        Assert-True ($result.ExitCode -eq 0) "Flutter Windows FileVersion string was rejected: $($result.Output)"
+        Assert-True (-not $result.Output.Contains('mock Flutter assemble')) 'Builder invoked a second Flutter assemble'
     }
 
     Invoke-TestCase 'missing release snapshot is rejected' {

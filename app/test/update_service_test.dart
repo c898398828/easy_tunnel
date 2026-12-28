@@ -745,7 +745,10 @@ void main() {
     expect(result.latestVersion, '1.3.0-rc.3');
     expect(result.fileName, 'EasyTunnel-Setup-v1.3.0-rc.3.exe');
     expect(result.sha256, _validSha256);
-    expect(requests, ['/channels/rc/latest.json', '/github/releases']);
+    expect(
+      requests,
+      ['/channels/rc/latest.json', '/latest.json', '/github/releases'],
+    );
   });
 
   for (final channel in ['stable', 'rc', 'beta']) {

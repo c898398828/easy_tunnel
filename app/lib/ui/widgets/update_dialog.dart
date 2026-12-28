@@ -252,7 +252,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 children: [
                   InkWell(
                     onTap: () => _openUrl(
-                      provider.updateService.pageUrlForChannel(channel),
+                      result?.downloadPageUrl ??
+                          provider.updateService.pageUrlForChannel(channel),
                     ),
                     borderRadius: BorderRadius.circular(6),
                     child: const Padding(

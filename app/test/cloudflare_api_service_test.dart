@@ -938,9 +938,39 @@ void main() {
   });
 
   group('取 Token 失败的清理确认', () {
+    for (final config in [null, {}]) {
+      test('配置为空（$config）视为可确认的空白配置并自动回滚删除', () async {
+        handler = (request, body) async {
+          if (request.method == 'POST') {
+            await writeJson(request, {
+              'success': true,
+              'result': {'id': 'new-tunnel', 'name': 'new'},
+            });
+          } else if (request.uri.path.endsWith('/token')) {
+            await writeJson(request, {'success': false}, statusCode: 500);
+          } else if (request.method == 'DELETE') {
+            await writeJson(request, {'success': true, 'result': {}});
+          } else {
+            await writeJson(request, {
+              'success': true,
+              'result': {'config': config},
+            });
+          }
+        };
+        final api = CloudflareApiService(apiToken: 'api-key', baseUrl: baseUrl);
+        addTearDown(api.close);
+        await expectLater(
+          api.createTunnel(accountId: 'acc1', name: 'new'),
+          throwsA(isA<CloudflareApiException>()),
+        );
+        expect(
+          recorded.where((request) => request.method == 'DELETE'),
+          hasLength(1),
+        );
+      });
+    }
+
     for (final config in [
-      null,
-      {},
       {'ingress': {}},
       {
         'ingress': [
@@ -957,6 +987,8 @@ void main() {
             });
           } else if (request.uri.path.endsWith('/token')) {
             await writeJson(request, {'success': false}, statusCode: 500);
+          } else if (request.method == 'DELETE') {
+            await writeJson(request, {'success': true, 'result': {}});
           } else {
             await writeJson(request, {
               'success': true,

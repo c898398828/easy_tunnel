@@ -443,6 +443,26 @@ class CloudflareApiService {
 
   /// 创建独立 Tunnel。响应丢失时按本次唯一名称核对同账号的完整列表。
   /// 已确认创建后取 Token 失败时，仅清理确认仍为空白配置的资源。
+  /// 判断远端隧道配置是否属于已确认的空白/未初始化状态（不存在任何公网 Ingress 路由）。
+  ///
+  /// Cloudflare 对尚未发布配置或已重置的远程托管隧道可能返回 404、`result: null`、
+  /// `config: null` 或不包含 `ingress` 的空对象；`warp-routing` 由账号层维护，不属于公网路由。
+  static bool isBlankTunnelConfiguration(Map<String, dynamic>? configuration) {
+    if (configuration == null) return true;
+    final origin = configuration['originRequest'];
+    if (origin != null && (origin is! Map || origin.isNotEmpty)) return false;
+    final ingress = configuration['ingress'];
+    if (ingress == null) return true;
+    if (ingress is! List) return false;
+    return ingress.every(
+      (rule) =>
+          rule is Map &&
+          (rule['hostname'] == null || rule['hostname'] == '') &&
+          (rule['path'] == null || rule['path'] == '') &&
+          rule['service'] == 'http_status:404',
+    );
+  }
+
   Future<CloudflareCreatedTunnel> createTunnel({
     required String accountId,
     required String name,
@@ -502,18 +522,8 @@ class CloudflareApiService {
           accountId: accountId,
           tunnelId: id,
         );
-        final ingress = configuration?['ingress'];
-        if (ingress is! List) {
-          throw StateError('新 Tunnel 配置尚未确认，保留资源供核对');
-        }
-        if (ingress.any(
-          (rule) =>
-              rule is! Map ||
-              (rule['hostname'] as String? ?? '').isNotEmpty ||
-              (rule['path'] as String? ?? '').isNotEmpty ||
-              rule['service'] != 'http_status:404',
-        )) {
-          throw Exception('新 Tunnel 已配置其他路由，保留资源供人工核对');
+        if (!isBlankTunnelConfiguration(configuration)) {
+          throw StateError('新 Tunnel 配置尚未确认为空白，保留资源供核对');
         }
         await deleteTunnel(accountId: accountId, tunnelId: id, cascade: true);
       } catch (cleanupErr) {

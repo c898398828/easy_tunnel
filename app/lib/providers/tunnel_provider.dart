@@ -109,6 +109,7 @@ class TunnelProvider extends ChangeNotifier {
   final _cloudOperationClients = <Set<CloudflareApiService>>{};
   final Duration pendingOperationTimeout;
   final Duration cloudOperationTimeout;
+  final Duration cloudSnapshotRetryDelay;
 
   static final Random _secureRandom = Random.secure();
   static const String _subdomainAlphabet =
@@ -579,6 +580,7 @@ class TunnelProvider extends ChangeNotifier {
     Duration quickRegistrationTimeout = const Duration(seconds: 30),
     this.pendingOperationTimeout = const Duration(seconds: 60),
     this.cloudOperationTimeout = const Duration(seconds: 90),
+    this.cloudSnapshotRetryDelay = const Duration(seconds: 10),
     RequestExecutor? monitorRequests,
     this.monitorRequestLimits = RequestLimits.monitoring,
   }) : portMonitor =
@@ -2481,6 +2483,22 @@ class TunnelProvider extends ChangeNotifier {
   /// 1. 仅自动清理归属当前选中 Cloudflare 账号且归属当前设备的记录；无法确认归属的记录保留人工核对。
   /// 2. 若本地有效配置已重新绑定该 Tunnel 或 DNS 记录，绝不误删。
   /// 3. 清理结束时按已清理 ID 差量移除，不整体覆盖队列，避免丢失清理期间并发新增的条目。
+  bool _isBlockingReviewCleanup(PendingCloudCleanup item) {
+    if (item.resourceType == 'dns_restore') return true;
+    if (!item.requiresManualReview) return false;
+    // 历史上因“配置未确认”误判进入人工核对的隧道待办不算真实人工核对阻塞，会重走完整校验。
+    return !(item.resourceType == 'tunnel' &&
+        _configUnconfirmedReviewReasons.contains(item.reason));
+  }
+
+  bool canAutoCleanPendingCleanup(PendingCloudCleanup item) =>
+      _ownsCleanup(item) && !_isBlockingReviewCleanup(item);
+
+  static const Set<String> _configUnconfirmedReviewReasons = {
+    '远端 Tunnel 存在，但配置尚未确认',
+    '远端 Ingress 配置尚未确认',
+  };
+
   Future<int> reconcilePendingCloudCleanups() =>
       _trackConfigMutation(_reconcilePendingCloudCleanupsImpl);
 
@@ -2559,14 +2577,10 @@ class TunnelProvider extends ChangeNotifier {
     );
     _ensureCloudScope();
     if (configuration == null) {
-      final remote = await api.listTunnels(accountId);
-      _ensureCloudScope();
-      if (remote.any((item) => item.id == tunnelId)) {
-        throw StateError('远端 Tunnel 仍存在，Ingress 尚未确认');
-      }
       return false;
     }
     final ingress = configuration['ingress'];
+    if (ingress == null) return false;
     if (ingress is! List || ingress.any((rule) => rule is! Map)) {
       throw Exception('远端 Ingress 配置尚未确认，保留 DNS 供人工核对');
     }
@@ -2751,7 +2765,7 @@ class TunnelProvider extends ChangeNotifier {
 
     final snapshot =
         settings.pendingCloudCleanups
-            .where((item) => _ownsCleanup(item) && !item.requiresManualReview)
+            .where((item) => _ownsCleanup(item) && !_isBlockingReviewCleanup(item))
             .toList()
           ..sort(
             (left, right) => (left.resourceType == 'tunnel' ? 0 : 1).compareTo(
@@ -4279,23 +4293,7 @@ class TunnelProvider extends ChangeNotifier {
       tunnelId: tunnelId,
     );
     _ensureCloudScope();
-    final ingress = configuration?['ingress'];
-    if (configuration == null ||
-        ingress is! List ||
-        ingress.any(
-          (rule) =>
-              rule is! Map ||
-              (rule['hostname'] != null && rule['hostname'] != '') ||
-              (rule['path'] != null && rule['path'] != '') ||
-              rule['service'] != 'http_status:404',
-        ) ||
-        configuration.keys.any(
-          (key) =>
-              key != 'ingress' &&
-              !(key == 'originRequest' &&
-                  configuration[key] is Map &&
-                  (configuration[key] as Map).isEmpty),
-        )) {
+    if (!CloudflareApiService.isBlankTunnelConfiguration(configuration)) {
       throw StateError('新建 Tunnel 的空白配置尚未确认，已保留资源供核对');
     }
   }
@@ -4394,7 +4392,7 @@ class TunnelProvider extends ChangeNotifier {
       (item) =>
           !identical(item, verifiedCleanup) &&
           item.tunnelId == tunnelId &&
-          item.requiresManualReview &&
+          _isBlockingReviewCleanup(item) &&
           ((item.accountId?.trim() ?? '').isEmpty ||
               item.accountId == accountId),
     )) {
@@ -4416,7 +4414,7 @@ class TunnelProvider extends ChangeNotifier {
         settings.pendingCloudCleanups.any(
           (cleanup) =>
               !identical(cleanup, verifiedCleanup) &&
-              cleanup.requiresManualReview &&
+              _isBlockingReviewCleanup(cleanup) &&
               cleanup.hostname?.trim().toLowerCase() == normalizedHost &&
               ((cleanup.accountId ?? '').isEmpty ||
                   cleanup.accountId == accountId),
@@ -4429,15 +4427,15 @@ class TunnelProvider extends ChangeNotifier {
       tunnelId: tunnelId,
     );
     if (configuration == null) {
-      final remote = await api.listTunnels(accountId);
-      return remote.any((item) => item.id == tunnelId)
-          ? '远端 Tunnel 存在，但配置尚未确认'
-          : null;
+      return null;
     }
     if (expectAbsent) {
       return '列表中未找到该 Tunnel，但仍可读取配置，请核对远端资源';
     }
     final ingress = configuration['ingress'];
+    if (ingress == null) {
+      return null;
+    }
     if (ingress is! List) {
       return '远端 Ingress 配置尚未确认';
     }
@@ -4461,6 +4459,24 @@ class TunnelProvider extends ChangeNotifier {
     return null;
   }
 
+  Timer? _cloudSnapshotRetryTimer;
+  Completer<void>? _cloudSnapshotRetryCompleter;
+
+  Future<void> _waitBeforeCloudSnapshotRetry() {
+    final completer = Completer<void>();
+    _cloudSnapshotRetryTimer?.cancel();
+    if (_cloudSnapshotRetryCompleter?.isCompleted == false) {
+      _cloudSnapshotRetryCompleter!.complete();
+    }
+    _cloudSnapshotRetryCompleter = completer;
+    _cloudSnapshotRetryTimer = Timer(cloudSnapshotRetryDelay, () {
+      _cloudSnapshotRetryTimer = null;
+      _cloudSnapshotRetryCompleter = null;
+      if (!completer.isCompleted) completer.complete();
+    });
+    return completer.future;
+  }
+
   Future<void> _resumeCloudInitialization() async {
     final token = settings.cloudflareApiToken;
     final account = settings.cloudflareAccountId;
@@ -4473,7 +4489,20 @@ class TunnelProvider extends ChangeNotifier {
         account == settings.cloudflareAccountId &&
         settings.cloudflareAuthMode == 'api' &&
         token.trim().isNotEmpty) {
-      await syncCloudflareAccount().catchError((_) => false);
+      var synced = await syncCloudflareAccount().catchError((_) => false);
+      // 启动阶段网络或 Cloudflare 接口短暂失败时做有限补偿重试，避免卡片长期停留在“待核对”。
+      for (var attempt = 0; attempt < 2 && !synced; attempt++) {
+        await _waitBeforeCloudSnapshotRetry();
+        if (_disposed ||
+            hasCurrentCloudflareSnapshot ||
+            settings.cloudflareAuthMode != 'api' ||
+            token != settings.cloudflareApiToken ||
+            account != settings.cloudflareAccountId ||
+            settings.cloudflareApiToken.trim().isEmpty) {
+          return;
+        }
+        synced = await syncCloudflareAccount().catchError((_) => false);
+      }
     }
   }
 
@@ -4751,15 +4780,6 @@ class TunnelProvider extends ChangeNotifier {
       if (exists) {
         if (task.tunnelDeleted) {
           await protected('已确认删除的 Tunnel 再次出现，需要人工核对');
-          return;
-        }
-        final configuration = await api.getTunnelConfiguration(
-          accountId: task.accountId,
-          tunnelId: task.tunnelId,
-        );
-        ensureCurrentScope();
-        if (configuration == null || configuration['ingress'] is! List) {
-          await protected('远端路由尚未完整确认');
           return;
         }
         final blocked = await _cloudDeletionBlockReason(
@@ -6750,6 +6770,12 @@ class TunnelProvider extends ChangeNotifier {
       cancellation.cancel();
     }
     _dockerTimer?.cancel();
+    _cloudSnapshotRetryTimer?.cancel();
+    _cloudSnapshotRetryTimer = null;
+    if (_cloudSnapshotRetryCompleter?.isCompleted == false) {
+      _cloudSnapshotRetryCompleter!.complete();
+    }
+    _cloudSnapshotRetryCompleter = null;
     _cancelQuickCooldownTimers();
     _quickProvisioningTimer?.cancel();
     _quickProvisioningTimer = null;
