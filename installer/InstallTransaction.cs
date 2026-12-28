@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -693,39 +694,22 @@ namespace EasyTunnelInstaller
 
         private static bool ShortcutMatchesApp(string path, string root)
         {
-            if (!File.Exists(path)) return false;
-            string application = Path.Combine(root, "easy_tunnel.exe");
             try
             {
-                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                if (shellType == null) return false;
-                object shell = Activator.CreateInstance(shellType);
-                object shortcut = null;
-                try
-                {
-                    dynamic dynamicShell = shell;
-                    shortcut = dynamicShell.CreateShortcut(path);
-                    dynamic link = shortcut;
-                    string target = Convert.ToString(link.TargetPath, CultureInfo.InvariantCulture) ?? "";
-                    string arguments = Convert.ToString(link.Arguments, CultureInfo.InvariantCulture) ?? "";
-                    string workingDirectory = Convert.ToString(link.WorkingDirectory, CultureInfo.InvariantCulture) ?? "";
-                    string icon = Convert.ToString(link.IconLocation, CultureInfo.InvariantCulture) ?? "";
-                    int iconSeparator = icon.LastIndexOf(',');
-                    string description = Convert.ToString(link.Description, CultureInfo.InvariantCulture) ?? "";
-                    return string.Equals(target.Trim(), application, StringComparison.OrdinalIgnoreCase) &&
-                           string.Equals(workingDirectory.Trim(), root, StringComparison.OrdinalIgnoreCase) &&
-                           string.Equals(description, "Easy Tunnel - 内网穿透管家", StringComparison.Ordinal) &&
-                           arguments.Length == 0 &&
-                           Convert.ToInt32(link.WindowStyle, CultureInfo.InvariantCulture) == 1 &&
-                           string.IsNullOrEmpty(Convert.ToString(link.Hotkey, CultureInfo.InvariantCulture)) &&
-                           iconSeparator > 0 && icon.Substring(iconSeparator + 1).Trim() == "0" &&
-                           string.Equals(icon.Substring(0, iconSeparator), application, StringComparison.OrdinalIgnoreCase);
-                }
-                finally
-                {
-                    if (shortcut != null) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
-                    System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
-                }
+                ShellLinkFiles.Info info = ShellLinkFiles.Read(path);
+                if (info == null) return false;
+                string application = Path.Combine(root, "easy_tunnel.exe");
+                // 兼容旧版通过 WScript.Shell 写入、在 ANSI 非中文系统上被转成问号的描述。
+                bool descriptionOk = string.Equals(info.Description, "Easy Tunnel - 内网穿透管家", StringComparison.Ordinal) ||
+                                     string.Equals(info.Description, "Easy Tunnel - ??????", StringComparison.Ordinal);
+                return descriptionOk &&
+                       string.Equals(info.Target.Trim(), application, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(info.WorkingDirectory.Trim(), root, StringComparison.OrdinalIgnoreCase) &&
+                       info.Arguments.Length == 0 &&
+                       info.ShowCmd == 1 &&
+                       info.Hotkey == 0 &&
+                       info.IconIndex == 0 &&
+                       string.Equals(info.IconPath, application, StringComparison.OrdinalIgnoreCase);
             }
             catch
             {
@@ -1014,26 +998,14 @@ namespace EasyTunnelInstaller
         private static void AddShortcut(UpgradeState state, string scope)
         {
             string staged = Path.Combine(SnapshotDirectory(state), scope + ".lnk");
-            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-            object shell = Activator.CreateInstance(shellType);
-            object shortcut = null;
+            string application = Path.Combine(state.Root, "easy_tunnel.exe");
             try
             {
-                dynamic dynamicShell = shell;
-                shortcut = dynamicShell.CreateShortcut(staged);
-                dynamic link = shortcut;
-                string application = Path.Combine(state.Root, "easy_tunnel.exe");
-                link.TargetPath = application;
-                link.WorkingDirectory = state.Root;
-                link.Description = "Easy Tunnel - 内网穿透管家";
-                link.IconLocation = application + ",0";
-                link.Save();
+                ShellLinkFiles.Write(staged, application, state.Root, "Easy Tunnel - 内网穿透管家", application, 0);
                 AddBytes(state, "Easy Tunnel.lnk", scope, File.ReadAllBytes(staged));
             }
             finally
             {
-                if (shortcut != null) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
-                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
                 if (File.Exists(staged)) File.Delete(staged);
             }
         }
@@ -1226,6 +1198,120 @@ namespace EasyTunnelInstaller
                 }
             }
         }
+    internal static class ShellLinkFiles
+    {
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private sealed class ShellLinkComObject { }
+
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cch, IntPtr pfd, uint fFlags);
+            void GetIDList(out IntPtr ppidl);
+            void SetIDList(IntPtr pidl);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cch);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cch);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cch);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+            void GetHotkey(out ushort pwHotkey);
+            void SetHotkey(ushort wHotkey);
+            void GetShowCmd(out int piShowCmd);
+            void SetShowCmd(int iShowCmd);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cch, out int piIcon);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+            void Resolve(IntPtr hwnd, uint fFlags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+        }
+
+        [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPersistFileW
+        {
+            void GetClassID(out Guid pClassID);
+            void IsDirty();
+            void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+            void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+            void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+            void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+        }
+
+        internal sealed class Info
+        {
+            internal string Target = "";
+            internal string WorkingDirectory = "";
+            internal string Description = "";
+            internal string Arguments = "";
+            internal string IconPath = "";
+            internal int IconIndex;
+            internal ushort Hotkey;
+            internal int ShowCmd = 1;
+        }
+
+        internal static void Write(string path, string target, string workingDirectory, string description, string iconPath, int iconIndex)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            object com = null;
+            try {
+                com = new ShellLinkComObject();
+                IShellLinkW link = (IShellLinkW)com;
+                link.SetPath(target);
+                link.SetWorkingDirectory(workingDirectory);
+                link.SetDescription(description);
+                link.SetIconLocation(iconPath, iconIndex);
+                link.SetShowCmd(1);
+                ((IPersistFileW)com).Save(path, true);
+            } finally {
+                Release(com);
+            }
+        }
+
+        internal static Info Read(string path)
+        {
+            if (!File.Exists(path)) return null;
+            object com = null;
+            try {
+                com = new ShellLinkComObject();
+                IShellLinkW link = (IShellLinkW)com;
+                ((IPersistFileW)com).Load(path, 0);
+                StringBuilder buffer = new StringBuilder(1024);
+                Info info = new Info();
+                link.GetPath(buffer, buffer.Capacity, IntPtr.Zero, 0);
+                info.Target = buffer.ToString();
+                buffer.Length = 0;
+                link.GetWorkingDirectory(buffer, buffer.Capacity);
+                info.WorkingDirectory = buffer.ToString();
+                buffer.Length = 0;
+                link.GetDescription(buffer, buffer.Capacity);
+                info.Description = buffer.ToString();
+                buffer.Length = 0;
+                link.GetArguments(buffer, buffer.Capacity);
+                info.Arguments = buffer.ToString();
+                buffer.Length = 0;
+                int iconIndex;
+                link.GetIconLocation(buffer, buffer.Capacity, out iconIndex);
+                info.IconPath = buffer.ToString();
+                info.IconIndex = iconIndex;
+                ushort hotkey;
+                link.GetHotkey(out hotkey);
+                info.Hotkey = hotkey;
+                int showCmd;
+                link.GetShowCmd(out showCmd);
+                info.ShowCmd = showCmd;
+                return info;
+            } finally {
+                Release(com);
+            }
+        }
+
+        private static void Release(object com)
+        {
+            try {
+                if (com != null && Marshal.IsComObject(com)) Marshal.FinalReleaseComObject(com);
+            } catch { }
+        }
+    }
     }
 }
 

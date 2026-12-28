@@ -669,6 +669,17 @@ namespace EasyTunnelInstaller
                     finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
                 });
             }
+            Case("Unicode shortcut roundtrip preserves characters outside ANSI codepage", delegate {
+                string folder = Path.Combine(testRoot, "Unicode shortcut roundtrip");
+                Directory.CreateDirectory(folder);
+                string path = Path.Combine(folder, "Easy Tunnel.lnk");
+                string target = Path.Combine(folder, "easy_tunnel.exe");
+                string description = "Easy Tunnel - 内网穿透管家안녕";
+                InstallerTransaction.ShellLinkFiles.Write(path, target, folder, description, target, 0);
+                InstallerTransaction.ShellLinkFiles.Info info = InstallerTransaction.ShellLinkFiles.Read(path);
+                Check(info != null && info.Description == description, "Shortcut description mangled: [" + (info == null ? "null" : info.Description) + "]");
+                Check(info.Target == target, "Shortcut target differs");
+            });
             Case("external shortcut appears before first install write", delegate {
                 string root = Path.Combine(testRoot, "New shortcut review");
                 Fixture(root);
