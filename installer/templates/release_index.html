@@ -392,10 +392,11 @@
 
     .win-main { padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
     .win-main-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .win-main-title { font-size: 13.5px; font-weight: 650; color: var(--w-ink); display: flex; align-items: center; gap: 8px; }
+    .win-main-title { font-size: 13.5px; font-weight: 650; color: var(--w-ink); display: flex; align-items: center; gap: 8px; white-space: nowrap; flex-shrink: 0; }
     .w-chip {
       font-size: 10.5px; padding: 1.5px 7px; border-radius: 99px;
       background: rgba(52, 211, 153, 0.1); color: var(--w-mint); border: 1px solid rgba(52, 211, 153, 0.25);
+      white-space: nowrap; flex-shrink: 0;
     }
     .w-chip.gold { background: rgba(229, 186, 125, 0.1); color: var(--w-gold); border-color: rgba(229, 186, 125, 0.25); }
     .w-chip.sky { background: rgba(96, 165, 250, 0.1); color: var(--w-sky); border-color: rgba(96, 165, 250, 0.25); }
@@ -443,6 +444,7 @@
       overflow: hidden; white-space: nowrap;
     }
     .win-log .log-tag { color: var(--w-mint); flex-shrink: 0; }
+    .win-log #win-log-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     /* 设置预览面板 */
     .m-panel {
@@ -454,7 +456,7 @@
     .m-kv { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,0.055); font-size: 11.5px; color: var(--w-ink-2); }
     .m-kv:first-of-type { border-top: none; }
     .m-kv b { color: var(--w-ink); font-weight: 600; }
-    .m-chips { display: inline-flex; gap: 5px; }
+    .m-chips { display: inline-flex; gap: 5px; white-space: nowrap; flex-shrink: 0; }
     .m-chip-btn {
       padding: 2px 8px; border-radius: 5px; font-size: 10.5px;
       border: 1px solid var(--w-border); background: #161615; color: var(--w-ink-2);
@@ -563,7 +565,7 @@
     }
     .dl-badge.mint { background: var(--mint-soft); color: var(--mint-bright); border-color: rgba(46, 158, 114, 0.3); }
     .dl-action {
-      height: 32px; padding: 0 14px; border-radius: 8px; flex-shrink: 0;
+      height: 32px; padding: 0 14px; border-radius: 8px; flex-shrink: 0; white-space: nowrap;
       background: var(--cta); color: var(--cta-ink); font-size: 12px; font-weight: 650;
       display: inline-flex; align-items: center; gap: 5px;
       transition: transform 0.15s var(--ease), opacity 0.15s ease;
@@ -729,9 +731,64 @@
     .channels .mono { font-size: 12px; margin-left: 4px; }
     .channels .channel-missing { color: var(--ink-2); background: transparent; border-style: dashed; }
     @media (max-width: 560px) {
-      .channels { gap: 5px; font-size: 12px; }
-      .channels a, .channels .channel-missing { padding: 6px 8px; }
-      .channels .mono { display: block; font-size: 11px; margin: 2px 0 0; }
+      /* 首屏标题：副标题行略收字号，避免末尾数字单独掉行 */
+      .hero h1 { font-size: clamp(27px, 7.4vw, 32px); }
+      .hero h1 .h1-dim { font-size: clamp(22px, 6.2vw, 25px); margin-top: 6px; letter-spacing: -0.02em; }
+
+      /* 下载频道胶囊：窄屏改为一排等宽分段按钮 */
+      .channels { display: flex; flex-wrap: nowrap; justify-content: stretch; gap: 6px; font-size: 11.5px; margin: 20px auto; }
+      .channels a, .channels .channel-missing {
+        flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center;
+        padding: 7px 4px; line-height: 1.3; white-space: nowrap; text-align: center;
+      }
+      .channels .mono { display: inline; font-size: 10.5px; margin: 0 0 0 5px; }
+
+      /* 首屏元信息：每项为独立不拆字的小标签，折行时也不会留下孤立圆点或断开的日期 */
+      .hero-meta { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 7px; font-size: 11px; margin-top: 14px; }
+      .hero-meta .meta-dot { display: none; }
+      .hero-meta > span:not(.meta-dot), .hero-meta > button {
+        white-space: nowrap; padding: 3px 8px; border-radius: 6px;
+        background: var(--tile); border: 1px solid var(--line); line-height: 1.35;
+      }
+      .hero-meta > button { font-size: 11px; color: var(--ink-2); }
+
+      /* 预览窗工具栏：标题与状态胶囊永不断字，说明文字独立一行 */
+      .win-main { padding: 14px 12px; }
+      .win-main-head { flex-direction: column; align-items: flex-start; gap: 6px; }
+      .win-main-head > span.mono { font-size: 10.5px !important; white-space: nowrap; }
+      .win-main-title { gap: 7px; font-size: 13px; }
+      .w-chip { font-size: 10px; padding: 1.5px 6px; }
+
+      /* 预览窗隧道行与设置面板 */
+      .m-row { padding: 11px 12px; gap: 6px; text-align: left; }
+      .m-route { text-align: left; gap: 4px; }
+      .m-pub { flex-basis: 100%; text-align: left; }
+      .m-ctrl { gap: 8px; }
+      .m-metric { width: auto; min-width: 50px; }
+      .m-kv { flex-wrap: wrap; gap: 4px 8px; }
+      .m-kv > b { margin-left: auto; white-space: nowrap; }
+      .m-kv > .m-chips { margin-left: auto; }
+      .m-update-banner { flex-wrap: wrap; gap: 6px 10px; }
+      .m-update-banner > span:last-child { white-space: nowrap; flex-shrink: 0; margin-left: auto; }
+
+      /* 下载卡片：文字区独占一行不被按钮挤窄，按钮右下对齐 */
+      .dl-row { flex-direction: column; align-items: stretch; gap: 11px; padding: 14px; }
+      .dl-row-main { width: 100%; flex: none; gap: 10px; }
+      .dl-title { gap: 6px; line-height: 1.45; }
+      .dl-sub { margin-top: 4px; line-height: 1.5; overflow-wrap: anywhere; word-break: normal; }
+      .dl-action { align-self: flex-end; height: 34px; padding: 0 14px; }
+
+      /* 离线依赖：标题独占一行避免中间断词，哈希代码块完整换行 */
+      .dep-card { padding: 16px; }
+      .dep-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+      .dep-title { font-size: 13.5px; line-height: 1.5; }
+      .dep-list li { padding: 12px; gap: 8px; }
+      .dep-list a { white-space: nowrap; }
+
+      /* 更新说明与页脚 */
+      .note-list li { grid-template-columns: 64px 1fr; gap: 10px; font-size: 13.5px; line-height: 1.65; }
+      .note-tag { white-space: nowrap; }
+      .footer-inner { flex-direction: column; align-items: center; text-align: center; gap: 10px; }
     }
       .footer-logo { width: 24px; height: 24px; object-fit: contain; flex-shrink: 0; }
   </style>
