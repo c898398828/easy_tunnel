@@ -629,70 +629,66 @@
     .note { margin: 8px 0 0; font-size: 12px; color: var(--ink-3); }
 
     /* ==================== 7. 版本更新说明 ==================== */
-    .notes-grid { display: grid; grid-template-columns: 240px 1fr; gap: 32px; align-items: start; }
-    .notes-ver { font-size: 28px; font-weight: 750; letter-spacing: -0.03em; color: var(--ink); }
+    .notes-grid { display: grid; grid-template-columns: 230px 1fr; gap: 44px; align-items: start; }
     .latest-badge {
       font-size: 10.5px; padding: 2px 7px; border-radius: 5px; font-weight: 650;
       background: var(--mint-soft); color: var(--mint-bright); border: 1px solid rgba(46, 158, 114, 0.3);
     }
-    .notes-date { display: block; margin-top: 6px; font-size: 12px; color: var(--ink-3); }
-    .notes-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 10px; font-size: 12.5px; color: var(--gold); }
-    .notes-link:hover { opacity: 0.82; }
-    .notes-intro { margin: 0 0 14px; font-size: 14px; color: var(--ink-2); line-height: 1.65; }
-    /* 版本树：主干 + 版本节点 + 子分支，可折叠 */
-    .version-tree { list-style: none; margin: 0; padding: 2px 0 0 4px; position: relative; display: flex; flex-direction: column; gap: 10px; }
-    .version-tree::before {
-      content: ""; position: absolute; left: 10px; top: 17px; bottom: 22px;
-      width: 2px; border-radius: 2px; background: var(--line-hi); opacity: 0.8;
-    }
-    .vt-node { position: relative; list-style: none; }
-    .vt-node[hidden] { display: none; }
-    .vt-node::before {
-      content: ""; position: absolute; left: -4px; top: 19px; width: 10px; height: 2px;
-      background: var(--line-hi);
-    }
-    .vt-head {
-      width: 100%; display: flex; align-items: center; gap: 10px;
-      padding: 11px 14px; border-radius: 11px;
-      background: var(--card); border: 1px solid var(--line);
-      color: var(--ink); text-align: left; cursor: pointer;
-      transition: border-color 0.16s ease, background 0.16s ease;
-      position: relative; font-family: inherit;
-    }
-    .vt-head:hover { border-color: var(--gold-line); background: var(--tile); }
-    .vt-head[aria-expanded="true"] { border-color: var(--gold-line); }
-    .vt-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0; }
-    .vt-node.latest .vt-dot { background: var(--gold); box-shadow: 0 0 0 4px var(--gold-soft); }
-    .vt-ver { font-family: var(--font-mono); font-weight: 750; font-size: 15px; letter-spacing: -0.02em; color: var(--ink); white-space: nowrap; }
-    .vt-latest-badge {
-      font-size: 10.5px; padding: 1px 7px; border-radius: 99px;
-      background: var(--gold-soft); color: var(--gold); border: 1px solid var(--gold-line); font-weight: 600;
-    }
-    .vt-count { margin-left: auto; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
-    .vt-caret {
-      width: 7px; height: 7px; border-right: 1.8px solid var(--ink-3); border-bottom: 1.8px solid var(--ink-3);
-      transform: rotate(-45deg); transition: transform 0.18s ease; margin-left: 2px; flex-shrink: 0;
-    }
-    .vt-head[aria-expanded="true"] .vt-caret { transform: rotate(45deg); border-color: var(--gold); }
+    .notes-meta { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+    .notes-meta .latest-badge { border-radius: 99px; padding: 2px 9px; font-size: 11px; }
+    .notes-date { display: block; font-size: 15px; font-weight: 600; color: var(--ink); }
+    .notes-date::after { content: " 更新"; font-family: var(--font-sans); font-size: 12.5px; font-weight: 500; color: var(--ink-2); margin-left: 4px; }
+    .notes-summary { font-size: 13px; color: var(--ink-2); line-height: 1.7; margin: 4px 0 0; }
+    .notes-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 12.5px; color: var(--gold); }
+    .notes-link:hover { text-decoration: underline; }
 
-    .vt-body { position: relative; margin: 8px 0 4px 14px; padding-left: 20px; }
-    .vt-body[hidden] { display: none; }
-    .vt-body::before { content: ""; position: absolute; left: 0; top: -8px; bottom: 15px; width: 1px; background: var(--line-hi); }
-    .vt-items { list-style: none; margin: 0; padding: 0; }
-    .vt-items li { position: relative; padding: 4px 0; font-size: 13.5px; line-height: 1.6; color: var(--ink-2); }
-    .vt-items li::before { content: ""; position: absolute; left: -20px; top: 13px; width: 18px; height: 1px; background: var(--line-hi); }
+    /* 流光时间轴树（原型 A）：去盒子化时间轴 + 圆环节点 + 一句话摘要 */
+    .tree-a { position: relative; padding-left: 34px; }
+    .tree-a::before {
+      content: ""; position: absolute; left: 9px; top: 14px; bottom: 26px; width: 2px;
+      background: linear-gradient(180deg, var(--gold-line), var(--line), transparent);
+      border-radius: 2px; pointer-events: none;
+    }
+    .a-item { position: relative; padding: 6px 0 16px; }
+    .a-item[hidden] { display: none !important; }
+    .a-item::before {
+      content: ""; position: absolute; left: -29px; top: 19px; width: 10px; height: 10px;
+      border-radius: 50%; background: var(--bg); border: 2px solid var(--line-hi);
+      transition: border-color .18s ease, background .18s ease, box-shadow .18s ease;
+    }
+    .a-item.is-latest::before { border-color: var(--gold); background: var(--gold); box-shadow: 0 0 0 5px var(--gold-soft); }
+    .a-item.is-open::before { border-color: var(--gold); }
 
-    .vt-more { list-style: none; position: relative; margin-top: 2px; }
-    .vt-more[hidden] { display: none; }
-    .vt-more-btn {
-      width: 100%; padding: 9px 14px; border-radius: 10px;
-      border: 1px dashed var(--line-hi); background: transparent;
-      color: var(--ink-2); font-size: 12.5px; font-weight: 550;
+    .a-head { width: 100%; text-align: left; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; padding: 4px 0; border-radius: 8px; cursor: pointer; }
+    .a-head:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+    .a-ver { font-size: 19px; font-weight: 750; letter-spacing: -0.03em; color: var(--ink); }
+    .a-tag-new { font-size: 11px; font-weight: 600; color: var(--gold); background: var(--gold-soft); padding: 1px 8px; border-radius: 99px; border: 1px solid var(--gold-line); }
+    .a-preview { flex-basis: 100%; font-size: 13px; color: var(--ink-2); padding-right: 90px; line-height: 1.5; }
+    .a-side { position: absolute; right: 0; top: 10px; display: flex; align-items: center; gap: 10px; cursor: pointer; }
+    .a-date { font-size: 11.5px; color: var(--ink-3); }
+    .a-toggle {
+      width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line-hi);
       display: inline-flex; align-items: center; justify-content: center;
-      cursor: pointer; font-family: inherit;
-      transition: border-color 0.15s ease, color 0.15s ease;
+      font-size: 16px; line-height: 1; color: var(--ink-2); background: var(--bg);
+      transition: all .18s ease; user-select: none;
     }
-    .vt-more-btn:hover { border-color: var(--gold); color: var(--gold); }
+    .a-head:hover ~ .a-side .a-toggle, .a-side:hover .a-toggle { border-color: var(--gold); color: var(--gold); }
+    .a-item.is-open .a-toggle { background: var(--gold); border-color: var(--gold); color: #111110; }
+
+    .a-panel {
+      margin-top: 12px; padding: 14px 18px; border-radius: 12px;
+      background: var(--well); border: 1px solid var(--line-soft);
+      position: relative;
+    }
+    .a-panel[hidden] { display: none !important; }
+    .a-panel ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+    .a-panel li { position: relative; padding-left: 16px; font-size: 13.5px; line-height: 1.62; color: var(--ink-2); }
+    .a-panel li::before { content: ""; position: absolute; left: 0; top: 9px; width: 5px; height: 5px; border-radius: 50%; background: var(--gold); opacity: .85; }
+
+    .a-more { margin: 2px 0 6px; }
+    .a-more-btn { font-size: 12.5px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 7px; padding: 5px 0; cursor: pointer; }
+    .a-more-btn:hover { color: var(--gold); }
+    .a-more-count { font-size: 11px; color: var(--ink-3); }
 
     /* ==================== 8. 页脚 ==================== */
     .footer { border-top: 1px solid var(--line); padding: 24px 0 38px; }
@@ -747,6 +743,9 @@
       .cap-grid { grid-template-columns: 1fr; }
       .dl-layout { grid-template-columns: 1fr; }
       .notes-grid { grid-template-columns: 1fr; gap: 18px; }
+      .notes-meta { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+      .notes-summary { flex-basis: 100%; margin: 0; font-size: 12.5px; }
+      .notes-link { margin: 0 0 0 auto; }
       .win-body { grid-template-columns: 1fr; }
       .win-side { display: none; }
     }
@@ -763,7 +762,10 @@
       .m-pub { flex-basis: 100%; }
       .win-tag, .win-live { display: none; }
       .btn-hero, .btn-hero-alt { width: 100%; justify-content: center; }
-      .vt-body { margin-left: 10px; padding-left: 18px; }
+      .a-date { display: none; }
+      .a-preview { padding-right: 36px; font-size: 12.5px; }
+      .tree-a { padding-left: 26px; }
+      .a-item::before { left: -21px; }
     }
     .channels {
       display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
@@ -834,13 +836,8 @@
       .dep-list a { white-space: nowrap; }
 
       /* 版本树与页脚 */
-      .vt-head { padding: 9px 11px; gap: 8px; }
-      .vt-ver { font-size: 14px; }
-      .vt-count { font-size: 10.5px; }
-      .vt-body { margin-left: 8px; padding-left: 18px; }
-      .vt-items li { font-size: 13px; }
-      .vt-items li::before { left: -18px; width: 16px; top: 12px; }
-      .vt-body::before { bottom: 14px; }
+      .a-ver { font-size: 18px; }
+      .a-panel { padding: 12px 14px; }
       .footer-inner { flex-direction: column; align-items: center; text-align: center; gap: 10px; }
     }
       .footer-logo { width: 24px; height: 24px; object-fit: contain; flex-shrink: 0; }
@@ -1320,19 +1317,14 @@
         </div>
 
         <div class="notes-grid reveal">
-          <div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="mono notes-ver">v__VERSION__</span>
-              <span class="latest-badge">__CHANNEL_LABEL__</span>
-            </div>
+          <div class="notes-meta">
+            <span class="latest-badge">__CHANNEL_LABEL__</span>
             <time class="mono notes-date" id="notes-date" datetime="__PUBLISHED_AT__">__PUBLISHED_AT__</time>
+            <p class="notes-summary" id="release-summary" hidden></p>
             <a class="notes-link" href="__CHANGELOG_URL__" target="_blank" rel="noopener noreferrer">查看完整更新说明 ↗</a>
           </div>
 
-          <div>
-            <p id="release-summary" class="notes-intro" hidden></p>
-            <ul id="note-list" class="note-list"></ul>
-          </div>
+          <div class="tree-a" id="note-list"></div>
         </div>
       </div>
     </section>
@@ -1645,64 +1637,101 @@
         .replace(/\s+by\s+@\S+\s+in\s+https?:\/\/\S+/gi, '')
         .trim();
 
-      const buildGroupNode = (group, isLatest, initiallyHidden) => {
-        const node = document.createElement('li');
-        node.className = isLatest ? 'vt-node latest' : 'vt-node';
-        node.hidden = initiallyHidden;
+      const PREVIEW_HINTS = {
+        'v1.3.4': '应用内更新退出更稳定 · 新增无黑框卸载器',
+        'v1.3.3': '升级自动刷新图标 · 官网体验优化',
+        'v1.3.2': '软件内一键下载更新 · 极光猫品牌焕新',
+        'v1.3.1': '英文系统快捷方式乱码修复',
+        'v1.3.0': '双引擎首个正式稳定版发布'
+      };
 
-        const head = document.createElement('button');
-        head.type = 'button';
-        head.className = 'vt-head';
-        head.setAttribute('type', 'button');
+      const previewOf = (group) => {
+        if (Object.hasOwn(PREVIEW_HINTS, group.label)) return PREVIEW_HINTS[group.label];
+        const first = group.items[0] || '';
+        return first.length > 28 ? first.slice(0, 28) + '…' : first;
+      };
+
+      let latestDate = '';
+      const pub = new Date(DATA.publishedAt);
+      if (!isNaN(pub.getTime())) {
+        const pad = n => String(n).padStart(2, '0');
+        latestDate = pub.getUTCFullYear() + '-' + pad(pub.getUTCMonth() + 1) + '-' + pad(pub.getUTCDate());
+      }
+
+      const buildItem = (group, isLatest, initiallyHidden) => {
+        const item = document.createElement('div');
+        item.className = 'a-item' + (isLatest ? ' is-latest' : '');
+        item.hidden = initiallyHidden;
+
+        const setOpen = (open) => {
+          panel.hidden = !open;
+          head.setAttribute('aria-expanded', open ? 'true' : 'false');
+          toggle.textContent = open ? '−' : '+';
+          const cls = 'a-item' + (isLatest ? ' is-latest' : '') + (open ? ' is-open' : '');
+          item.className = cls;
+        };
+
+        const head = document.createElement('div');
+        head.className = 'a-head';
+        head.setAttribute('role', 'button');
+        head.setAttribute('tabindex', '0');
         head.setAttribute('aria-expanded', 'false');
 
-        const dot = document.createElement('span');
-        dot.className = 'vt-dot';
-        dot.textContent = '';
         const ver = document.createElement('span');
-        ver.className = 'vt-ver';
+        ver.className = 'a-ver mono';
         ver.textContent = group.label;
-        head.appendChild(dot);
         head.appendChild(ver);
 
         if (isLatest) {
-          const badge = document.createElement('span');
-          badge.className = 'vt-latest-badge';
-          badge.textContent = '最新';
-          head.appendChild(badge);
+          const tag = document.createElement('span');
+          tag.className = 'a-tag-new';
+          tag.textContent = '最新';
+          head.appendChild(tag);
         }
 
-        const count = document.createElement('span');
-        count.className = 'vt-count';
-        count.textContent = group.items.length + ' 项更新';
-        const caret = document.createElement('span');
-        caret.className = 'vt-caret';
-        caret.setAttribute('aria-hidden', 'true');
-        caret.textContent = '';
-        head.appendChild(count);
-        head.appendChild(caret);
+        const preview = document.createElement('span');
+        preview.className = 'a-preview';
+        preview.textContent = previewOf(group);
+        head.appendChild(preview);
 
-        const body = document.createElement('div');
-        body.className = 'vt-body';
-        body.hidden = true;
-        const itemsList = document.createElement('ul');
-        itemsList.className = 'vt-items';
+        const side = document.createElement('div');
+        side.className = 'a-side';
+        if (isLatest && latestDate) {
+          const date = document.createElement('span');
+          date.className = 'a-date mono';
+          date.textContent = latestDate;
+          side.appendChild(date);
+        }
+        const toggle = document.createElement('span');
+        toggle.className = 'a-toggle';
+        toggle.textContent = '+';
+        side.appendChild(toggle);
+
+        const panel = document.createElement('div');
+        panel.className = 'a-panel';
+        panel.hidden = true;
+        const ul = document.createElement('ul');
         group.items.forEach(text => {
           const li = document.createElement('li');
           li.textContent = text;
-          itemsList.appendChild(li);
+          ul.appendChild(li);
         });
-        body.appendChild(itemsList);
+        panel.appendChild(ul);
 
-        head.onclick = () => {
-          const nextHidden = !body.hidden;
-          body.hidden = nextHidden;
-          head.setAttribute('aria-expanded', nextHidden ? 'false' : 'true');
+        const toggleFn = () => setOpen(panel.hidden);
+        head.onclick = toggleFn;
+        side.onclick = toggleFn;
+        head.onkeydown = (ev) => {
+          if (ev && (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar')) {
+            if (ev.preventDefault) ev.preventDefault();
+            toggleFn();
+          }
         };
 
-        node.appendChild(head);
-        node.appendChild(body);
-        return node;
+        item.appendChild(head);
+        item.appendChild(side);
+        item.appendChild(panel);
+        return item;
       };
 
       fetch(DATA.changelogUrl, { cache: 'no-store' })
@@ -1739,22 +1768,10 @@
             }
           });
 
-          const intro = document.getElementById('release-summary');
-          if (intro) {
-            intro.textContent = currentSummary || '';
-            intro.hidden = !currentSummary;
-          }
-
-          const listEl = document.getElementById('note-list');
-          if (!listEl) return;
-          listEl.className = 'version-tree';
-          listEl.textContent = '';
-
           const nonEmpty = sections.filter(s => s.items.length > 0);
           const verRe = /^v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?)/i;
           const hasVersionHeadings = nonEmpty.some(s => verRe.test(s.title));
 
-          // Group items by version label so each version number appears only once with its content together
           const groups = [];
           const byLabel = {};
           nonEmpty.forEach(sec => {
@@ -1763,51 +1780,60 @@
             if (hasVersionHeadings) {
               const m = verRe.exec(sec.title);
               label = m ? ('v' + m[1]) : sec.title;
-            } else if (sec.title === '') {
+            } else if (!label) {
               label = '更新内容';
             }
             if (!byLabel[label]) {
               byLabel[label] = { label, items: [] };
               groups.push(byLabel[label]);
             }
-            groupAppend(byLabel[label], sec.items);
+            sec.items.forEach(t => {
+              if (byLabel[label].items.length < 20 && !byLabel[label].items.includes(t)) byLabel[label].items.push(t);
+            });
           });
 
-          function groupAppend(target, items) {
-            items.forEach(t => { if (target.items.length < 20 && !target.items.includes(t)) target.items.push(t); });
+          const intro = document.getElementById('release-summary');
+          if (intro) {
+            const text = currentSummary || (groups.length ? '点击版本节点展开查看各版本的更新详情。' : '');
+            intro.textContent = text;
+            intro.hidden = !text;
           }
 
-          const defaultVisible = groups.slice(0, 3);
-          const older = groups.slice(3);
-          const olderNodes = [];
+          const listEl = document.getElementById('note-list');
+          if (!listEl) return;
+          listEl.className = 'tree-a';
+          listEl.textContent = '';
 
-          defaultVisible.forEach((g, i) => {
-            listEl.appendChild(buildGroupNode(g, i === 0, false));
+          const olderNodes = [];
+          groups.slice(0, 3).forEach((g, i) => {
+            listEl.appendChild(buildItem(g, i === 0, false));
           });
+          const older = groups.slice(3);
           older.forEach(g => {
-            const node = buildGroupNode(g, false, true);
+            const node = buildItem(g, false, true);
             olderNodes.push(node);
             listEl.appendChild(node);
           });
 
           if (olderNodes.length > 0) {
-            const wrap = document.createElement('li');
-            wrap.className = 'vt-more';
-            wrap.hidden = false;
-            const moreBtn = document.createElement('button');
-            moreBtn.type = 'button';
-            moreBtn.className = 'vt-more-btn';
-            moreBtn.setAttribute('type', 'button');
-            moreBtn.setAttribute('aria-expanded', 'false');
-            moreBtn.textContent = '展开更早版本（' + olderNodes.length + ' 个版本）';
-            moreBtn.onclick = () => {
+            const more = document.createElement('div');
+            more.className = 'a-more';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'a-more-btn';
+            btn.setAttribute('type', 'button');
+            btn.setAttribute('aria-expanded', 'false');
+            const rangeText = older[older.length - 1].label + ' 至 ' + older[0].label;
+            const closedLabel = () => '▸ 查看更早版本（' + rangeText + '） 共 ' + olderNodes.length + ' 个';
+            btn.textContent = closedLabel();
+            btn.onclick = () => {
               const show = olderNodes[0].hidden;
               olderNodes.forEach(n => { n.hidden = !show; });
-              moreBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
-              moreBtn.textContent = show ? '收起更早版本' : ('展开更早版本（' + olderNodes.length + ' 个版本）');
+              btn.setAttribute('aria-expanded', show ? 'true' : 'false');
+              btn.textContent = show ? ('▾ 收起更早版本（' + rangeText + '）') : closedLabel();
             };
-            wrap.appendChild(moreBtn);
-            listEl.appendChild(wrap);
+            more.appendChild(btn);
+            listEl.appendChild(more);
           }
         })
         .catch(() => {});
