@@ -4,7 +4,7 @@
 
 # Easy Tunnel
 
-### 现代化 Windows 内网穿透与本地端口/容器管理管家
+### Windows 内网穿透与本地端口/docker容器
 
 **现代化极致暗黑极简桌面视觉规范**  
 *支持 Cloudflare Tunnel 与 ngrok 双引擎并发托管 · Docker 容器智能感知 · 本地端口防误杀释放 · 实时数据观测大屏*
