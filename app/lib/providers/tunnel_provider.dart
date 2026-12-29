@@ -121,6 +121,13 @@ class TunnelProvider extends ChangeNotifier {
   List<DockerContainer> dockerContainers = [];
   UpdateCheckResult? updateResult;
   bool isCheckingUpdate = false;
+  bool isDownloadingUpdate = false;
+  double updateDownloadProgress = 0;
+  int updateDownloadReceived = 0;
+  int updateDownloadTotal = 0;
+  String? downloadedUpdatePath;
+  String? updateDownloadError;
+  bool isApplyingUpdate = false;
   DateTime? lastUpdateCheckAt;
   int _updateCheckGeneration = 0;
   Future<UpdateCheckResult>? _inFlightUpdateCheck;
@@ -6717,6 +6724,14 @@ class TunnelProvider extends ChangeNotifier {
     if (_disposed || generation != _updateCheckGeneration) {
       return result;
     }
+    final previousResult = updateResult;
+    if (previousResult != null &&
+        (previousResult.latestVersion != result.latestVersion ||
+            previousResult.downloadUrl != result.downloadUrl)) {
+      downloadedUpdatePath = null;
+      updateDownloadError = null;
+      updateDownloadProgress = 0;
+    }
     updateResult = result;
     lastUpdateCheckAt = _now();
     isCheckingUpdate = false;
@@ -6725,6 +6740,133 @@ class TunnelProvider extends ChangeNotifier {
       _notify('检查更新失败', result.errorMessage ?? '请检查网络连接后重试');
     }
     return result;
+  }
+
+  RequestCancellation? _updateDownloadCancellation;
+  int _updateDownloadGeneration = 0;
+
+  /// 在应用内下载更新安装包并校验 SHA256，结果通过 downloadedUpdatePath / updateDownloadError 反映。
+  Future<String?> downloadUpdateInstaller() async {
+    if (isDownloadingUpdate || isApplyingUpdate) return downloadedUpdatePath;
+    final result = updateResult;
+    if (result == null || !result.hasUpdate) {
+      updateDownloadError = '当前没有可下载的新版本';
+      notifyListeners();
+      return null;
+    }
+    final generation = ++_updateDownloadGeneration;
+    final cancellation = RequestCancellation();
+    _updateDownloadCancellation?.cancel();
+    _updateDownloadCancellation = cancellation;
+    isDownloadingUpdate = true;
+    updateDownloadError = null;
+    downloadedUpdatePath = null;
+    updateDownloadReceived = 0;
+    updateDownloadTotal = result.fileSize ?? 0;
+    updateDownloadProgress = 0;
+    notifyListeners();
+
+    var lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
+    try {
+      final file = await updateService.downloadUpdatePackage(
+        result,
+        cancellation: cancellation,
+        onProgress: (received, total) {
+          updateDownloadReceived = received;
+          if (total > 0) updateDownloadTotal = total;
+          updateDownloadProgress = updateDownloadTotal > 0
+              ? (received / updateDownloadTotal).clamp(0.0, 1.0)
+              : 0;
+          final now = DateTime.now();
+          if (now.difference(lastNotify).inMilliseconds >= 90) {
+            lastNotify = now;
+            notifyListeners();
+          }
+        },
+      );
+      if (_disposed || generation != _updateDownloadGeneration || cancellation.isCancelled) {
+        return null;
+      }
+      downloadedUpdatePath = file.path;
+      updateDownloadProgress = 1.0;
+      updateDownloadReceived = updateDownloadTotal;
+      updateDownloadError = null;
+      return file.path;
+    } catch (error) {
+      if (_disposed || generation != _updateDownloadGeneration) return null;
+      downloadedUpdatePath = null;
+      if (!cancellation.isCancelled) updateDownloadError = describeError(error);
+      return null;
+    } finally {
+      if (generation == _updateDownloadGeneration) {
+        isDownloadingUpdate = false;
+        if (identical(_updateDownloadCancellation, cancellation)) {
+          _updateDownloadCancellation = null;
+        }
+      }
+      notifyListeners();
+    }
+  }
+
+  void cancelUpdateDownload() {
+    _updateDownloadGeneration++;
+    _updateDownloadCancellation?.cancel();
+    _updateDownloadCancellation = null;
+    isDownloadingUpdate = false;
+    updateDownloadProgress = 0;
+    updateDownloadError = null;
+    downloadedUpdatePath = null;
+    notifyListeners();
+  }
+
+  /// 二次核验已下载安装包，停止隧道、保存统计后静默拉起安装器并退出当前进程以便替换。
+  Future<void> applyDownloadedUpdateAndRestart({
+    String? installDirectory,
+    Future<void> Function(String path, List<String> args)? launcher,
+    void Function()? onExit,
+  }) async {
+    if (isApplyingUpdate) return;
+    final path = downloadedUpdatePath;
+    final result = updateResult;
+    final sha = result?.sha256;
+    final size = result?.fileSize;
+    if (path == null || sha == null || size == null) {
+      throw StateError('请先下载并确认更新安装包');
+    }
+    await UpdateService.verifyInstallerPackage(
+      path,
+      expectedSha256: sha,
+      expectedSize: size,
+    );
+    isApplyingUpdate = true;
+    notifyListeners();
+    try {
+      final failedPids = await stopAll();
+      if (failedPids.isNotEmpty) {
+        throw StateError(
+          '仍有 ${failedPids.length} 个隧道进程未能停止（PID ${failedPids.join(', ')}），已取消自动更新，请重试',
+        );
+      }
+      await flushUsageHistory();
+      final target = installDirectory ?? File(Platform.resolvedExecutable).parent.path;
+      final args = <String>['--silent', '--restart', '--target=$target'];
+      final run = launcher ?? _launchDetachedInstaller;
+      await run(path, args);
+      final quit = onExit ?? _exitCurrentProcess;
+      quit();
+    } catch (_) {
+      isApplyingUpdate = false;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  static Future<void> _launchDetachedInstaller(String path, List<String> args) async {
+    await Process.start(path, args, mode: ProcessStartMode.detached);
+  }
+
+  static void _exitCurrentProcess() {
+    exit(0);
   }
 
   Future<void> setUpdateChannel(String channel) async {
@@ -6752,6 +6894,8 @@ class TunnelProvider extends ChangeNotifier {
     }
     _pendingOperationTimers.clear();
     _updateCheckGeneration += 1;
+    _updateDownloadCancellation?.cancel();
+    _updateDownloadCancellation = null;
     _inFlightUpdateCheck = null;
     isCheckingUpdate = false;
     _inspectTimer?.cancel();

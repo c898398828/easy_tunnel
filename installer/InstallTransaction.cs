@@ -1313,5 +1313,55 @@ namespace EasyTunnelInstaller
         }
     }
     }
-}
+    internal static class SilentInstallerRunner
+    {
+        internal static int Execute(string targetDirectory, Action<string> installAction, Action<string> launchAction)
+        {
+            if (string.IsNullOrWhiteSpace(targetDirectory) || installAction == null) return 2;
+            string fullTarget;
+            try { fullTarget = Path.GetFullPath(targetDirectory); }
+            catch { return 2; }
 
+            string appExe = Path.Combine(fullTarget, "easy_tunnel.exe");
+            if (!File.Exists(appExe))
+            {
+                WriteLog("拒绝在非 Easy Tunnel 安装目录执行静默升级: " + fullTarget);
+                return 2;
+            }
+
+            try
+            {
+                installAction(fullTarget);
+            }
+            catch (Exception error)
+            {
+                WriteLog("静默升级失败，安装事务已回滚旧版本: " + error.Message);
+                if (launchAction != null && File.Exists(appExe)) TryLaunch(launchAction, fullTarget);
+                return 1;
+            }
+
+            if (launchAction != null && File.Exists(appExe) && !TryLaunch(launchAction, fullTarget))
+            {
+                return 3;
+            }
+            WriteLog("静默升级完成: " + fullTarget);
+            return 0;
+        }
+
+        private static bool TryLaunch(Action<string> launchAction, string target)
+        {
+            try { launchAction(target); return true; }
+            catch (Exception error) { WriteLog("重新启动应用失败: " + error.Message); return false; }
+        }
+
+        private static void WriteLog(string message)
+        {
+            try
+            {
+                string logPath = Path.Combine(Path.GetTempPath(), "EasyTunnel-SilentUpdate.log");
+                File.AppendAllText(logPath, DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + " " + message + Environment.NewLine, Encoding.UTF8);
+            }
+            catch { }
+        }
+    }
+}

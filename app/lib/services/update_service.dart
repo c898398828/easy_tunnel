@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 import 'request_executor.dart';
 import 'safe_errors.dart';
 
@@ -670,6 +672,145 @@ class UpdateService {
     _requests.close();
   }
 
+  /// 下载更新安装包到临时目录，校验字节数、SHA256 与 PE 文件头后原子改名为最终 exe。
+  Future<File> downloadUpdatePackage(
+    UpdateCheckResult result, {
+    void Function(int received, int total)? onProgress,
+    RequestCancellation? cancellation,
+    String? targetDirectory,
+  }) async {
+    final rawSha = result.sha256;
+    if (rawSha == null || rawSha.length != 64 || !_digest.hasMatch(rawSha)) {
+      throw const FormatException('安装包清单缺少有效的 SHA256 摘要，请前往下载页手动下载');
+    }
+    final expectedSha = rawSha.toLowerCase();
+    final expectedSize = result.fileSize;
+    if (expectedSize == null || expectedSize <= 0) {
+      throw const FormatException('安装包清单缺少有效的文件大小');
+    }
+    var currentUrl = _httpUrl(result.downloadUrl);
+    final rawName = result.fileName ?? 'EasyTunnel-Setup-v${result.latestVersion}.exe';
+    final fileName =
+        RegExp(r'^[A-Za-z0-9._-]+\.exe$').hasMatch(rawName)
+            ? rawName
+            : 'EasyTunnel-Setup-v${result.latestVersion}.exe';
+
+    final sep = Platform.pathSeparator;
+    final dir = Directory(
+      targetDirectory ?? '${Directory.systemTemp.path}${sep}EasyTunnel-Updates',
+    );
+    await dir.create(recursive: true);
+    final partFile = File('${dir.path}$sep$fileName.part');
+    final finalFile = File('${dir.path}$sep$fileName');
+
+    IOSink? sink;
+    try {
+      for (var hop = 0; hop < 5; hop++) {
+        String? redirectTo;
+        var received = 0;
+        await _requests.execute(
+          'GET',
+          Uri.parse(currentUrl),
+          limits: RequestLimits(
+            connect: timeout,
+            headers: timeout,
+            idle: const Duration(seconds: 25),
+            total: const Duration(minutes: 10),
+          ),
+          cancellation: cancellation,
+          headers: {HttpHeaders.userAgentHeader: 'EasyTunnel/$currentVersion'},
+          onHeaders: (res) {
+            final code = res.statusCode;
+            if (code >= 300 && code < 400) {
+              redirectTo = res.headers.value(HttpHeaders.locationHeader);
+              if (redirectTo == null || redirectTo!.trim().isEmpty) {
+                throw const FormatException('下载重定向缺少目标地址');
+              }
+              throw _PackageRedirectException(redirectTo!);
+            }
+            if (code != HttpStatus.ok) throw HttpException('HTTP $code');
+            sink?.close();
+            sink = partFile.openWrite(mode: FileMode.writeOnly);
+          },
+          onChunk: (chunk) {
+            final active = sink;
+            if (active != null) active.add(chunk);
+            received += chunk.length;
+            onProgress?.call(received, expectedSize);
+          },
+        );
+
+        if (redirectTo != null) {
+          final next = Uri.parse(currentUrl).resolve(redirectTo!).toString();
+          currentUrl = _httpUrl(next);
+          continue;
+        }
+        break;
+      }
+
+      final active = sink;
+      sink = null;
+      if (active == null) throw StateError('安装包下载流未建立');
+      await active.flush();
+      await active.close();
+      if (cancellation?.isCancelled == true) throw const RequestCancelledException();
+
+      await _verifyPackageFile(partFile, expectedSha, expectedSize);
+      if (await finalFile.exists()) await finalFile.delete();
+      return await partFile.rename(finalFile.path);
+    } catch (_) {
+      final openSink = sink;
+      sink = null;
+      if (openSink != null) {
+        try {
+          await openSink.close();
+        } catch (_) {}
+      }
+      try {
+        if (await partFile.exists()) await partFile.delete();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  /// 启动安装器前的二次核验：大小、SHA256 与 Windows PE (MZ) 文件头。
+  static Future<void> verifyInstallerPackage(
+    String filePath, {
+    required String expectedSha256,
+    required int expectedSize,
+  }) =>
+      _verifyPackageFile(File(filePath), expectedSha256, expectedSize);
+
+  static Future<void> _verifyPackageFile(
+    File file,
+    String expectedSha256,
+    int expectedSize,
+  ) async {
+    if (expectedSha256.length != 64 || !_digest.hasMatch(expectedSha256)) {
+      throw const FormatException('预期 SHA256 摘要格式无效');
+    }
+    if (!await file.exists()) {
+      throw FileSystemException('安装包文件不存在', file.path);
+    }
+    final actualSize = await file.length();
+    if (actualSize != expectedSize) {
+      throw FormatException('安装包大小与清单不符（预期 $expectedSize，实际 $actualSize）');
+    }
+    final handle = await file.open(mode: FileMode.read);
+    try {
+      final header = await handle.read(2);
+      if (header.length < 2 || header[0] != 0x4D || header[1] != 0x5A) {
+        throw const FormatException('安装包不是有效的 Windows 可执行程序（文件头无效）');
+      }
+    } finally {
+      await handle.close();
+    }
+    final digest = await crypto.sha256.bind(file.openRead()).first;
+    if (digest.toString().toLowerCase() != expectedSha256.toLowerCase()) {
+      throw const FormatException('安装包 SHA256 校验不一致，已阻止运行');
+    }
+  }
+
   static Future<bool> openExternalUrl(String url) async {
     final uri = Uri.tryParse(url.trim());
     if (uri == null ||
@@ -687,4 +828,9 @@ class UpdateService {
       return false;
     }
   }
+}
+
+class _PackageRedirectException implements Exception {
+  final String location;
+  const _PackageRedirectException(this.location);
 }

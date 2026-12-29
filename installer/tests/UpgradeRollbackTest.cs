@@ -669,6 +669,48 @@ namespace EasyTunnelInstaller
                     finally { Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false); }
                 });
             }
+            Case("silent installer refuses non-app target directory without touching files", delegate {
+                string emptyDir = Path.Combine(testRoot, "Silent non-app target");
+                Directory.CreateDirectory(emptyDir);
+                int installCalls = 0, launchCalls = 0;
+                int code = SilentInstallerRunner.Execute(
+                    emptyDir,
+                    target => { installCalls++; },
+                    target => { launchCalls++; });
+                Check(code != 0, "Non-app target was accepted");
+                Check(installCalls == 0 && launchCalls == 0, "Install/launch ran on invalid target");
+            });
+            Case("silent installer installs and relaunches app on success", delegate {
+                string root = Path.Combine(testRoot, "Silent success");
+                Directory.CreateDirectory(root);
+                Put(Path.Combine(root, "easy_tunnel.exe"), "old-app");
+                int installCalls = 0, launchCalls = 0;
+                string launchedTarget = null;
+                int code = SilentInstallerRunner.Execute(
+                    root,
+                    target => { installCalls++; File.WriteAllText(Path.Combine(root, "easy_tunnel.exe"), "new-app"); },
+                    target => { launchCalls++; launchedTarget = target; });
+                Check(code == 0, "Silent success returned non-zero: " + code);
+                Check(installCalls == 1 && launchCalls == 1, "Install/launch count mismatch");
+                Check(Path.GetFullPath(launchedTarget) == Path.GetFullPath(root), "Wrong relaunch target");
+                Check(File.ReadAllText(Path.Combine(root, "easy_tunnel.exe")) == "new-app", "App was not updated");
+            });
+            Case("silent installer returns failure and attempts relaunch of rolled-back app on error", delegate {
+                string root = Path.Combine(testRoot, "Silent failure");
+                Directory.CreateDirectory(root);
+                Put(Path.Combine(root, "easy_tunnel.exe"), "old-app");
+                int launchCalls = 0;
+                int code = SilentInstallerRunner.Execute(
+                    root,
+                    target => {
+                        File.WriteAllText(Path.Combine(root, "easy_tunnel.exe"), "rolled-back-old");
+                        throw new IOException("simulated upgrade failure");
+                    },
+                    target => { launchCalls++; });
+                Check(code == 1, "Expected exit code 1 on install failure, got " + code);
+                Check(launchCalls == 1, "Old app was not relaunched after failure");
+                Check(File.ReadAllText(Path.Combine(root, "easy_tunnel.exe")) == "rolled-back-old", "Rollback content lost");
+            });
             Case("Unicode shortcut roundtrip preserves characters outside ANSI codepage", delegate {
                 string folder = Path.Combine(testRoot, "Unicode shortcut roundtrip");
                 Directory.CreateDirectory(folder);

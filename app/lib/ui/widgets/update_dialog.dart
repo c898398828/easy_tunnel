@@ -55,6 +55,145 @@ class _UpdateDialogState extends State<UpdateDialog> {
     _loadNotes(result);
   }
 
+  Future<void> _startDownload() async {
+    final provider = context.read<TunnelProvider>();
+    setState(() {});
+    await provider.downloadUpdateInstaller();
+  }
+
+  Future<void> _confirmInstallAndRestart() async {
+    final provider = context.read<TunnelProvider>();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('安装更新并重启应用？', style: TextStyle(fontSize: 15)),
+        content: const Text(
+          '更新期间将停止当前所有隧道并退出 Easy Tunnel，安装完成后会自动重新启动。\n\n'
+          '隧道配置、Token 凭据与统计数据都会完整保留；若安装失败会自动回滚并重新打开旧版本。',
+          style: TextStyle(fontSize: 12.5, height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              backgroundColor: AppColors.blue,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              '立即安装并重启',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await provider.applyDownloadedUpdateAndRestart();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('无法启动自动更新：${provider.describeError(e)}')),
+      );
+    }
+  }
+
+  Widget _buildDownloadStatus(TunnelProvider provider) {
+    final downloading = provider.isDownloadingUpdate;
+    final error = provider.updateDownloadError;
+    final ready = !downloading && error == null && provider.downloadedUpdatePath != null;
+    if (!downloading && !ready && (error == null || error.isEmpty)) {
+      return const SizedBox.shrink();
+    }
+
+    if (downloading) {
+      final pct = (provider.updateDownloadProgress * 100).clamp(0, 100);
+      final mb = (provider.updateDownloadReceived / (1024 * 1024));
+      final totalMb = (provider.updateDownloadTotal / (1024 * 1024));
+      return _statusCard(
+        color: const Color(0xFF141C2B),
+        borderColor: AppColors.blue.withValues(alpha: 0.35),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '正在下载更新安装包（${mb.toStringAsFixed(2)} / ${totalMb.toStringAsFixed(2)} MB）',
+                    style: const TextStyle(fontSize: 11.5, color: Colors.white),
+                  ),
+                ),
+                Text(
+                  '${pct.toStringAsFixed(0)}%',
+                  style: const TextStyle(fontSize: 11.5, color: AppColors.sky, fontFamily: 'Consolas'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+              value: pct > 0 ? pct / 100 : null,
+              minHeight: 5,
+              backgroundColor: const Color(0xFF222B3B),
+              color: AppColors.blue,
+              borderRadius: BorderRadius.circular(99),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              '下载完成后将自动核对 SHA256 与文件完整性。',
+              style: TextStyle(fontSize: 10.5, color: AppColors.textMuted),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (ready) {
+      return _statusCard(
+        color: AppColors.green.withValues(alpha: 0.08),
+        borderColor: AppColors.green.withValues(alpha: 0.35),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '✓ 安装包已下载并通过 SHA256 校验',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              '点击「立即安装并重启」将自动停止隧道、安装更新并重新启动应用。',
+              style: TextStyle(fontSize: 10.5, color: AppColors.textSub, height: 1.5),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return _statusCard(
+      color: AppColors.amber.withValues(alpha: 0.08),
+      borderColor: AppColors.amber.withValues(alpha: 0.4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '下载失败：$error',
+            style: const TextStyle(fontSize: 11.5, color: Colors.white, height: 1.45),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '可点击「重试下载」，或点击左下角「打开下载页」手动安装。',
+            style: TextStyle(fontSize: 10.5, color: AppColors.textSub),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _loadNotes(UpdateCheckResult result) async {
     if (!result.hasUpdate) return;
     final inline = result.releaseNotesText?.trim();
@@ -230,6 +369,13 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     if (result != null && result.hasUpdate) ...[
                       const SizedBox(height: 14),
                       _buildReleaseDetails(result),
+                      if (provider.isDownloadingUpdate ||
+                          provider.downloadedUpdatePath != null ||
+                          (provider.updateDownloadError != null &&
+                              provider.updateDownloadError!.isNotEmpty)) ...[
+                        const SizedBox(height: 10),
+                        _buildDownloadStatus(provider),
+                      ],
                       const SizedBox(height: 12),
                       _buildNotesSection(result),
                     ],
@@ -281,9 +427,18 @@ class _UpdateDialogState extends State<UpdateDialog> {
                       ),
                     ),
                   ),
+                  if (provider.isDownloadingUpdate) ...[
+                    _DialogButton(
+                      label: '取消下载',
+                      onTap: provider.cancelUpdateDownload,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   const Spacer(),
                   TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: provider.isApplyingUpdate
+                        ? null
+                        : () => Navigator.pop(context),
                     child: const Text(
                       '关闭',
                       style: TextStyle(
@@ -295,17 +450,35 @@ class _UpdateDialogState extends State<UpdateDialog> {
                   const SizedBox(width: 6),
                   _DialogButton(
                     label: checking ? '检查中...' : '重新检查',
-                    onTap: checking ? null : _triggerCheck,
+                    onTap: checking || provider.isDownloadingUpdate || provider.isApplyingUpdate
+                        ? null
+                        : _triggerCheck,
                   ),
                   if (result != null && result.hasUpdate) ...[
                     const SizedBox(width: 8),
-                    _DialogButton(
-                      label: '下载更新',
-                      primary: true,
-                      onTap: () => _openUrl(
-                        result.downloadUrl ?? result.downloadPageUrl,
+                    if (provider.isApplyingUpdate)
+                      const _DialogButton(label: '正在准备...', primary: true, onTap: null)
+                    else if (provider.isDownloadingUpdate)
+                      _DialogButton(
+                        label: '下载中 ${(provider.updateDownloadProgress * 100).clamp(0, 100).toStringAsFixed(0)}%',
+                        primary: true,
+                        onTap: null,
+                      )
+                    else if (provider.downloadedUpdatePath != null)
+                      _DialogButton(
+                        label: '立即安装并重启',
+                        primary: true,
+                        onTap: _confirmInstallAndRestart,
+                      )
+                    else
+                      _DialogButton(
+                        label: (provider.updateDownloadError != null &&
+                                provider.updateDownloadError!.isNotEmpty)
+                            ? '重试下载'
+                            : '下载更新',
+                        primary: true,
+                        onTap: _startDownload,
                       ),
-                    ),
                   ],
                 ],
               ),
@@ -641,7 +814,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
               children: [
                 const Expanded(
                   child: Text(
-                    '下载完成后运行安装包即可覆盖升级，无需卸载旧版。',
+                    '支持应用内一键下载安装重启，也可手动下载覆盖升级。',
                     style: TextStyle(
                       fontSize: 10.5,
                       color: AppColors.textMuted,

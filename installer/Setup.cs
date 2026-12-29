@@ -53,12 +53,45 @@ namespace EasyTunnelInstaller
         }
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
             EnableHighDpi();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            if (HasCommandFlag(args, "--silent") || HasCommandFlag(args, "/S"))
+            {
+                string target = ReadCommandOption(args, "--target");
+                bool restart = !HasCommandFlag(args, "--no-restart") || HasCommandFlag(args, "--restart");
+                if (HasCommandFlag(args, "--no-restart")) restart = false;
+                int exitCode = ModernInstallerForm.RunSilentUpdate(target, restart);
+                Environment.Exit(exitCode);
+                return;
+            }
+
             Application.Run(new ModernInstallerForm());
+        }
+
+        private static bool HasCommandFlag(string[] args, string flag)
+        {
+            if (args == null) return false;
+            foreach (string a in args)
+                if (string.Equals(a, flag, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private static string ReadCommandOption(string[] args, string name)
+        {
+            if (args == null) return null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (string.Equals(a, name, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    return args[i + 1];
+                if (a != null && a.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase))
+                    return a.Substring(name.Length + 1).Trim('"');
+            }
+            return null;
         }
     }
 
@@ -774,7 +807,7 @@ namespace EasyTunnelInstaller
             return version.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        private void KillRunningProcess(string targetDir)
+        private static void KillRunningProcess(string targetDir)
         {
             string fullTarget = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (!File.Exists(Path.Combine(fullTarget, "easy_tunnel.exe"))) return;
@@ -812,19 +845,46 @@ namespace EasyTunnelInstaller
 
         private void ExtractEmbeddedPackage(string targetDir, bool createDesktop)
         {
+            InstallEmbeddedPackageStatic(targetDir, createDesktop, UpdateProgress);
+        }
+
+        private static void InstallEmbeddedPackageStatic(string targetDir, bool createDesktop, Action<string, int> progress)
+        {
             Assembly assembly = Assembly.GetExecutingAssembly();
             using (Stream stream = assembly.GetManifestResourceStream("app_package.zip"))
             using (Stream manifest = assembly.GetManifestResourceStream("package_manifest.txt"))
             {
-                if (stream == null)
+                if (stream == null || manifest == null)
                 {
                     throw new Exception("安装程序内未检测到嵌入的核心资源包。");
                 }
 
                 InstallerTransaction.Install(targetDir, stream, manifest, AppVersion,
                     ReadMaintenanceScript(), createDesktop, true,
-                    KillRunningProcess, UpdateProgress, null, ValidateStartup);
+                    KillRunningProcess, progress, null, ValidateStartup);
             }
+        }
+
+        internal static int RunSilentUpdate(string targetDir, bool restart)
+        {
+            string effectiveTarget = string.IsNullOrWhiteSpace(targetDir) ? null : targetDir.Trim('"');
+            if (string.IsNullOrEmpty(effectiveTarget))
+            {
+                using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(InstallerEnvironment.CurrentUser().RegistryPath))
+                {
+                    if (key != null) effectiveTarget = Convert.ToString(key.GetValue("InstallLocation", null), System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+            if (string.IsNullOrWhiteSpace(effectiveTarget))
+            {
+                effectiveTarget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "EasyTunnel");
+            }
+
+            bool desktopShortcutExists = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Easy Tunnel.lnk"));
+            return SilentInstallerRunner.Execute(
+                effectiveTarget,
+                delegate(string installRoot) { InstallEmbeddedPackageStatic(installRoot, desktopShortcutExists, null); },
+                restart ? new Action<string>(LaunchApp) : null);
         }
 
         private static void ValidateStartup(string targetDir)
@@ -838,7 +898,7 @@ namespace EasyTunnelInstaller
             InstallerTransaction.WriteMaintenanceFiles(targetDir, ReadMaintenanceScript());
         }
 
-        private void LaunchApp(string targetDir)
+        private static void LaunchApp(string targetDir)
         {
             try
             {
