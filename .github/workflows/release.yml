@@ -108,7 +108,7 @@ jobs:
             app/build/github-release/EasyTunnel-Setup-v${{ needs.validate.outputs.version }}.exe
             app/build/github-release/SHA256SUMS.txt
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: docs/releases/v${{ needs.validate.outputs.version }}.md
           prerelease: ${{ needs.validate.outputs.prerelease }}
           draft: false
 

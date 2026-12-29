@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -788,6 +789,75 @@ namespace EasyTunnelInstaller
                 Install(root, null, version: "1.2.1-beta.0");
                 Check(File.ReadAllText(Path.Combine(root, "install_integrity.txt")).StartsWith("version=1.2.1-beta.0"), "Prerelease version differs");
                 UserData(root);
+            });
+            Case("commit notifies shell icon cache for exe and shortcuts", delegate {
+                string root = Path.Combine(testRoot, "Icon cache commit");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                List<string> updates = new List<string>();
+                List<uint> flagsSeen = new List<uint>();
+                bool assocChanged = false;
+                ShellIconNotifier.Hook = delegate(int eventId, uint flags, IntPtr item1, IntPtr item2) {
+                    if (eventId == 0x2000) {
+                        string path = item1 != IntPtr.Zero ? Marshal.PtrToStringUni(item1) : null;
+                        updates.Add(path ?? "");
+                        flagsSeen.Add(flags);
+                    } else if (eventId == 0x08000000) {
+                        assocChanged = true;
+                    }
+                };
+                try {
+                    Install(root, null, null, null, null, environment);
+                } finally {
+                    ShellIconNotifier.Hook = null;
+                    Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false);
+                }
+                string exe = Path.Combine(root, "easy_tunnel.exe");
+                string startLink = Path.Combine(environment.StartMenuDirectory, "Easy Tunnel.lnk");
+                string deskLink = Path.Combine(environment.DesktopDirectory, "Easy Tunnel.lnk");
+                Check(updates.Contains(exe), "Commit did not notify exe icon update");
+                Check(updates.Contains(startLink), "Commit did not notify Start Menu shortcut icon update");
+                Check(updates.Contains(deskLink), "Commit did not notify Desktop shortcut icon update");
+                Check(assocChanged, "Commit did not notify association icon cache change");
+                foreach (uint flags in flagsSeen) Check((flags & 0x0005) == 0x0005, "Path notification flags must be Unicode (SHCNF_PATHW)");
+                NewComplete(root);
+            });
+
+            Case("rollback notifies shell icon cache after restoring old files", delegate {
+                string root = Path.Combine(testRoot, "Icon cache rollback");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                List<string> updates = new List<string>();
+                bool assocChanged = false;
+                ShellIconNotifier.Hook = delegate(int eventId, uint flags, IntPtr item1, IntPtr item2) {
+                    if (eventId == 0x2000 && item1 != IntPtr.Zero) updates.Add(Marshal.PtrToStringUni(item1));
+                    if (eventId == 0x08000000) assocChanged = true;
+                };
+                try {
+                    ExpectFailure(delegate {
+                        Install(root, null, delegate(string _) { throw new IOException("fixture startup failure for icon cache"); }, null, null, environment);
+                    });
+                } finally {
+                    ShellIconNotifier.Hook = null;
+                    Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false);
+                }
+                OldComplete(root);
+                Check(updates.Contains(Path.Combine(root, "easy_tunnel.exe")), "Rollback did not notify restored exe icon update");
+                Check(assocChanged, "Rollback did not notify association icon cache change");
+            });
+
+            Case("shell icon cache notification errors never fail installation", delegate {
+                string root = Path.Combine(testRoot, "Icon cache best effort");
+                Fixture(root);
+                ShellIconNotifier.Hook = delegate(int eventId, uint flags, IntPtr item1, IntPtr item2) {
+                    throw new IOException("simulated shell icon cache failure");
+                };
+                try {
+                    Install(root, null);
+                } finally {
+                    ShellIconNotifier.Hook = null;
+                }
+                NewComplete(root);
             });
             Console.WriteLine("PASS upgrade rollback suite (" + passed + " cases), failures=" + failed);
             return failed == 0 ? 0 : 1;

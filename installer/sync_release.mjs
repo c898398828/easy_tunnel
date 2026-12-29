@@ -79,8 +79,8 @@ export async function publishTargets(store, targets) {
   }
 }
 
-async function download(url, maxBytes) {
-  const headers = {'User-Agent':'EasyTunnel-Release-Sync'};
+async function download(url, maxBytes, extraHeaders) {
+  const headers = {'User-Agent':'EasyTunnel-Release-Sync', ...(extraHeaders || {})};
   if (new URL(url).origin === 'https://api.github.com' && process.env.GH_TOKEN) {
     headers.Authorization = 'Bearer '+process.env.GH_TOKEN;
   }
@@ -139,9 +139,33 @@ export async function fromGitHub(tag, get = download) {
   }
   if (release.prerelease !== (channel !== 'stable')) throw Error('GitHub prerelease status and tag differ');
   validate(manifest,channel);
-  const notes = text(release.body?.trim() || '# Easy Tunnel '+tag+'\n\n'+
+  const cleanBody = cleanNotesBody(release.body);
+  const hasBulletsOrSections = value => /^[-*]\s+/m.test(value) || /^##\s+/m.test(value);
+  const autoOnly = !cleanBody || (!hasBulletsOrSections(cleanBody) && /full\s+changelog/i.test(String(release.body || '')));
+  let notes = text(cleanBody || '# Easy Tunnel '+tag+'\n\n'+
     'https://github.com/'+repo+'/releases/tag/'+tag);
+  if (autoOnly) {
+    const notesUrl = 'https://api.github.com/repos/'+repo+'/contents/docs/releases/'+tag+'.md?ref=main';
+    try {
+      const repoNotes = (await get(notesUrl, 2097152, {Accept:'application/vnd.github.raw'})).toString('utf8').replace(/\r\n/g,'\n');
+      const cleanedRepo = cleanNotesBody(repoNotes);
+      if (cleanedRepo && (hasBulletsOrSections(cleanedRepo) || !/full\s+changelog/i.test(cleanedRepo))) {
+        notes = text(cleanedRepo+'\n');
+      }
+    } catch {
+      // Keep the GitHub release body fallback when repository notes are unavailable.
+    }
+  }
   return {manifest, bytes, sums, notes};
+}
+
+function cleanNotesBody(raw) {
+  return String(raw || '')
+    .split(/\r?\n/)
+    .filter(line => !/^\s*(?:[-*]\s+)?\**\s*Full Changelog\s*\**:/i.test(line))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 const types = {exe:'application/octet-stream',json:'application/json; charset=utf-8',
@@ -255,12 +279,36 @@ function refreshHealth(store, channel) {
   }
 }
 
+function readMirrorDependencies(store) {
+  const sums = store.read('bin/SHA256SUMS.txt');
+  if (!sums) return null;
+  const hashes = {};
+  for (const line of sums.body.toString('utf8').replace(/^﻿/,'').split(/\r?\n/)) {
+    const m = /^([a-f0-9]{64})\s+\*?(cloudflared|ngrok)\.exe\s*$/i.exec(line);
+    if (m) hashes[m[2].toLowerCase()] = m[1].toLowerCase();
+  }
+  const dependencies = {};
+  for (const key of ['cloudflared', 'ngrok']) {
+    const expected = hashes[key];
+    if (!expected) continue;
+    const entry = store.read('bin/'+key+'.exe');
+    if (!entry || !entry.body || entry.body.length < 1024) continue;
+    if (sha256(entry.body) !== expected) continue;
+    dependencies[key] = {url: host+'/bin/'+key+'.exe', size: entry.body.length, sha256: expected};
+  }
+  return Object.keys(dependencies).length ? dependencies : null;
+}
+
 export async function publish(store,{manifest,bytes,sums,notes}) {
   const {tag,version,channel} = manifest;
-  validate(manifest,channel);
+  const nextManifest = {...manifest, downloads: manifest.downloads};
+  const mirrorDependencies = readMirrorDependencies(store);
+  if (mirrorDependencies) nextManifest.dependencies = mirrorDependencies;
+  else delete nextManifest.dependencies;
+  validate(nextManifest,channel);
   const {entry,manifest:prior} = readChannel(store,channel);
   if (prior && compare(prior.version,version)>0) throw Error('Refusing channel downgrade to '+tag);
-  const d = manifest.downloads['windows-x64'];
+  const d = nextManifest.downloads['windows-x64'];
   if (bytes.length!==d.size || sha256(bytes)!==d.sha256 || (prior?.tag === tag && prior.downloads['windows-x64'].sha256 !== d.sha256))
     throw Error('Installer changed for '+tag);
   const root = 'releases/'+tag+'/';
@@ -279,7 +327,7 @@ export async function publish(store,{manifest,bytes,sums,notes}) {
   await publishTargets(store,immutable);
   // Only promote a release after the exact public installer and checksum pass.
   const key = manifestKey(channel);
-  const body = json(manifest);
+  const body = json(nextManifest);
   if (!entry?.body.equals(body)) store.put(key,body,entry);
   const all = readCatalog(store);
   const pages = new Map();

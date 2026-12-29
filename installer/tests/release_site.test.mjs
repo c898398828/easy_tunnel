@@ -125,7 +125,8 @@ test('no stable yet: show newest prerelease and label it explicitly',async()=>{
   await publish(s,await fixture('2.0.0-rc.2'));
   assert.equal(s.read('latest.json'),null);
   assert.ok(s.body('index.html').includes('href="/channels/rc/latest.json"'));
-  assert.ok(s.body('index.html').includes('<title>Easy Tunnel v2.0.0-rc.2 · 候选版</title>'));
+  assert.ok(s.body('index.html').includes('<title>Easy Tunnel</title>'));
+  assert.doesNotMatch(s.body('index.html'),/<title>[^<]*v\d/);
 });
 
 test('failed public checksum does not advance a channel or the homepage',async()=>{
@@ -248,6 +249,177 @@ test('version notes and metadata remain immutable across repeated synchronizatio
   const before = s.writes.length;
   await assert.rejects(publish(s,{...release,notes:Buffer.from('changed notes')}),/Immutable/);
   assert.equal(s.writes.length,before);
+});
+
+test('verified R2 bin mirror dependencies are advertised on manifest and page',async()=>{
+  const s = bucket();
+  const cloud = Buffer.alloc(4096, 1);
+  const ngrok = Buffer.alloc(2048, 2);
+  s.put('bin/cloudflared.exe',cloud,null);
+  s.put('bin/ngrok.exe',ngrok,null);
+  s.put('bin/SHA256SUMS.txt',Buffer.from(sha256(cloud)+' *cloudflared.exe\n'+sha256(ngrok)+' *ngrok.exe\n'),null);
+  s.writes.length = 0;
+  await publish(s,await fixture('2.5.0'));
+  assert.equal(s.writes.some(path=>path.startsWith('bin/')),false,'bin mirror files must not be re-uploaded');
+  const m = JSON.parse(s.body('latest.json'));
+  assert.deepEqual(m.dependencies.cloudflared,{url:host+'/bin/cloudflared.exe',size:cloud.length,sha256:sha256(cloud)});
+  assert.deepEqual(m.dependencies.ngrok,{url:host+'/bin/ngrok.exe',size:ngrok.length,sha256:sha256(ngrok)});
+  const html = s.body('index.html');
+  const depBlock = html.slice(html.indexOf('id="dep-content"'),html.indexOf('id="dep-note"'));
+  assert.ok(depBlock.includes('href="'+host+'/bin/cloudflared.exe"'),'dep-content must contain cloudflared link');
+  assert.ok(depBlock.includes('href="'+host+'/bin/ngrok.exe"'),'dep-content must contain ngrok link');
+  assert.ok(depBlock.includes(sha256(cloud)));
+});
+
+test('unverified or mismatched bin mirror binaries are not advertised',async()=>{
+  const s = bucket();
+  const cloud = Buffer.alloc(4096, 3);
+  s.put('bin/cloudflared.exe',Buffer.alloc(4096, 4),null);
+  s.put('bin/ngrok.exe',cloud,null);
+  s.put('bin/SHA256SUMS.txt',Buffer.from(sha256(Buffer.alloc(4096, 5))+' *cloudflared.exe\n'+sha256(cloud)+' *ngrok.exe\n'),null);
+  await publish(s,await fixture('2.5.1'));
+  const m = JSON.parse(s.body('latest.json'));
+  assert.equal(m.dependencies?.cloudflared,undefined);
+  assert.deepEqual(m.dependencies?.ngrok,{url:host+'/bin/ngrok.exe',size:cloud.length,sha256:sha256(cloud)});
+  const html = s.body('index.html');
+  const depBlock = html.slice(html.indexOf('id="dep-content"'),html.indexOf('id="dep-note"'));
+  assert.ok(!depBlock.includes('/bin/cloudflared.exe"'),'corrupt cloudflared must not be linked');
+  assert.ok(depBlock.includes('href="'+host+'/bin/ngrok.exe"'));
+});
+
+test('auto-generated Full Changelog-only bodies use curated repository release notes',async()=>{
+  const curated = '# Easy Tunnel v2.6.0\n\n汇总 1.3 系列产品更新。\n\n## v2.6.0\n- 全新产品功能体验\n';
+  const baseFixture = await fixture('2.6.0');
+  const d = baseFixture.manifest.downloads['windows-x64'];
+  const mkMeta = (tagName, body) => ({
+    tag_name:tagName, prerelease:false, draft:false, published_at:'2026-12-29T01:02:03Z', body,
+    assets:[
+      {name:'EasyTunnel-Setup-'+tagName+'.exe', size:d.size, state:'uploaded', digest:'sha256:'+d.sha256},
+      {name:'SHA256SUMS.txt', state:'uploaded'}
+    ]
+  });
+  const notesOut = [];
+  const metadata = mkMeta('v2.6.0', '**Full Changelog**: https://github.com/c898398828/easy_tunnel/compare/v2.5.1...v2.6.0');
+  const result = await fromGitHub('v2.6.0',async url=>{
+    if (url.endsWith('/tags/v2.6.0')) return Buffer.from(JSON.stringify(metadata));
+    if (url.endsWith('/EasyTunnel-Setup-v2.6.0.exe')) return baseFixture.bytes;
+    if (url.endsWith('/SHA256SUMS.txt')) return baseFixture.sums;
+    if (url.includes('/contents/docs/releases/v2.6.0.md')) {
+      notesOut.push(url);
+      return Buffer.from(curated,'utf8');
+    }
+    throw Error('Unexpected URL '+url);
+  });
+  assert.equal(result.notes.toString('utf8'),curated);
+  assert.ok(notesOut.length === 1 && notesOut[0].startsWith('https://api.github.com/repos/c898398828/easy_tunnel/contents/docs/releases/v2.6.0.md'));
+
+  const body2 = '# Easy Tunnel v2.6.1\n\n## 更新\n- 功能改进\n\n**Full Changelog**: https://example/compare\n';
+  const metadata2 = mkMeta('v2.6.1', body2);
+  const sums2 = Buffer.from(d.sha256+' *EasyTunnel-Setup-v2.6.1.exe\n');
+  const result2 = await fromGitHub('v2.6.1',async url=>{
+    if (url.endsWith('/tags/v2.6.1')) return Buffer.from(JSON.stringify(metadata2));
+    if (url.endsWith('/EasyTunnel-Setup-v2.6.1.exe')) return baseFixture.bytes;
+    if (url.endsWith('/SHA256SUMS.txt')) return sums2;
+    throw Error('Unexpected fetch '+url);
+  });
+  assert.ok(!result2.notes.toString('utf8').includes('Full Changelog'));
+  assert.ok(result2.notes.toString('utf8').includes('- 功能改进'));
+});
+
+function fakeNotesDom() {
+  const elements = {};
+  const escapeHtml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  function make(tag) {
+    return {
+      tagName:tag, className:'', hidden:true, children:[], _text:'',
+      set textContent(v) { this._text = String(v); this.children = []; },
+      get textContent() { return this._text + this.children.map(c=>c.textContent).join(''); },
+      appendChild(c) { this.children.push(c); return c; },
+      get outerHTML() {
+        const cls = this.className ? ' class="'+this.className+'"' : '';
+        return '<'+this.tagName+cls+'>'+escapeHtml(this._text)+this.children.map(c=>c.outerHTML).join('')+'</'+this.tagName+'>';
+      }
+    };
+  }
+  for (const id of ['release-summary','note-list']) elements[id] = make(id === 'note-list' ? 'ul' : 'p');
+  return {
+    elements,
+    document: {
+      getElementById: id => elements[id] || null,
+      createElement: tag => make(tag),
+    }
+  };
+}
+
+test('website loadChangelog renders all 1.3.x version groups without raw markdown',async()=>{
+  const html = readFileSync(new URL('../templates/release_index.html', import.meta.url),'utf8');
+  const start = html.indexOf('function loadChangelog(');
+  assert.ok(start > 0,'loadChangelog must exist');
+  const endMarker = html.indexOf('/* ==================== 实时预览窗口',start);
+  const nextFn = html.indexOf('\n    function ',start+10);
+  const blockEnd = endMarker > start && (nextFn < 0 || endMarker < nextFn) ? endMarker : nextFn;
+  const src = html.slice(start,blockEnd);
+
+  const md = [
+    '# Easy Tunnel v1.3.3（稳定版）',
+    '',
+    '本页汇总 **Easy Tunnel** `1.3` 系列产品功能更新。',
+    '',
+    '## v1.3.3',
+    '- **升级后自动刷新图标**：文件夹和桌面快捷方式及时显示新图标。',
+    '- 官网离线引擎镜像可直接下载。',
+    '',
+    '## v1.3.2',
+    '- 支持在软件内直接下载更新并一键安装重启。',
+    '- 升级失败自动恢复原版本并保留配置。',
+    '',
+    '## v1.3.1',
+    '- 英文系统下快捷方式不再出现乱码问号。',
+    '',
+    '## v1.3.0',
+    '- 支持 Cloudflare 与 ngrok 双引擎多隧道同时运行。',
+    '- 自动发现 Docker 容器与映射端口。',
+    '',
+    '**Full Changelog**: https://github.com/c898398828/easy_tunnel/compare/v1.3.1...v1.3.2',
+  ].join('\n');
+
+  const {document,elements} = fakeNotesDom();
+  await vm.runInNewContext(src+'\nloadChangelog();',{
+    document, location:{protocol:'https:'}, DATA:{changelogUrl:'https://tunnel.0uu0.xyz/releases/v1.3.3/CHANGELOG.md'},
+    fetch: async () => ({ok:true, text: async () => md}),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+
+  const out = elements['note-list'].outerHTML;
+  for (const v of ['v1.3.3','v1.3.2','v1.3.1','v1.3.0']) {
+    assert.ok(out.includes('>'+v+'</span>'), 'missing version tag '+v+' in '+out);
+  }
+  assert.ok(out.includes('升级后自动刷新图标：文件夹和桌面快捷方式及时显示新图标。'));
+  assert.ok(out.includes('自动发现 Docker 容器与映射端口。'));
+  assert.ok(!out.includes('**'),'raw ** must not appear in rendered notes: '+out);
+  assert.ok(!out.includes('Full Changelog'),'Full Changelog text must not be listed');
+  const summary = elements['release-summary'];
+  assert.equal(summary.hidden,false,'summary should be visible');
+  assert.ok(summary.textContent.includes('Easy Tunnel') && summary.textContent.includes('1.3'));
+  assert.ok(!summary.textContent.includes('**') && !summary.textContent.includes('`'));
+});
+
+test('website loadChangelog ignores Full Changelog-only markdown instead of displaying raw link',async()=>{
+  const html = readFileSync(new URL('../templates/release_index.html', import.meta.url),'utf8');
+  const start = html.indexOf('function loadChangelog(');
+  const endMarker = html.indexOf('/* ==================== 实时预览窗口',start);
+  const nextFn = html.indexOf('\n    function ',start+10);
+  const blockEnd = endMarker > start && (nextFn < 0 || endMarker < nextFn) ? endMarker : nextFn;
+  const src = html.slice(start,blockEnd);
+  const {document,elements} = fakeNotesDom();
+  await vm.runInNewContext(src+'\nloadChangelog();',{
+    document, location:{protocol:'https:'}, DATA:{changelogUrl:'https://tunnel.0uu0.xyz/releases/v1.3.2/CHANGELOG.md'},
+    fetch: async () => ({ok:true, text: async () => '**Full Changelog**: https://github.com/c898398828/easy_tunnel/compare/v1.3.1...v1.3.2'}),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(elements['release-summary'].hidden,true);
+  assert.ok(!elements['note-list'].outerHTML.includes('Full Changelog'));
+  assert.ok(!elements['note-list'].outerHTML.includes('**'));
 });
 
 test('R2 health requires exact version and channel lines', async () => {

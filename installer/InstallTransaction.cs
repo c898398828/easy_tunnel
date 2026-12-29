@@ -863,6 +863,25 @@ namespace EasyTunnelInstaller
             if (Directory.Exists(control) && Directory.GetFileSystemEntries(control).Length == 0) Directory.Delete(control);
         }
 
+        private static void NotifyShellIconsForFiles(UpgradeState state)
+        {
+            if (state == null || state.Files == null) return;
+            try
+            {
+                List<string> paths = new List<string>();
+                foreach (UpgradeFile file in state.Files)
+                {
+                    string target = ResolveFile(state.Root, file, state.Environment);
+                    if (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                        target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
+                        target.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                        paths.Add(target);
+                }
+                ShellIconNotifier.NotifyPaths(paths);
+            }
+            catch { }
+        }
+
         private static void RecoverLocked(string root, InstallerEnvironment environment)
         {
             string control = Path.Combine(root, ControlDirectory);
@@ -870,6 +889,7 @@ namespace EasyTunnelInstaller
             if (File.Exists(journal))
             {
                 UpgradeState state = ReadState(journal, root, environment);
+                bool rolledBackNow = false;
                 if (state.Status == "prepared")
                 {
                     CheckRecoveryMaterials(state, false, false);
@@ -898,6 +918,7 @@ namespace EasyTunnelInstaller
                     ApplyRegistry(state, true);
                     state.Status = "rolledback";
                     SaveState(state, journal);
+                    rolledBackNow = true;
                 }
                 CheckFinishedState(state, state.Status == "rolledback");
                 CheckRecoveryMaterials(state, true, false);
@@ -907,6 +928,7 @@ namespace EasyTunnelInstaller
                 if (File.Exists(finished)) throw new InvalidDataException("升级恢复收尾记录冲突。");
                 File.Move(journal, finished);
                 Cleanup(state);
+                if (rolledBackNow) NotifyShellIconsForFiles(state);
             }
             if (!Directory.Exists(control)) return;
             foreach (string directory in Directory.GetDirectories(control))
@@ -1189,6 +1211,7 @@ namespace EasyTunnelInstaller
                     SaveState(state, journal);
                     if (checkpoint != null) checkpoint("committed");
                     RecoverLocked(root, environment);
+                    NotifyShellIconsForFiles(state);
                 }
                 catch
                 {
@@ -1362,6 +1385,44 @@ namespace EasyTunnelInstaller
                 File.AppendAllText(logPath, DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + " " + message + Environment.NewLine, Encoding.UTF8);
             }
             catch { }
+        }
+    }
+
+    internal static class ShellIconNotifier
+    {
+        private const int ShCneUpdateItem = 0x2000;
+        private const int ShCneAssocChanged = 0x08000000;
+        private const uint ShCnfIdList = 0x0000;
+        private const uint ShCnfPathW = 0x0005;
+        private const uint ShCnfFlush = 0x1000;
+
+        [DllImport("shell32.dll", EntryPoint = "SHChangeNotify", CharSet = CharSet.Unicode)]
+        private static extern void NativeChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+        // Test hook; when null the real Shell API is invoked. Notification is always best-effort.
+        internal static Action<int, uint, IntPtr, IntPtr> Hook = null;
+
+        internal static void NotifyPaths(IEnumerable<string> paths)
+        {
+            Action<int, uint, IntPtr, IntPtr> notify = Hook ?? NativeChangeNotify;
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (paths != null)
+            {
+                foreach (string path in paths)
+                {
+                    if (string.IsNullOrWhiteSpace(path) || !seen.Add(path)) continue;
+                    IntPtr buffer = IntPtr.Zero;
+                    try
+                    {
+                        buffer = Marshal.StringToHGlobalUni(path);
+                        notify(ShCneUpdateItem, ShCnfPathW | ShCnfFlush, buffer, IntPtr.Zero);
+                    }
+                    catch { }
+                    finally { if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer); }
+                }
+            }
+            try { notify(ShCneAssocChanged, ShCnfIdList | ShCnfFlush, IntPtr.Zero, IntPtr.Zero); } catch { }
+            try { notify(ShCneAssocChanged, ShCnfIdList, IntPtr.Zero, IntPtr.Zero); } catch { }
         }
     }
 }
