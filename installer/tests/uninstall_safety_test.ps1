@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $installerDirectory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $maintenanceScript = Join-Path $installerDirectory 'Uninstall.ps1'
 . $maintenanceScript
@@ -72,7 +72,7 @@ try {
 
     $files = @('easy_tunnel.exe', 'flutter_windows.dll', 'data\app.so', 'data\flutter_assets\asset.txt')
     foreach ($file in $files) { Write-TestFile (Join-Path $applicationRoot $file) }
-    foreach ($file in @('data\config.json', 'data\device.json', 'data\usage_history.json', 'data\config.json.present', 'data\flutter_assets\usage_history.json.present', 'notes.txt', 'Uninstall.cmd', 'Uninstall.ps1', 'bin\cloudflared.exe')) {
+    foreach ($file in @('data\config.json', 'data\device.json', 'data\usage_history.json', 'data\config.json.present', 'data\flutter_assets\usage_history.json.present', 'notes.txt', 'Uninstall.cmd', 'Uninstall.ps1', 'Uninstall.exe', 'bin\cloudflared.exe')) {
         Write-TestFile (Join-Path $applicationRoot $file)
     }
     $otherFile = Join-Path $otherRoot 'shared.dll'
@@ -85,10 +85,11 @@ try {
     }
     Assert-True ([IO.File]::Exists($otherFile)) 'Another project was modified'
     Assert-True (-not [IO.File]::Exists((Join-Path $applicationRoot 'bin\cloudflared.exe'))) 'Managed binary remained'
+    Assert-True (-not [IO.File]::Exists((Join-Path $applicationRoot 'Uninstall.exe'))) 'GUI uninstaller remained'
     Write-Output 'PASS manifest cleanup preserves user data and other projects'
 
     $emptyRoot = Join-Path $testRoot 'Empty installation'
-    foreach ($file in $files + @('Uninstall.cmd', 'Uninstall.ps1')) { Write-TestFile (Join-Path $emptyRoot $file) }
+    foreach ($file in $files + @('Uninstall.cmd', 'Uninstall.ps1', 'Uninstall.exe')) { Write-TestFile (Join-Path $emptyRoot $file) }
     [IO.File]::WriteAllLines((Join-Path $emptyRoot 'install_manifest.txt'), $files, (New-Object Text.UTF8Encoding($true)))
     Remove-EasyTunnelFiles $emptyRoot
     Assert-True (-not [IO.Directory]::Exists($emptyRoot)) 'Empty installation directory remained'
@@ -141,13 +142,70 @@ try {
         '/r:System.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
         '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Xml.dll', '/r:System.Web.Extensions.dll',
         "/resource:$maintenanceScript,Uninstall.ps1", "/out:$testExecutable",
-        (Join-Path $installerDirectory 'Setup.cs'), (Join-Path $installerDirectory 'InstallTransaction.cs'), (Join-Path $PSScriptRoot 'InstallerSafetyTest.cs')
+        (Join-Path $installerDirectory 'Setup.cs'), (Join-Path $installerDirectory 'InstallTransaction.cs'),
+        (Join-Path $installerDirectory 'UninstallGui.cs'), (Join-Path $PSScriptRoot 'InstallerSafetyTest.cs')
     )
     & $compiler $compilerArguments
     Assert-True ($LASTEXITCODE -eq 0) 'C# installer regression compilation failed'
     & $testExecutable
     Assert-True ($LASTEXITCODE -eq 0) 'C# uninstaller generation regression failed'
     Write-Output 'PASS installer safety suite (12 cases)'
+
+    $guiExe = Join-Path $testRoot 'UninstallGui.exe'
+    $guiCompilerArgs = @(
+        '/nologo', '/target:winexe', '/optimize+', '/codepage:65001',
+        "/resource:$maintenanceScript,Uninstall.ps1", "/out:$guiExe",
+        '/r:System.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
+        (Join-Path $installerDirectory 'UninstallGui.cs')
+    )
+    & $compiler $guiCompilerArgs
+    Assert-True ($LASTEXITCODE -eq 0) 'UninstallGui compilation failed'
+    $peBytes = [IO.File]::ReadAllBytes($guiExe)
+    $lfanew = [BitConverter]::ToInt32($peBytes, 60)
+    $subsystem = [BitConverter]::ToUInt16($peBytes, $lfanew + 24 + 68)
+    Assert-True ($subsystem -eq 2) "GUI uninstaller PE subsystem must be WINDOWS_GUI (2), got $subsystem"
+    Write-Output 'PASS GUI uninstaller is a native GUI-subsystem binary (no console)'
+
+    $e2eRoot = Join-Path $testRoot 'GuiUninstallE2E'
+    $e2eApp = Join-Path $e2eRoot 'app'
+    $null = [IO.Directory]::CreateDirectory((Join-Path $e2eApp 'data'))
+    [IO.File]::WriteAllText((Join-Path $e2eApp 'easy_tunnel.exe'), 'fixture-program')
+    [IO.File]::WriteAllText((Join-Path $e2eApp 'Uninstall.cmd'), 'fixture-cmd')
+    [IO.File]::WriteAllText((Join-Path $e2eApp 'data\config.json'), 'user-config-must-survive')
+    [IO.File]::WriteAllLines((Join-Path $e2eApp 'install_manifest.txt'), @('easy_tunnel.exe'), (New-Object Text.UTF8Encoding($true)))
+    Copy-Item -LiteralPath $guiExe -Destination (Join-Path $e2eApp 'Uninstall.exe')
+
+    $workersBefore = @(Get-ChildItem $temporaryRoot -Directory -Filter 'EasyTunnel-Uninstall-*' -ErrorAction SilentlyContinue).Count
+    $guiProcess = Start-Process -FilePath (Join-Path $e2eApp 'Uninstall.exe') -ArgumentList '/S' -WorkingDirectory $e2eRoot -PassThru
+    Assert-True ($guiProcess.WaitForExit(20000)) 'UninstallGui entry process did not exit in 20s'
+    Assert-True ($guiProcess.ExitCode -eq 0) "UninstallGui entry returned $($guiProcess.ExitCode)"
+
+    $e2eDeadline = [DateTime]::UtcNow.AddSeconds(60)
+    while ([DateTime]::UtcNow -lt $e2eDeadline) {
+        $mainGone = -not [IO.File]::Exists((Join-Path $e2eApp 'easy_tunnel.exe'))
+        $guiGone = -not [IO.File]::Exists((Join-Path $e2eApp 'Uninstall.exe'))
+        if ($mainGone -and $guiGone) { break }
+        Start-Sleep -Milliseconds 300
+    }
+    Assert-True (-not [IO.File]::Exists((Join-Path $e2eApp 'easy_tunnel.exe'))) 'UninstallGui worker failed to remove program executable'
+    Assert-True (-not [IO.File]::Exists((Join-Path $e2eApp 'Uninstall.exe'))) 'UninstallGui worker failed to remove installed Uninstall.exe'
+    Assert-True ([IO.File]::Exists((Join-Path $e2eApp 'data\config.json'))) 'UninstallGui worker removed user configuration'
+
+    $cleanDeadline = [DateTime]::UtcNow.AddSeconds(20)
+    $workersAfter = $workersBefore
+    while ([DateTime]::UtcNow -lt $cleanDeadline) {
+        $workersAfter = @(Get-ChildItem $temporaryRoot -Directory -Filter 'EasyTunnel-Uninstall-*' -ErrorAction SilentlyContinue).Count
+        if ($workersAfter -le $workersBefore) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    Assert-True ($workersAfter -le $workersBefore) "UninstallGui leaked temp worker folders (before=$workersBefore after=$workersAfter)"
+
+    $realUninstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EasyTunnel' -ErrorAction SilentlyContinue
+    if ($realUninstall -and $realUninstall.InstallLocation) {
+        Assert-True (-not [string]::Equals([IO.Path]::GetFullPath($realUninstall.InstallLocation).TrimEnd([char[]]'\/'), [IO.Path]::GetFullPath($e2eApp), [StringComparison]::OrdinalIgnoreCase)) 'Real uninstall registration was altered'
+    }
+    Write-Output 'PASS real UninstallGui.exe /S end-to-end silent uninstall without popup or leftover temp'
+
 }
 finally {
     if ($testRoot.StartsWith($temporaryRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($testRoot).StartsWith('EasyTunnel-InstallerTests-')) {

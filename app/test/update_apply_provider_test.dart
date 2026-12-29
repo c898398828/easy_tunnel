@@ -177,6 +177,95 @@ void main() {
     expect(launchedArgs!.any((a) => a.contains('C:\\FakeInstall')), isTrue);
     expect(exited, isTrue);
   });
+
+  test('安装并重启：先清理托盘与窗口原生资源再拉起安装器并退出，避免 exit(0) 静态析构崩溃', () async {
+    final p = setUpdateResult(await makeProvider());
+    await p.downloadUpdateInstaller();
+    final order = <String>[];
+
+    p.beforeExitCleanup = () async {
+      order.add('cleanup');
+    };
+
+    await p.applyDownloadedUpdateAndRestart(
+      installDirectory: r'C:\FakeInstall',
+      launcher: (path, args) async { order.add('launch'); },
+      onExit: () { order.add('exit'); },
+    );
+
+    expect(order, ['cleanup', 'launch', 'exit']);
+  });
+
+  test('安装并重启：退出清理抛异常或超时时仍会启动安装器并退出', () async {
+    final p1 = setUpdateResult(await makeProvider());
+    await p1.downloadUpdateInstaller();
+    var exited1 = false;
+    var launched1 = false;
+    p1.beforeExitCleanup = () async => throw StateError('tray dispose failed');
+    await p1.applyDownloadedUpdateAndRestart(
+      installDirectory: r'C:\FakeInstall',
+      launcher: (path, args) async { launched1 = true; },
+      onExit: () { exited1 = true; },
+    );
+    expect(launched1, isTrue);
+    expect(exited1, isTrue);
+
+    final p2 = setUpdateResult(await makeProvider());
+    await p2.downloadUpdateInstaller();
+    var exited2 = false;
+    var launched2 = false;
+    p2.beforeExitCleanupTimeout = const Duration(milliseconds: 200);
+    p2.beforeExitCleanup = () => Future<void>.delayed(const Duration(seconds: 30));
+    await p2.applyDownloadedUpdateAndRestart(
+      installDirectory: r'C:\FakeInstall',
+      launcher: (path, args) async { launched2 = true; },
+      onExit: () { exited2 = true; },
+    );
+    expect(launched2, isTrue);
+    expect(exited2, isTrue);
+  });
+
+  test('安装并重启：stopAll 卡住超时后复位 isApplyingUpdate 且不拉起安装器', () async {
+    final p = setUpdateResult(_HangingStopProvider(
+      storage: _MemStorage(),
+      deps: _Deps(),
+      portMonitor: PortMonitorService(runner: (e, a) async => ProcessResult(0, 0, '', '')),
+      docker: DockerService(runner: (e, a) async => ProcessResult(0, 0, '', '')),
+      engine: TunnelEngine(),
+      updateService: UpdateServiceForTest(baseUrl),
+    ));
+    addTearDown(p.dispose);
+    await p.downloadUpdateInstaller();
+    p.applyStopTimeout = const Duration(milliseconds: 250);
+
+    var launched = false;
+    var exited = false;
+    await expectLater(
+      p.applyDownloadedUpdateAndRestart(
+        installDirectory: r'C:\FakeInstall',
+        launcher: (path, args) async { launched = true; },
+        onExit: () { exited = true; },
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+    expect(launched, isFalse);
+    expect(exited, isFalse);
+    expect(p.isApplyingUpdate, isFalse);
+  });
+}
+
+class _HangingStopProvider extends TunnelProvider {
+  _HangingStopProvider({
+    required super.storage,
+    required super.deps,
+    required super.portMonitor,
+    required super.docker,
+    required super.engine,
+    required super.updateService,
+  });
+
+  @override
+  Future<List<int>> stopAll() => Completer<List<int>>().future;
 }
 
 List<int> utf8Bytes(String s) => s.codeUnits;

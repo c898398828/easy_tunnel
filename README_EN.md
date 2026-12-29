@@ -10,7 +10,7 @@
 *Dual-Engine Concurrent Tunneling (Cloudflare Tunnel + ngrok) · Docker Container Awareness · Port Conflict Resolution · Real-time Metrics Dashboard*
 
 <p align="center">
-  <a href="#-screenshots"><img src="https://img.shields.io/badge/Version-v1.3.3-brightgreen.svg?style=flat-square" alt="Version" /></a>
+  <a href="#-screenshots"><img src="https://img.shields.io/badge/Version-v1.3.4-brightgreen.svg?style=flat-square" alt="Version" /></a>
   <a href="#-supported-platforms"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-blue.svg?style=flat-square" alt="Platform" /></a>
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Framework-Flutter%203.24+-02569B.svg?style=flat-square&logo=flutter" alt="Flutter" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square" alt="License" /></a>

@@ -43,6 +43,7 @@ $versionPath = Join-Path $stageRoot 'package_version.txt'
 $versionSource = Join-Path $stageRoot 'BuildVersion.cs'
 $selfCheckSource = Join-Path $stageRoot 'StartupSelfCheck.cs'
 $selfCheckExecutable = Join-Path $stageRoot 'StartupSelfCheck.exe'
+$uninstallerPath = Join-Path $stageRoot 'Uninstall.exe'
 $selfCheckManifest = Join-Path $stageRoot 'startup_files.txt'
 $snapshotPath = Join-Path $releaseDir 'data\app.so'
 $assetsPath = Join-Path $releaseDir 'data\flutter_assets'
@@ -142,6 +143,16 @@ $versionLines = @(
 )
 [IO.File]::WriteAllLines($versionSource, $versionLines, (New-Object Text.UTF8Encoding($false)))
 
+$uninstallerCompilerArguments = @(
+    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001',
+    "/win32icon:$iconPath", "/resource:$scriptDir\Uninstall.ps1,Uninstall.ps1",
+    '/r:System.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
+    "/out:$uninstallerPath",
+    (Join-Path $scriptDir 'UninstallGui.cs'), $versionSource
+)
+& $csc $uninstallerCompilerArguments
+if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($uninstallerPath)) { throw 'GUI uninstaller compilation failed.' }
+
 Add-Type -AssemblyName System.IO.Compression
 $zipStream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 try {
@@ -164,6 +175,7 @@ $compilerArguments = @(
     "/resource:$zipPath,app_package.zip", "/resource:$manifestPath,package_manifest.txt",
     "/resource:$versionPath,package_version.txt", "/resource:$logoPath,app_logo.png",
     "/resource:$scriptDir\Uninstall.ps1,Uninstall.ps1",
+    "/resource:$uninstallerPath,Uninstall.exe",
     '/r:System.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Xml.dll', '/r:System.Web.Extensions.dll',
     "/out:$temporaryExe",

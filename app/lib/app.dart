@@ -34,6 +34,7 @@ class _EasyTunnelAppState extends State<EasyTunnelApp> {
   @override
   void initState() {
     super.initState();
+    widget.provider.beforeExitCleanup = _cleanupBeforeProcessExit;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (widget.provider.settings.autoCheckUpdates) {
         unawaited(widget.provider.checkForUpdates(manual: false));
@@ -54,6 +55,25 @@ class _EasyTunnelAppState extends State<EasyTunnelApp> {
         _trayReady = false;
       }
     });
+  }
+
+  @override
+  void dispose() {
+    if (widget.provider.beforeExitCleanup == _cleanupBeforeProcessExit) {
+      widget.provider.beforeExitCleanup = null;
+    }
+    super.dispose();
+  }
+
+  Future<void> _cleanupBeforeProcessExit() async {
+    _exiting = true;
+    _trayReady = false;
+    try {
+      await _tray?.disposeService().timeout(const Duration(seconds: 4));
+    } catch (_) {}
+    try {
+      await windowManager.destroy().timeout(const Duration(seconds: 4));
+    } catch (_) {}
   }
 
   Future<void> _exitApp() async {

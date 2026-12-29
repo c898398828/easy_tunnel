@@ -182,6 +182,7 @@ namespace EasyTunnelInstaller
             return !ProtectedFile(name) && (ProgramFile(name) ||
                 name.Equals("Uninstall.ps1", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("Uninstall.cmd", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Uninstall.exe", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("install_manifest.txt", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("install_integrity.txt", StringComparison.OrdinalIgnoreCase));
         }
@@ -909,11 +910,18 @@ namespace EasyTunnelInstaller
                         string current = CurrentHash(state, file);
                         if (file.OldExists)
                         {
-                            if (current != file.OldHash) ReplaceFile(target, SnapshotPath(state, index, true), state.Id);
+                            if (current != file.OldHash) ApplyTargetWithLockRetry(target, 90000, delegate {
+                                ReplaceFile(target, SnapshotPath(state, index, true), state.Id);
+                            });
                             DateTime modified = new DateTime(file.OldTicks, DateTimeKind.Utc);
                             if (File.GetLastWriteTimeUtc(target) != modified) File.SetLastWriteTimeUtc(target, modified);
                         }
-                        else if (File.Exists(target)) File.Delete(target);
+                        else if (File.Exists(target))
+                        {
+                            ApplyTargetWithLockRetry(target, 90000, delegate {
+                                if (File.Exists(target)) File.Delete(target);
+                            });
+                        }
                     }
                     ApplyRegistry(state, true);
                     state.Status = "rolledback";
@@ -1032,13 +1040,21 @@ namespace EasyTunnelInstaller
             }
         }
 
+        private static bool HasNewManagedFile(UpgradeState state, string name)
+        {
+            foreach (UpgradeFile file in state.Files)
+                if (file.NewExists && file.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
         private static void PrepareRegistry(UpgradeState state)
         {
             string application = Path.Combine(state.Root, "easy_tunnel.exe");
+            string uninstallFile = HasNewManagedFile(state, "Uninstall.exe") ? "Uninstall.exe" : "Uninstall.cmd";
             Dictionary<string, object> values = new Dictionary<string, object> {
                 { "DisplayName", "Easy Tunnel" }, { "DisplayVersion", state.Version }, { "Publisher", "Easy Tunnel" },
                 { "DisplayIcon", application + ",0" }, { "InstallLocation", state.Root },
-                { "UninstallString", "\"" + Path.Combine(state.Root, "Uninstall.cmd") + "\"" },
+                { "UninstallString", "\"" + Path.Combine(state.Root, uninstallFile) + "\"" },
                 { "NoModify", 1 }, { "NoRepair", 1 }, { "EstimatedSize", 85000 }
             };
             using (RegistryKey key = Registry.CurrentUser.OpenSubKey(state.Environment.RegistryPath))
@@ -1058,11 +1074,48 @@ namespace EasyTunnelInstaller
             }
         }
 
+        private static bool IsTargetLocked(string path)
+        {
+            try
+            {
+                using (FileStream probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                return false;
+            }
+            catch (IOException error)
+            {
+                int code = error.HResult & 0xFFFF;
+                return code == 32 || code == 33;
+            }
+            catch { return false; }
+        }
+
+        // Loaded DLLs and crashed processes held open by WER can briefly lock binaries. Retry only real
+        // sharing locks and never mask permission or external-modification errors.
+        private static void ApplyTargetWithLockRetry(string target, int budgetMilliseconds, Action action)
+        {
+            if (budgetMilliseconds < 0) budgetMilliseconds = 0;
+            Stopwatch timer = Stopwatch.StartNew();
+            while (true)
+            {
+                try { action(); return; }
+                catch (Exception error)
+                {
+                    if (!(error is IOException || error is UnauthorizedAccessException)) throw;
+                    if (!IsTargetLocked(target)) throw;
+                    long elapsed = timer.ElapsedMilliseconds;
+                    int remaining = budgetMilliseconds - (int)Math.Min(budgetMilliseconds, elapsed);
+                    if (remaining <= 0) throw;
+                    Thread.Sleep(Math.Min(300, remaining));
+                }
+            }
+        }
+
         internal static void Install(
             string directory, Stream packageStream, Stream manifestStream, string version,
             string maintenanceScript, bool createDesktop, bool registration,
             Action<string> stopOwnedProcesses, Action<string, int> progress, Action<string> checkpoint,
-            Action<string> validateStartup = null, InstallerEnvironment environment = null)
+            Action<string> validateStartup = null, InstallerEnvironment environment = null,
+            int fileLockRetryBudgetMilliseconds = 90000, byte[] maintenanceUninstaller = null)
         {
             string root = NormalizeRoot(directory);
             environment = environment ?? InstallerEnvironment.CurrentUser();
@@ -1111,6 +1164,8 @@ namespace EasyTunnelInstaller
                     AddBytes(state, "install_manifest.txt", "install", Utf8WithPreamble(string.Join("\r\n", names.ToArray()) + "\r\n"));
                     AddBytes(state, "Uninstall.ps1", "install", Utf8WithPreamble(maintenanceScript));
                     AddBytes(state, "Uninstall.cmd", "install", Encoding.ASCII.GetBytes(UninstallWrapper()));
+                    if (maintenanceUninstaller != null && maintenanceUninstaller.Length > 0)
+                        AddBytes(state, "Uninstall.exe", "install", maintenanceUninstaller);
                     StringBuilder integrity = new StringBuilder("version=" + version + "\r\n");
                     foreach (UpgradeFile file in state.Files)
                         integrity.Append(file.Name.Replace('\\', '/')).Append('\t').Append(file.NewSize.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(file.NewHash).Append("\r\n");
@@ -1148,16 +1203,23 @@ namespace EasyTunnelInstaller
                             throw new InvalidDataException("旧受管文件在准备期间发生变化，请重试安装。");
                         if (file.OldExists)
                         {
-                            using (FileStream preflight = new FileStream(target, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                            int lockBudget = fileLockRetryBudgetMilliseconds;
+                            if (lockBudget < 0) lockBudget = 0;
+                            ApplyTargetWithLockRetry(target, lockBudget, delegate {
+                                using (FileStream preflight = new FileStream(target, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                            });
                             file.OldSize = new FileInfo(target).Length;
                             file.OldTicks = File.GetLastWriteTimeUtc(target).Ticks;
                             file.OldHash = HashFile(target);
-                            using (FileStream input = File.OpenRead(target))
-                            using (FileStream output = new FileStream(SnapshotPath(state, index, true), FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                            {
-                                input.CopyTo(output);
-                                output.Flush(true);
-                            }
+                            ApplyTargetWithLockRetry(target, lockBudget, delegate {
+                                if (File.Exists(SnapshotPath(state, index, true))) File.Delete(SnapshotPath(state, index, true));
+                                using (FileStream input = File.Open(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                                using (FileStream output = new FileStream(SnapshotPath(state, index, true), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                                {
+                                    input.CopyTo(output);
+                                    output.Flush(true);
+                                }
+                            });
                             CheckSnapshot(state, file, index, true);
                         }
                         if (IsShortcutFile(file) && !file.OldExists && file.NewExists)
@@ -1185,8 +1247,20 @@ namespace EasyTunnelInstaller
                                 SaveState(state, journal);
                             });
                         }
-                        else if (file.NewExists) ReplaceFile(target, SnapshotPath(state, index, false), state.Id);
-                        else if (File.Exists(target)) File.Delete(target);
+                        else if (file.NewExists)
+                        {
+                            ApplyTargetWithLockRetry(target, fileLockRetryBudgetMilliseconds, delegate {
+                                CheckCurrent(state, file);
+                                ReplaceFile(target, SnapshotPath(state, index, false), state.Id);
+                            });
+                        }
+                        else
+                        {
+                            ApplyTargetWithLockRetry(target, fileLockRetryBudgetMilliseconds, delegate {
+                                CheckCurrent(state, file);
+                                if (File.Exists(target)) File.Delete(target);
+                            });
+                        }
                         if (progress != null) progress("正在提交已校验的程序文件", 25 + (index + 1) * 65 / state.Files.Count);
                         if (checkpoint != null) checkpoint("file:" + index.ToString(CultureInfo.InvariantCulture));
                     }

@@ -128,6 +128,9 @@ class TunnelProvider extends ChangeNotifier {
   String? downloadedUpdatePath;
   String? updateDownloadError;
   bool isApplyingUpdate = false;
+  Future<void> Function()? beforeExitCleanup;
+  Duration beforeExitCleanupTimeout = const Duration(seconds: 8);
+  Duration applyStopTimeout = const Duration(seconds: 30);
   DateTime? lastUpdateCheckAt;
   int _updateCheckGeneration = 0;
   Future<UpdateCheckResult>? _inFlightUpdateCheck;
@@ -6841,13 +6844,24 @@ class TunnelProvider extends ChangeNotifier {
     isApplyingUpdate = true;
     notifyListeners();
     try {
-      final failedPids = await stopAll();
+      final failedPids = await stopAll().timeout(applyStopTimeout);
       if (failedPids.isNotEmpty) {
         throw StateError(
           '仍有 ${failedPids.length} 个隧道进程未能停止（PID ${failedPids.join(', ')}），已取消自动更新，请重试',
         );
       }
       await flushUsageHistory();
+      // 释放托盘、菜单和窗口原生句柄后再拉起安装器并退出，避免裸 exit(0)
+      // 让 cnativeapi 静态单例析构顺序颠倒而触发访问冲突。
+      final cleanup = beforeExitCleanup;
+      if (cleanup != null) {
+        try {
+          await cleanup().timeout(
+            beforeExitCleanupTimeout,
+            onTimeout: () {},
+          );
+        } catch (_) {}
+      }
       final target = installDirectory ?? File(Platform.resolvedExecutable).parent.path;
       final args = <String>['--silent', '--restart', '--target=$target'];
       final run = launcher ?? _launchDetachedInstaller;

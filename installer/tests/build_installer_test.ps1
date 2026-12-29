@@ -78,6 +78,7 @@ function New-BuildFixture {
     $null = [IO.Directory]::CreateDirectory($installer)
     Copy-Item -LiteralPath $builderScript -Destination (Join-Path $installer 'build_installer.ps1')
     Copy-Item -LiteralPath (Join-Path $installerDirectory 'InstallTransaction.cs') -Destination (Join-Path $installer 'InstallTransaction.cs')
+    Copy-Item -LiteralPath (Join-Path $installerDirectory 'UninstallGui.cs') -Destination (Join-Path $installer 'UninstallGui.cs')
     Write-TestFile (Join-Path $installer 'Setup.cs') 'public static class Program { public static void Main() {} }'
     Write-TestFile (Join-Path $installer 'Uninstall.ps1') 'Write-Output "fixture"'
     Write-TestFile (Join-Path $root 'app\pubspec.yaml') ('version: 1.2.1-rc.1+5' + [Environment]::NewLine)

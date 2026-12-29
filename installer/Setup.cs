@@ -861,7 +861,20 @@ namespace EasyTunnelInstaller
 
                 InstallerTransaction.Install(targetDir, stream, manifest, AppVersion,
                     ReadMaintenanceScript(), createDesktop, true,
-                    KillRunningProcess, progress, null, ValidateStartup);
+                    KillRunningProcess, progress, null, ValidateStartup, null, 90000, ReadMaintenanceUninstaller());
+            }
+        }
+
+        private static byte[] ReadMaintenanceUninstaller()
+        {
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Uninstall.exe"))
+            {
+                if (stream == null) return null;
+                using (MemoryStream buffer = new MemoryStream())
+                {
+                    stream.CopyTo(buffer);
+                    return buffer.ToArray();
+                }
             }
         }
 

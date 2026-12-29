@@ -2,7 +2,8 @@
     [string]$InstallDirectory = $PSScriptRoot,
     [switch]$StopOnly,
     [switch]$Worker,
-    [int]$WaitForProcessId = 0
+    [int]$WaitForProcessId = 0,
+    [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -124,7 +125,7 @@ function Get-EasyTunnelRemovalPaths {
         $relative = $candidate.Substring($prefix.Length).Replace('/', '\')
         $managed = $relative -eq 'easy_tunnel.exe' -or
             ($relative.IndexOf('\') -lt 0 -and $relative.EndsWith('.dll', [StringComparison]::OrdinalIgnoreCase)) -or
-            $relative -in @('data\app.so','data\icudtl.dat','bin\cloudflared.exe','bin\ngrok.exe','Uninstall.cmd','Uninstall.ps1','install_manifest.txt','install_integrity.txt') -or
+            $relative -in @('data\app.so','data\icudtl.dat','bin\cloudflared.exe','bin\ngrok.exe','Uninstall.cmd','Uninstall.ps1','Uninstall.exe','install_manifest.txt','install_integrity.txt') -or
             $relative.StartsWith('data\flutter_assets\', [StringComparison]::OrdinalIgnoreCase)
         if (-not $managed) { throw '安装清单包含无法确认归属的文件。' }
         $current = $candidate
@@ -166,7 +167,7 @@ function Remove-EasyTunnelFiles {
     foreach ($file in $files) {
         if ([IO.File]::Exists($file)) { Remove-Item -LiteralPath $file -Force }
     }
-    $reserved = @(Get-EasyTunnelRemovalPaths $root @('Uninstall.cmd', 'Uninstall.ps1', 'install_manifest.txt', 'install_integrity.txt'))
+    $reserved = @(Get-EasyTunnelRemovalPaths $root @('Uninstall.cmd', 'Uninstall.ps1', 'Uninstall.exe', 'install_manifest.txt', 'install_integrity.txt'))
     foreach ($file in $reserved) {
         for ($attempt = 0; [IO.File]::Exists($file); $attempt++) {
             try { Remove-Item -LiteralPath $file -Force }
@@ -284,8 +285,10 @@ function Invoke-EasyTunnelUninstall {
         $registrationMutex.Dispose()
         $mutex.Dispose()
     }
-    Add-Type -AssemblyName System.Windows.Forms
-    $null = [Windows.Forms.MessageBox]::Show('Easy Tunnel 已卸载，您的隧道配置和凭据已保留。', 'Easy Tunnel')
+    if (-not $Quiet) {
+        Add-Type -AssemblyName System.Windows.Forms
+        $null = [Windows.Forms.MessageBox]::Show('Easy Tunnel 已卸载，您的隧道配置和凭据已保留。', 'Easy Tunnel')
+    }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
@@ -295,8 +298,12 @@ if ($MyInvocation.InvocationName -ne '.') {
             Write-Error $_
             exit 1
         }
-        Add-Type -AssemblyName System.Windows.Forms
-        $null = [Windows.Forms.MessageBox]::Show('卸载未完成：' + $_.Exception.Message, 'Easy Tunnel')
+        if ($Quiet) {
+            [Console]::Error.WriteLine($_.Exception.Message)
+        } else {
+            Add-Type -AssemblyName System.Windows.Forms
+            $null = [Windows.Forms.MessageBox]::Show('卸载未完成：' + $_.Exception.Message, 'Easy Tunnel')
+        }
         exit 1
     }
     finally {

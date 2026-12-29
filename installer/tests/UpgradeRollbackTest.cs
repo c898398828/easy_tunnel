@@ -71,7 +71,8 @@ namespace EasyTunnelInstaller
 
         private static void Install(string root, Action<string> checkpoint, Action<string> startup = null,
             Dictionary<string, string> custom = null, Action<string> stop = null,
-            InstallerEnvironment environment = null, string version = Version)
+            InstallerEnvironment environment = null, string version = Version, int fileLockRetryMs = 90000,
+            byte[] uninstallerBinary = null)
         {
             Dictionary<string, string> files = custom ?? NewProgram();
             using (MemoryStream archiveStream = new MemoryStream())
@@ -91,7 +92,7 @@ namespace EasyTunnelInstaller
                 archiveStream.Position = 0;
                 using (MemoryStream manifestStream = new MemoryStream(Encoding.UTF8.GetBytes(manifest.ToString())))
                     InstallerTransaction.Install(root, archiveStream, manifestStream, version,
-                        "Write-Output \"fixture-maintenance\"", environment != null, environment != null, stop, null, checkpoint, startup, environment);
+                        "Write-Output \"fixture-maintenance\"", environment != null, environment != null, stop, null, checkpoint, startup, environment, fileLockRetryMs, uninstallerBinary);
             }
         }
 
@@ -859,6 +860,94 @@ namespace EasyTunnelInstaller
                 }
                 NewComplete(root);
             });
+            Case("binary file lock during commit is retried until released", delegate {
+                string root = Path.Combine(testRoot, "Lock retry success");
+                Fixture(root);
+                Put(Path.Combine(root, "cnativeapi.dll"), "old-cnative");
+                File.SetLastWriteTimeUtc(Path.Combine(root, "cnativeapi.dll"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+                Dictionary<string, string> custom = NewProgram();
+                custom["cnativeapi.dll"] = "new-cnative";
+                string lockedPath = Path.Combine(root, "cnativeapi.dll");
+                using (FileStream lockHandle = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    Timer releaser = new Timer(delegate(object _) { try { lockHandle.Dispose(); } catch { } }, null, 2500, Timeout.Infinite);
+                    try {
+                        Stopwatch timer = Stopwatch.StartNew();
+                        Install(root, null, custom: custom, fileLockRetryMs: 25000);
+                        timer.Stop();
+                        Check(timer.ElapsedMilliseconds >= 2000, "Install did not wait for lock release (elapsed " + timer.ElapsedMilliseconds + "ms)");
+                    } finally { releaser.Dispose(); }
+                }
+                Check(File.ReadAllText(lockedPath) == "new-cnative", "Locked binary was not updated after lock release");
+                Check(File.ReadAllText(Path.Combine(root, "easy_tunnel.exe")) == "new-exe", "Exe was not updated");
+                UserData(root);
+            });
+
+            Case("persistent binary lock beyond retry budget rolls back cleanly", delegate {
+                string root = Path.Combine(testRoot, "Lock retry rollback");
+                Fixture(root);
+                Put(Path.Combine(root, "cnativeapi.dll"), "old-cnative");
+                File.SetLastWriteTimeUtc(Path.Combine(root, "cnativeapi.dll"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+                Dictionary<string, string> custom = NewProgram();
+                custom["cnativeapi.dll"] = "new-cnative";
+                string lockedPath = Path.Combine(root, "cnativeapi.dll");
+                using (FileStream lockHandle = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+                    Stopwatch timer = Stopwatch.StartNew();
+                    ExpectFailure(delegate { Install(root, null, custom: custom, fileLockRetryMs: 3500); });
+                    timer.Stop();
+                    Check(timer.ElapsedMilliseconds >= 3000, "Retry budget was not honored before failing (elapsed " + timer.ElapsedMilliseconds + "ms)");
+                    Check(timer.ElapsedMilliseconds < 30000, "Lock retry did not stay within bounded time");
+                }
+                OldComplete(root);
+                Check(File.ReadAllText(lockedPath) == "old-cnative", "Locked binary changed after failed install");
+            });
+
+            Case("GUI uninstaller binary is installed and registered in UninstallString", delegate {
+                string root = Path.Combine(testRoot, "Gui uninstall install");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                byte[] guiBytes = Encoding.UTF8.GetBytes("MZ-fixture-gui-uninstaller");
+                try {
+                    Install(root, null, environment: environment, uninstallerBinary: guiBytes);
+                    string guiPath = Path.Combine(root, "Uninstall.exe");
+                    Check(File.Exists(guiPath) && Encoding.UTF8.GetString(File.ReadAllBytes(guiPath)) == "MZ-fixture-gui-uninstaller", "GUI uninstaller file was not written");
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(environment.RegistryPath)) {
+                        string uninstallString = Convert.ToString(key.GetValue("UninstallString"));
+                        Check(uninstallString == "\"" + guiPath + "\"", "UninstallString does not point to GUI uninstaller: " + uninstallString);
+                    }
+                    NewComplete(root);
+                } finally {
+                    Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false);
+                }
+            });
+
+            Case("rollback removes new GUI uninstaller and restores legacy UninstallString", delegate {
+                string root = Path.Combine(testRoot, "Gui uninstall rollback");
+                Fixture(root);
+                InstallerEnvironment environment = MaintenanceEnvironment(root);
+                try {
+                    Install(root, null, environment: environment);
+                    string legacyCmd = Path.Combine(root, "Uninstall.cmd");
+                    string guiPath = Path.Combine(root, "Uninstall.exe");
+                    string expectedOldUninstall = "\"" + legacyCmd + "\"";
+                    byte[] guiBytes = Encoding.UTF8.GetBytes("MZ-fixture-gui-uninstaller-v2");
+                    ExpectFailure(delegate {
+                        Install(root, null, delegate(string _) { throw new IOException("fail after gui uninstaller swap"); }, null, null, environment, "1.2.2", 90000, guiBytes);
+                    });
+                    Check(!File.Exists(guiPath), "Newly added GUI uninstaller was not removed during rollback");
+                    Check(File.Exists(legacyCmd), "Legacy Uninstall.cmd was not preserved during rollback");
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(environment.RegistryPath)) {
+                        string uninstallString = Convert.ToString(key.GetValue("UninstallString"));
+                        Check(uninstallString == expectedOldUninstall, "UninstallString was not rolled back: " + uninstallString);
+                    }
+                    Check(File.ReadAllText(Path.Combine(root, "easy_tunnel.exe")) == "new-exe", "Pre-upgrade baseline exe was not restored");
+                    Check(!File.Exists(Path.Combine(root, ".easy_tunnel_upgrade", "state.xml")), "Rollback journal remained");
+                    UserData(root);
+                } finally {
+                    Registry.CurrentUser.DeleteSubKeyTree(environment.RegistryPath, false);
+                }
+            });
+
             Console.WriteLine("PASS upgrade rollback suite (" + passed + " cases), failures=" + failed);
             return failed == 0 ? 0 : 1;
         }
