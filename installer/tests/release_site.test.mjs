@@ -331,17 +331,23 @@ function fakeNotesDom() {
   const escapeHtml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   function make(tag) {
     return {
-      tagName:tag, className:'', hidden:true, children:[], _text:'',
+      tagName:tag, className:'', hidden:false, children:[], _text:'', onclick:null, _attrs:{},
       set textContent(v) { this._text = String(v); this.children = []; },
       get textContent() { return this._text + this.children.map(c=>c.textContent).join(''); },
       appendChild(c) { this.children.push(c); return c; },
+      setAttribute(k,v) { this._attrs[k] = String(v); },
+      getAttribute(k) { return Object.hasOwn(this._attrs,k) ? this._attrs[k] : null; },
       get outerHTML() {
         const cls = this.className ? ' class="'+this.className+'"' : '';
-        return '<'+this.tagName+cls+'>'+escapeHtml(this._text)+this.children.map(c=>c.outerHTML).join('')+'</'+this.tagName+'>';
+        const hid = this.hidden ? ' hidden=""' : '';
+        return '<'+this.tagName+cls+hid+'>'+escapeHtml(this._text)+this.children.map(c=>c.outerHTML).join('')+'</'+this.tagName+'>';
       }
     };
   }
-  for (const id of ['release-summary','note-list']) elements[id] = make(id === 'note-list' ? 'ul' : 'p');
+  const summary = make('p');
+  summary.hidden = true;
+  elements['release-summary'] = summary;
+  elements['note-list'] = make('ul');
   return {
     elements,
     document: {
@@ -351,7 +357,16 @@ function fakeNotesDom() {
   };
 }
 
-test('website loadChangelog renders all 1.3.x version groups without raw markdown',async()=>{
+function treeNodes(root, cls) {
+  const out = [];
+  const walk = el => {
+    if (typeof el.className === 'string' && el.className.split(/\s+/).includes(cls)) out.push(el);
+    for (const c of el.children || []) walk(c);
+  };
+  walk(root);
+  return out;
+}
+test('website loadChangelog renders collapsible version tree showing latest 3 versions collapsed by default',async()=>{
   const html = readFileSync(new URL('../templates/release_index.html', import.meta.url),'utf8');
   const start = html.indexOf('function loadChangelog(');
   assert.ok(start > 0,'loadChangelog must exist');
@@ -361,12 +376,16 @@ test('website loadChangelog renders all 1.3.x version groups without raw markdow
   const src = html.slice(start,blockEnd);
 
   const md = [
-    '# Easy Tunnel v1.3.3（稳定版）',
+    '# Easy Tunnel v1.3.4（稳定版）',
     '',
     '本页汇总 **Easy Tunnel** `1.3` 系列产品功能更新。',
     '',
+    '## v1.3.4',
+    '- 更新退出先释放托盘再关闭，不再闪退回滚。',
+    '- 文件占用自动等待重试。',
+    '',
     '## v1.3.3',
-    '- **升级后自动刷新图标**：文件夹和桌面快捷方式及时显示新图标。',
+    '- 安装升级后自动刷新系统图标显示。',
     '- 官网离线引擎镜像可直接下载。',
     '',
     '## v1.3.2',
@@ -380,28 +399,65 @@ test('website loadChangelog renders all 1.3.x version groups without raw markdow
     '- 支持 Cloudflare 与 ngrok 双引擎多隧道同时运行。',
     '- 自动发现 Docker 容器与映射端口。',
     '',
-    '**Full Changelog**: https://github.com/c898398828/easy_tunnel/compare/v1.3.1...v1.3.2',
+    '**Full Changelog**: https://github.com/c898398828/easy_tunnel/compare/v1.3.3...v1.3.4',
   ].join('\n');
 
   const {document,elements} = fakeNotesDom();
   await vm.runInNewContext(src+'\nloadChangelog();',{
-    document, location:{protocol:'https:'}, DATA:{changelogUrl:'https://tunnel.0uu0.xyz/releases/v1.3.3/CHANGELOG.md'},
+    document, location:{protocol:'https:'}, DATA:{version:'1.3.4', channelLabel:'稳定版', changelogUrl:'https://tunnel.0uu0.xyz/releases/v1.3.4/CHANGELOG.md'},
     fetch: async () => ({ok:true, text: async () => md}),
   });
   await new Promise(resolve => setImmediate(resolve));
 
-  const out = elements['note-list'].outerHTML;
-  for (const v of ['v1.3.3','v1.3.2','v1.3.1','v1.3.0']) {
-    assert.ok(out.includes('>'+v+'</span>'), 'missing version tag '+v+' in '+out);
+  const listEl = elements['note-list'];
+  assert.equal(listEl.className,'version-tree');
+  const nodes = treeNodes(listEl,'vt-node');
+  assert.equal(nodes.length,5,'all 5 version nodes exist in the tree (recent + collapsible older)');
+
+  // Default: only latest 3 version nodes visible, all collapsed
+  const visibleVersions = nodes.filter(n => !n.hidden).map(n => treeNodes(n,'vt-ver')[0].textContent);
+  assert.deepEqual(visibleVersions,['v1.3.4','v1.3.3','v1.3.2']);
+  const hiddenVersions = nodes.filter(n => n.hidden).map(n => treeNodes(n,'vt-ver')[0].textContent);
+  assert.deepEqual(hiddenVersions,['v1.3.1','v1.3.0']);
+
+  for (const n of nodes) {
+    const heads = treeNodes(n,'vt-head');
+    assert.equal(heads.length,1);
+    assert.equal(heads[0].getAttribute('aria-expanded'),'false','version node must be collapsed by default');
+    assert.equal(treeNodes(n,'vt-body')[0].hidden,true);
+    // Version number appears exactly once per node (in header, not repeated on bullets)
+    assert.equal(treeNodes(n,'vt-ver').length,1);
   }
-  assert.ok(out.includes('升级后自动刷新图标：文件夹和桌面快捷方式及时显示新图标。'));
-  assert.ok(out.includes('自动发现 Docker 容器与映射端口。'));
-  assert.ok(!out.includes('**'),'raw ** must not appear in rendered notes: '+out);
-  assert.ok(!out.includes('Full Changelog'),'Full Changelog text must not be listed');
+
+  // Click first version expands its items grouped inside it without version tags per row
+  const firstHead = treeNodes(nodes[0],'vt-head')[0];
+  const firstBody = treeNodes(nodes[0],'vt-body')[0];
+  firstHead.onclick();
+  assert.equal(firstBody.hidden,false);
+  assert.equal(firstHead.getAttribute('aria-expanded'),'true');
+  assert.equal(treeNodes(firstBody,'vt-ver').length,0,'bullets must not repeat version number badges');
+  const bodyText = firstBody.textContent;
+  assert.ok(bodyText.includes('更新退出先释放托盘再关闭，不再闪退回滚。'));
+  assert.ok(bodyText.includes('文件占用自动等待重试。'));
+  assert.ok(!bodyText.includes('**'));
+  assert.equal(firstBody.children[0].children.length,2,'bullets stay together inside version body');
+  firstHead.onclick();
+  assert.equal(firstBody.hidden,true,'second click collapses again');
+
+  // Older-version toggle reveals/hides older nodes (still collapsed individually)
+  const moreBtns = treeNodes(listEl,'vt-more-btn');
+  assert.equal(moreBtns.length,1);
+  const moreBtn = moreBtns[0];
+  assert.ok(moreBtn.textContent.includes('展开') && moreBtn.textContent.includes('2'));
+  moreBtn.onclick();
+  assert.deepEqual(nodes.filter(n=>!n.hidden).map(n=>treeNodes(n,'vt-ver')[0].textContent),['v1.3.4','v1.3.3','v1.3.2','v1.3.1','v1.3.0']);
+  assert.ok(moreBtn.textContent.includes('收起'));
+  moreBtn.onclick();
+  assert.equal(nodes[3].hidden,true);
+
   const summary = elements['release-summary'];
-  assert.equal(summary.hidden,false,'summary should be visible');
-  assert.ok(summary.textContent.includes('Easy Tunnel') && summary.textContent.includes('1.3'));
-  assert.ok(!summary.textContent.includes('**') && !summary.textContent.includes('`'));
+  assert.equal(summary.hidden,false);
+  assert.ok(summary.textContent.includes('Easy Tunnel') && !summary.textContent.includes('**'));
 });
 
 test('website loadChangelog ignores Full Changelog-only markdown instead of displaying raw link',async()=>{

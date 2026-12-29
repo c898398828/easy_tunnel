@@ -474,7 +474,7 @@
     }
 
     /* ==================== 3. 通用区块与标题 ==================== */
-    .section { padding: 84px 0; border-top: 1px solid var(--line-soft); }
+    .section { padding: 84px 0; border-top: 1px solid var(--line-soft); scroll-margin-top: 76px; }
     .section-head { margin-bottom: 34px; }
     .section-head.center { text-align: center; }
     .sec-eyebrow {
@@ -639,12 +639,60 @@
     .notes-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 10px; font-size: 12.5px; color: var(--gold); }
     .notes-link:hover { opacity: 0.82; }
     .notes-intro { margin: 0 0 14px; font-size: 14px; color: var(--ink-2); line-height: 1.65; }
-    .note-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; font-size: 14px; color: var(--ink-2); }
-    .note-list li { display: grid; grid-template-columns: 78px 1fr; gap: 12px; align-items: baseline; }
-    .note-tag {
-      text-align: center; font-size: 11px; font-weight: 600; padding: 2px 4px; border-radius: 6px;
-      background: var(--tile); border: 1px solid var(--line); color: var(--gold);
+    /* 版本树：主干 + 版本节点 + 子分支，可折叠 */
+    .version-tree { list-style: none; margin: 0; padding: 2px 0 0 4px; position: relative; display: flex; flex-direction: column; gap: 10px; }
+    .version-tree::before {
+      content: ""; position: absolute; left: 10px; top: 17px; bottom: 22px;
+      width: 2px; border-radius: 2px; background: var(--line-hi); opacity: 0.8;
     }
+    .vt-node { position: relative; list-style: none; }
+    .vt-node[hidden] { display: none; }
+    .vt-node::before {
+      content: ""; position: absolute; left: -4px; top: 19px; width: 10px; height: 2px;
+      background: var(--line-hi);
+    }
+    .vt-head {
+      width: 100%; display: flex; align-items: center; gap: 10px;
+      padding: 11px 14px; border-radius: 11px;
+      background: var(--card); border: 1px solid var(--line);
+      color: var(--ink); text-align: left; cursor: pointer;
+      transition: border-color 0.16s ease, background 0.16s ease;
+      position: relative; font-family: inherit;
+    }
+    .vt-head:hover { border-color: var(--gold-line); background: var(--tile); }
+    .vt-head[aria-expanded="true"] { border-color: var(--gold-line); }
+    .vt-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0; }
+    .vt-node.latest .vt-dot { background: var(--gold); box-shadow: 0 0 0 4px var(--gold-soft); }
+    .vt-ver { font-family: var(--font-mono); font-weight: 750; font-size: 15px; letter-spacing: -0.02em; color: var(--ink); white-space: nowrap; }
+    .vt-latest-badge {
+      font-size: 10.5px; padding: 1px 7px; border-radius: 99px;
+      background: var(--gold-soft); color: var(--gold); border: 1px solid var(--gold-line); font-weight: 600;
+    }
+    .vt-count { margin-left: auto; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+    .vt-caret {
+      width: 7px; height: 7px; border-right: 1.8px solid var(--ink-3); border-bottom: 1.8px solid var(--ink-3);
+      transform: rotate(-45deg); transition: transform 0.18s ease; margin-left: 2px; flex-shrink: 0;
+    }
+    .vt-head[aria-expanded="true"] .vt-caret { transform: rotate(45deg); border-color: var(--gold); }
+
+    .vt-body { position: relative; margin: 8px 0 4px 14px; padding-left: 20px; }
+    .vt-body[hidden] { display: none; }
+    .vt-body::before { content: ""; position: absolute; left: 0; top: -8px; bottom: 15px; width: 1px; background: var(--line-hi); }
+    .vt-items { list-style: none; margin: 0; padding: 0; }
+    .vt-items li { position: relative; padding: 4px 0; font-size: 13.5px; line-height: 1.6; color: var(--ink-2); }
+    .vt-items li::before { content: ""; position: absolute; left: -20px; top: 13px; width: 18px; height: 1px; background: var(--line-hi); }
+
+    .vt-more { list-style: none; position: relative; margin-top: 2px; }
+    .vt-more[hidden] { display: none; }
+    .vt-more-btn {
+      width: 100%; padding: 9px 14px; border-radius: 10px;
+      border: 1px dashed var(--line-hi); background: transparent;
+      color: var(--ink-2); font-size: 12.5px; font-weight: 550;
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; font-family: inherit;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+    .vt-more-btn:hover { border-color: var(--gold); color: var(--gold); }
 
     /* ==================== 8. 页脚 ==================== */
     .footer { border-top: 1px solid var(--line); padding: 24px 0 38px; }
@@ -715,7 +763,7 @@
       .m-pub { flex-basis: 100%; }
       .win-tag, .win-live { display: none; }
       .btn-hero, .btn-hero-alt { width: 100%; justify-content: center; }
-      .note-list li { grid-template-columns: 70px 1fr; }
+      .vt-body { margin-left: 10px; padding-left: 18px; }
     }
     .channels {
       display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
@@ -785,9 +833,14 @@
       .dep-list li { padding: 12px; gap: 8px; }
       .dep-list a { white-space: nowrap; }
 
-      /* 更新说明与页脚 */
-      .note-list li { grid-template-columns: 64px 1fr; gap: 10px; font-size: 13.5px; line-height: 1.65; }
-      .note-tag { white-space: nowrap; }
+      /* 版本树与页脚 */
+      .vt-head { padding: 9px 11px; gap: 8px; }
+      .vt-ver { font-size: 14px; }
+      .vt-count { font-size: 10.5px; }
+      .vt-body { margin-left: 8px; padding-left: 18px; }
+      .vt-items li { font-size: 13px; }
+      .vt-items li::before { left: -18px; width: 16px; top: 12px; }
+      .vt-body::before { bottom: 14px; }
       .footer-inner { flex-direction: column; align-items: center; text-align: center; gap: 10px; }
     }
       .footer-logo { width: 24px; height: 24px; object-fit: contain; flex-shrink: 0; }
@@ -1592,69 +1645,169 @@
         .replace(/\s+by\s+@\S+\s+in\s+https?:\/\/\S+/gi, '')
         .trim();
 
+      const buildGroupNode = (group, isLatest, initiallyHidden) => {
+        const node = document.createElement('li');
+        node.className = isLatest ? 'vt-node latest' : 'vt-node';
+        node.hidden = initiallyHidden;
+
+        const head = document.createElement('button');
+        head.type = 'button';
+        head.className = 'vt-head';
+        head.setAttribute('type', 'button');
+        head.setAttribute('aria-expanded', 'false');
+
+        const dot = document.createElement('span');
+        dot.className = 'vt-dot';
+        dot.textContent = '';
+        const ver = document.createElement('span');
+        ver.className = 'vt-ver';
+        ver.textContent = group.label;
+        head.appendChild(dot);
+        head.appendChild(ver);
+
+        if (isLatest) {
+          const badge = document.createElement('span');
+          badge.className = 'vt-latest-badge';
+          badge.textContent = '最新';
+          head.appendChild(badge);
+        }
+
+        const count = document.createElement('span');
+        count.className = 'vt-count';
+        count.textContent = group.items.length + ' 项更新';
+        const caret = document.createElement('span');
+        caret.className = 'vt-caret';
+        caret.setAttribute('aria-hidden', 'true');
+        caret.textContent = '';
+        head.appendChild(count);
+        head.appendChild(caret);
+
+        const body = document.createElement('div');
+        body.className = 'vt-body';
+        body.hidden = true;
+        const itemsList = document.createElement('ul');
+        itemsList.className = 'vt-items';
+        group.items.forEach(text => {
+          const li = document.createElement('li');
+          li.textContent = text;
+          itemsList.appendChild(li);
+        });
+        body.appendChild(itemsList);
+
+        head.onclick = () => {
+          const nextHidden = !body.hidden;
+          body.hidden = nextHidden;
+          head.setAttribute('aria-expanded', nextHidden ? 'false' : 'true');
+        };
+
+        node.appendChild(head);
+        node.appendChild(body);
+        return node;
+      };
+
       fetch(DATA.changelogUrl, { cache: 'no-store' })
-        .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.text(); })
+        .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.text(); })
         .then(md => {
-          const groups = [];
-          let section = '';
+          const sections = [];
+          let sectionSeen = false;
+          let currentSection = null;
           let currentSummary = '';
+
           md.split(/\r?\n/).forEach(raw => {
             const line = raw.trim();
             if (!line || /^#\s+/.test(line)) return;
             if (/^\**\s*full\s+changelog\s*\**:?/i.test(line) || /^(?:[-*]\s+)?\**\s*full\s+changelog\s*\**/i.test(line)) return;
             if (/^https?:\/\/\S+$/.test(line)) return;
+
             if (/^##\s+/.test(line)) {
-              section = cleanInline(line.slice(3)).replace(/（[^）]*）|\([^)]*\)/g, '').trim() || cleanInline(line.slice(3));
-              groups.push({ section, items: [] });
+              sectionSeen = true;
+              const title = cleanInline(line.slice(3)).trim();
+              currentSection = { title, items: [] };
+              sections.push(currentSection);
               return;
             }
             if (/^[-*]\s+/.test(line)) {
               const text = cleanInline(line.replace(/^[-*]\s+/, ''));
               if (!text || /^full\s+changelog/i.test(text)) return;
-              const target = groups.length ? groups[groups.length - 1] : { section: '', items: [] };
-              if (!groups.length) groups.push(target);
-              const match = /^v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?/.exec(target.section);
-              const tag = match
-                ? (match[0].charAt(0).toLowerCase() === 'v' ? 'v' + match[0].slice(1) : match[0])
-                : (target.section ? target.section.slice(0, 4) : '更新');
-              target.items.push({ tag, text });
+              if (!currentSection) { sectionSeen = true; currentSection = { title: '', items: [] }; sections.push(currentSection); }
+              currentSection.items.push(text);
               return;
             }
-            if (!section && !currentSummary && !line.startsWith('#')) {
+            if (!sectionSeen && !currentSummary) {
               const candidate = cleanInline(line);
-              if (candidate && !/full\s+changelog/i.test(candidate) && !/^https?:\/\//.test(candidate)) {
-                currentSummary = candidate;
-              }
+              if (candidate && !/full\s+changelog/i.test(candidate) && !/^https?:\/\//.test(candidate)) currentSummary = candidate;
             }
           });
 
           const intro = document.getElementById('release-summary');
           if (intro) {
-            if (currentSummary) {
-              intro.textContent = currentSummary;
-              intro.hidden = false;
-            } else {
-              intro.textContent = '';
-              intro.hidden = true;
-            }
+            intro.textContent = currentSummary || '';
+            intro.hidden = !currentSummary;
           }
 
           const listEl = document.getElementById('note-list');
-          if (listEl) {
-            listEl.textContent = '';
-            groups.slice(0, 8).forEach(group => {
-              group.items.slice(0, 12).forEach(item => {
-                const tag = document.createElement('span');
-                tag.className = 'note-tag';
-                tag.textContent = item.tag;
-                const body = document.createElement('span');
-                body.textContent = item.text;
-                const li = document.createElement('li');
-                li.appendChild(tag);
-                li.appendChild(body);
-                listEl.appendChild(li);
-              });
-            });
+          if (!listEl) return;
+          listEl.className = 'version-tree';
+          listEl.textContent = '';
+
+          const nonEmpty = sections.filter(s => s.items.length > 0);
+          const verRe = /^v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?)/i;
+          const hasVersionHeadings = nonEmpty.some(s => verRe.test(s.title));
+
+          // Group items by version label so each version number appears only once with its content together
+          const groups = [];
+          const byLabel = {};
+          nonEmpty.forEach(sec => {
+            if (hasVersionHeadings && !verRe.test(sec.title)) return;
+            let label = sec.title;
+            if (hasVersionHeadings) {
+              const m = verRe.exec(sec.title);
+              label = m ? ('v' + m[1]) : sec.title;
+            } else if (sec.title === '') {
+              label = '更新内容';
+            }
+            if (!byLabel[label]) {
+              byLabel[label] = { label, items: [] };
+              groups.push(byLabel[label]);
+            }
+            groupAppend(byLabel[label], sec.items);
+          });
+
+          function groupAppend(target, items) {
+            items.forEach(t => { if (target.items.length < 20 && !target.items.includes(t)) target.items.push(t); });
+          }
+
+          const defaultVisible = groups.slice(0, 3);
+          const older = groups.slice(3);
+          const olderNodes = [];
+
+          defaultVisible.forEach((g, i) => {
+            listEl.appendChild(buildGroupNode(g, i === 0, false));
+          });
+          older.forEach(g => {
+            const node = buildGroupNode(g, false, true);
+            olderNodes.push(node);
+            listEl.appendChild(node);
+          });
+
+          if (olderNodes.length > 0) {
+            const wrap = document.createElement('li');
+            wrap.className = 'vt-more';
+            wrap.hidden = false;
+            const moreBtn = document.createElement('button');
+            moreBtn.type = 'button';
+            moreBtn.className = 'vt-more-btn';
+            moreBtn.setAttribute('type', 'button');
+            moreBtn.setAttribute('aria-expanded', 'false');
+            moreBtn.textContent = '展开更早版本（' + olderNodes.length + ' 个版本）';
+            moreBtn.onclick = () => {
+              const show = olderNodes[0].hidden;
+              olderNodes.forEach(n => { n.hidden = !show; });
+              moreBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
+              moreBtn.textContent = show ? '收起更早版本' : ('展开更早版本（' + olderNodes.length + ' 个版本）');
+            };
+            wrap.appendChild(moreBtn);
+            listEl.appendChild(wrap);
           }
         })
         .catch(() => {});
